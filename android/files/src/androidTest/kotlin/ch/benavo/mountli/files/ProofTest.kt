@@ -60,15 +60,18 @@ class ProofTest {
     fun aGigabyteIsCopiedWithoutAMistake() {
         val start = SystemClock.elapsedRealtime()
         val sum = MessageDigest.getInstance("SHA-256")
+        var total = 0L
         ParcelFileDescriptor.AutoCloseInputStream(open(BIG)).use { file ->
             val piece = ByteArray(1 shl 20)
             while (true) {
                 val count = file.read(piece)
                 if (count < 0) break
                 sum.update(piece, 0, count)
+                total += count
             }
         }
         Log.i(TAG, "reading 1 GB took ${SystemClock.elapsedRealtime() - start} ms")
+        assertEquals(SIZE, total)
         assertEquals(get("/control/sha256?path=${Uri.encode(BIG)}"), sum.digest().joinToString("") { "%02x".format(it) })
     }
 

@@ -103,4 +103,4 @@ The server offers a film of 1 GB, a folder with 1,000 files and some awkward nam
 | Linux, Windows | `cargo test -p mountli --test mount` |
 | iPhone | `scripts/apple.sh phone`, then install the app “Mountli Proof” in the simulator |
 | Mac | `MOUNTLI_TEAM=<your team> scripts/apple.sh mac`, then start it with `show http://127.0.0.1:8718` |
-| Android | `scripts/android.sh aarch64`, then `gradle -p android :files:connectedDebugAndroidTest` with a running emulator |
+| Android | `scripts/android.sh aarch64`, then `scripts/android-proof.sh` with a running emulator |

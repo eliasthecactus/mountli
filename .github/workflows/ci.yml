@@ -127,6 +127,21 @@ jobs:
       - run: npm run icons
       - run: npm run tauri android build -- --ci --debug --apk --target aarch64
 
+  # The folder in Explorer, with everything that Windows and Mountli say to each other.
+  windows-files:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { cache-on-failure: true }
+      - run: npm ci && npm run build
+      - run: cargo test -p mountli --test mount --locked --no-fail-fast -- --nocapture
+        env: { MOUNTLI_LOG: "warn,mountli_cloudfiles=debug" }
+
   # A real Android with the documents provider, and the test server next to it.
   android-files:
     runs-on: ubuntu-24.04
@@ -148,12 +163,12 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          script: result=0; gradle -p android :files:connectedDebugAndroidTest || result=1; adb logcat -d -s mountli-proof:I mountli:W; exit $result
+          script: scripts/android-proof.sh
 
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, browser, iphone, android, android-files]
+    needs: [interface, documentation, engine, browser, iphone, android, android-files, windows-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

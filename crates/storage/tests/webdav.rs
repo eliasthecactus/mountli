@@ -9,7 +9,7 @@ use mountli_testserver::{
 };
 
 fn connect(server: &TestServer) -> Storage {
-    Storage::webdav(&server.address(), "", "").unwrap()
+    Storage::webdav(&server.address(), None).unwrap()
 }
 
 fn expected(path: &str, offset: u64, count: usize) -> Vec<u8> {

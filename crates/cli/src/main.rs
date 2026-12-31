@@ -142,7 +142,7 @@ async fn stopped() {
 #[tokio::main]
 async fn mount(address: &str, folder: &std::path::Path, user: &str) -> Result<(), Box<dyn Error>> {
     let password = std::env::var("MOUNTLI_PASSWORD").unwrap_or_default();
-    let storage = mountli_storage::Storage::webdav(address, user, &password)?;
+    let storage = mountli_storage::Storage::webdav(address, mountli_storage::Login::new(user, &password))?;
     // A wrong address or login is said here, not later by an empty folder.
     storage.list("/").await?;
     let mount = system::Mount::new(storage, folder, tokio::runtime::Handle::current())?;

@@ -13,8 +13,8 @@ android {
     }
 
     sourceSets["main"].apply {
-        kotlin.srcDir("generated/kotlin")
-        jniLibs.srcDir("generated/libraries")
+        kotlin.directories.add("generated/kotlin")
+        jniLibs.directories.add("generated/libraries")
     }
 
     compileOptions {

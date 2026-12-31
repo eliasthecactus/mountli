@@ -69,6 +69,19 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
 }
 
+/// Who somebody is for a server.
+pub struct Login<'a> {
+    user: &'a str,
+    password: &'a str,
+}
+
+impl<'a> Login<'a> {
+    /// `None` without a user name: some servers let everybody in.
+    pub fn new(user: &'a str, password: &'a str) -> Option<Self> {
+        (!user.is_empty()).then_some(Self { user, password })
+    }
+}
+
 /// One place with files. Cheap to clone.
 ///
 /// Paths start with `/` and are written as people read them, without any encoding.
@@ -80,9 +93,9 @@ pub struct Storage {
 }
 
 impl Storage {
-    pub fn webdav(address: &str, user: &str, password: &str) -> Result<Self> {
+    pub fn webdav(address: &str, login: Option<Login>) -> Result<Self> {
         let mut service = Webdav::default().endpoint(address);
-        if !user.is_empty() {
+        if let Some(Login { user, password }) = login {
             service = service.username(user).password(password);
         }
         // Every location has connections of its own.

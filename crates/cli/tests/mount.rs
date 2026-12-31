@@ -9,7 +9,7 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -56,10 +56,30 @@ impl Drop for Mounted {
     }
 }
 
-fn place() -> (tempfile::TempDir, PathBuf) {
+/// Where a test has its folder. One test after the other, as Mountli itself mounts one folder after the other, and
+/// because they measure times.
+struct Place {
+    _dir: tempfile::TempDir,
+    _done: mpsc::Sender<()>,
+    _alone: MutexGuard<'static, ()>,
+}
+
+fn place() -> (Place, PathBuf) {
+    static ALONE: Mutex<()> = Mutex::new(());
+    const LONGEST: Duration = Duration::from_secs(200);
+    let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("Mountli");
-    (dir, folder)
+    let name = thread::current().name().unwrap_or_default().to_owned();
+    // If the system itself hangs, not even a panic gets through. Then the whole run ends instead of waiting for hours.
+    let (done, waiting) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        if waiting.recv_timeout(LONGEST) == Err(mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("{name} hangs for more than {LONGEST:?}");
+            std::process::abort();
+        }
+    });
+    (Place { _dir: dir, _done: done, _alone: alone }, folder)
 }
 
 /// Compares every byte from `offset` on with what the server invented.
@@ -168,7 +188,10 @@ fn a_crash_in_the_middle_of_a_transfer_leaves_a_usable_system() {
     let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
     let mut mounted = Mounted::new(&server, &folder);
     let mut file = File::open(mounted.path(BIG)).unwrap();
-    compare(&mut file, BIG, 0, 20 << 20);
+    let mut file = within(Duration::from_secs(30), move || {
+        compare(&mut file, BIG, 0, 20 << 20);
+        file
+    });
     let (reading, started) = mpsc::channel();
     let reader = thread::spawn(move || {
         let _ = reading.send(());

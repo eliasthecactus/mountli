@@ -35,7 +35,9 @@ impl Mount {
             Some(false) => return Err(io::Error::other("This folder already belongs to another cloud program.")),
             None => register(&folder)?,
         }
-        let connection = Session::new().connect(&folder, files::Files::new(storage, runtime))?;
+        let connection = Session::new()
+            .connect(&folder, files::Files::new(storage, runtime))
+            .map_err(|error| io::Error::other(format!("Windows does not connect the folder: {error}")))?;
         Ok(Self { connection })
     }
 
@@ -78,7 +80,7 @@ fn register(folder: &Path) -> io::Result<()> {
         .user_security_id(SecurityId::current_user()?)
         .account_name(account(folder))
         .build();
-    Ok(id.register(info)?)
+    id.register(info).map_err(|error| io::Error::other(format!("Windows does not accept the folder: {error}")))
 }
 
 /// Windows wants a name for each folder that stays the same, and that contains no `!`.

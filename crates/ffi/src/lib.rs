@@ -17,7 +17,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use mountli_storage::{Reader, Storage};
+use mountli_storage::{Login, Reader, Storage};
 use tokio::{runtime::Runtime, sync::Notify};
 
 uniffi::setup_scaffolding!();
@@ -114,7 +114,7 @@ pub struct Location {
 impl Location {
     #[uniffi::constructor]
     pub fn webdav(address: String, user: String, password: String) -> Result<Arc<Self>, Problem> {
-        Ok(Arc::new(Self { storage: Storage::webdav(&address, &user, &password)? }))
+        Ok(Arc::new(Self { storage: Storage::webdav(&address, Login::new(&user, &password))? }))
     }
 
     pub fn list(&self, folder: String) -> Result<Vec<Item>, Problem> {

@@ -48,16 +48,20 @@ impl Files {
         let reader =
             lock(&self.open).entry(file).or_insert_with(|| Arc::new(Mutex::new(self.storage.open(path, size)))).clone();
         let mut reader = lock(&reader);
+        tracing::debug!(file, ?range, "Windows asks for content");
         let mut at = range.start / PAGE * PAGE;
         let end = range.end.next_multiple_of(PAGE).min(size);
         while at < end {
             let next = (at + PIECE).min(end);
             let bytes = self.runtime.block_on(reader.read(at..next)).map_err(|error| refuse(&error))?;
             if bytes.len() as u64 != next - at {
+                tracing::warn!("a part of a file has the wrong length");
                 return Err(CloudErrorKind::Unsuccessful);
             }
-            // Fails only if nobody waits for this part any more.
-            ticket.write_at(&bytes, at).map_err(|_| CloudErrorKind::RequestAborted)?;
+            if let Err(error) = ticket.write_at(&bytes, at) {
+                tracing::warn!(file, at, "Windows does not take a part of a file: {error}");
+                return Err(CloudErrorKind::RequestAborted);
+            }
             at = next;
         }
         Ok(())
@@ -84,13 +88,17 @@ impl SyncFilter for Files {
             tracing::warn!("{} names cannot be shown on Windows", all - placeholders.len());
         }
         for batch in placeholders.chunks_mut(BATCH) {
-            ticket.pass_with_placeholders(batch).map_err(|_| CloudErrorKind::Unsuccessful)?;
+            ticket.pass_with_placeholders(batch).map_err(|error| {
+                tracing::warn!("Windows does not take the entries of a folder: {error}");
+                CloudErrorKind::Unsuccessful
+            })?;
         }
         Ok(())
     }
 
     /// The last program closed the file.
     fn closed(&self, request: Request, _: info::Closed) {
+        tracing::debug!(file = request.file_id(), "closed");
         lock(&self.open).remove(&request.file_id());
     }
 }

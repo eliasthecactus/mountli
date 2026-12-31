@@ -1,0 +1,18 @@
+//! The engine of Mountli.
+//!
+//! Everything that can lose data lives here, and nothing in here knows which operating system it runs on. The desktop
+//! app, the command line and the web client all talk to it through [`Engine::call`].
+
+mod engine;
+mod error;
+mod examples;
+mod model;
+mod store;
+
+pub use engine::Engine;
+pub use error::{Error, Result};
+pub use model::*;
+
+/// The identifier of the app on every system. The folder with the database carries this name.
+pub const APP_ID: &str = "ch.benavo.mountli";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

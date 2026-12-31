@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "What the window may do: call the engine, and open the pages of the project in the browser of the system.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-call",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://eliasthecactus.github.io/mountli/*" },
+        { "url": "https://github.com/eliasthecactus/mountli" },
+        { "url": "https://github.com/eliasthecactus/mountli/*" }
+      ]
+    }
+  ]
+}

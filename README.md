@@ -1,42 +1,67 @@
+<div align="center">
+
+<img src="docs/public/icon.png" width="96" alt="">
+
 # Mountli
 
-**Rclone in Finder & Files.**
+**Your servers and cloud storage as ordinary folders.**
 
-Mountli is a free native app for iPhone, iPad, and Mac that exposes configured rclone remotes as Apple File Provider locations. Apple manages local materialization; Mountli talks directly to storage providers. There is no Mountli account, hosted relay, analytics, advertising, subscription, or paid tier.
+On Mac, Windows, Linux, iPhone, iPad and Android, and in any browser.<br>
+Free and open source, without an account and without a server in between.
 
-## Status
+[Documentation](https://eliasthecactus.github.io/mountli/) · [Roadmap](https://eliasthecactus.github.io/mountli/project/roadmap) · [What is new](CHANGELOG.md)
 
-Mountli is under active development. The source architecture targets Swift 6, Xcode 26.6, iOS/iPadOS 18+, macOS 15+, Go 1.26, and rclone v1.75.2. Distribution builds require Apple signing, registered App IDs and App Group, and matching provisioning profiles; the production targets do not use the development-only FileProvider Testing Mode entitlement.
+[![CI](https://github.com/eliasthecactus/mountli/actions/workflows/ci.yml/badge.svg)](https://github.com/eliasthecactus/mountli/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/eliasthecactus/mountli?color=555)](LICENSE)
 
-## Architecture
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/screens/computer-dark.webp">
+  <img src="docs/public/screens/computer-light.webp" alt="Mountli with four made-up locations">
+</picture>
 
-- `GoBridge/`: gomobile-safe rclone bridge with every statically compiled upstream backend.
-- `Packages/MountliCore/`: domain, vault, policy, diagnostics, state, and bridge boundaries.
-- `Packages/MountliFileProvider/`: replicated File Provider implementation.
-- `App/`: shared SwiftUI host, platform entry points, File Provider extensions, and native assets.
-- `Documentation/`: threat model, managed deployment, App Review, and release runbooks.
+</div>
 
-Mountli intentionally does not use macFUSE, an rclone subprocess, the rclone RC server, runtime plugins, or a second VFS cache.
+> [!IMPORTANT]
+> **Mountli is being rebuilt from scratch, and you cannot use it for your files yet.** The app, its interface, a local web server and the documentation exist. Real storage comes next. The releases on GitHub belong to the first Mountli, which is no longer developed.
 
-## Build
+## What it will do
 
-Prerequisites: Xcode 26.6 and [mise](https://mise.jdx.dev/). XcodeGen, Go, Ruby, gomobile, and release gems are pinned by the repository.
+- **Show your storage where your files already are**: in Finder, Explorer, the Files app and every program that opens files. There is no driver to install.
+- **Fetch files when you open them.** A folder with a terabyte takes almost no room.
+- **Never lose a save.** A change waits in an outbox on your device until the server has confirmed it. It survives a crash and a week without network.
+- **Never overwrite in silence.** When a file changed in two places, you get both versions.
+- **Work with what you have**: Nextcloud and WebDAV, SFTP and S3 first, then OneDrive, Google Drive, Dropbox and encrypted folders.
+- **Open in a browser**, served by your own NAS or home server, for devices where you cannot install anything.
 
-```sh
-make bootstrap
-make bridge
-make generate
-make test
+| | Release |
+|---|---|
+| Mac, Windows, Linux | 0.1 |
+| iPhone, iPad, Android | 0.2 |
+| Web client | 0.3 |
+| Cloud accounts, encrypted folders | 0.4 |
+
+[What has to be true before each of them](https://eliasthecactus.github.io/mountli/project/roadmap)
+
+## Look at it today
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 24.
+
+```bash
+npm ci
+npm run build
+cargo run -p mountli -- serve --examples
 ```
 
-Generated binary artifacts, including `RcloneCore.xcframework`, are not committed.
+This prints an address that opens Mountli in your browser, with made-up locations. For the app itself, run `npm run tauri dev`. It needs [a few packages more](https://eliasthecactus.github.io/mountli/develop/start#the-app).
 
-The `MOUNTLI-macOS` and `MOUNTLI-iOS` schemes are App Store products. `MOUNTLI-macOS-Direct` is a separately identified Developer ID product with Sparkle 2.10.0 updates. Signed distribution additionally requires exact App Group-enabled profiles and the scoped secrets listed in `Documentation/Release.md`. Every production tag packages upload-ready iOS IPA and Mac App Store PKG files as a private Actions artifact; the repository delivery-mode variable selects automatic App Store Connect upload or deferred Transporter upload.
+## How it is built
 
-## Security and privacy
+One engine in Rust holds everything that could lose data. Thin adapters connect it to each system, and providers to each storage. The interface is written once, in React, and runs in the app through [Tauri](https://tauri.app) and in a browser.
 
-Configuration is encrypted locally. File contents and credentials go directly between the device and storage providers selected by the user. Apple may materialize decrypted content in its protected File Provider cache. See [SECURITY.md](SECURITY.md), the [threat model](Documentation/ThreatModel.md), and the [benavo privacy policy](https://benavo.ch/privacy).
+[Architecture](https://eliasthecactus.github.io/mountli/develop/architecture) · [How a save works](https://eliasthecactus.github.io/mountli/develop/saving) · [Why it is built this way](https://eliasthecactus.github.io/mountli/project/decisions)
 
-## License
+## Help
 
-Mountli is MIT licensed. Embedded rclone and its dependencies retain their respective licenses; see `THIRD_PARTY_NOTICES.txt`.
+Try it and say what is unclear, or [write code](CONTRIBUTING.md). Found a security problem? Please [report it privately](https://github.com/eliasthecactus/mountli/security/advisories/new).
+
+[MIT](LICENSE). Mountli is not connected to any of the storage services named here.

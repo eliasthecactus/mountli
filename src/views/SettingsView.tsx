@@ -1,0 +1,58 @@
+import { BookOpen, Bug, Code, Info } from "lucide-react";
+import { links } from "../lib/links";
+import { setTheme } from "../lib/store";
+import { text } from "../lib/text";
+import type { Overview, Theme } from "../lib/types";
+import { Link } from "../ui/Link";
+
+const themes: Theme[] = ["system", "light", "dark"];
+
+export function SettingsView({ overview }: { overview: Overview }) {
+  return (
+    <article className="page">
+      <header>
+        <h1>{text.settings}</h1>
+      </header>
+      <fieldset className="choice">
+        <legend>{text.appearance}</legend>
+        {themes.map((theme) => (
+          <label key={theme}>
+            <input
+              type="radio"
+              name="theme"
+              checked={overview.settings.theme === theme}
+              onChange={() => void setTheme(theme)}
+            />
+            {text.themes[theme]}
+          </label>
+        ))}
+      </fieldset>
+      <section>
+        <h2>{text.about}</h2>
+        <ul className="rows">
+          <li>
+            <Info aria-hidden />
+            <span className="names">
+              <b>
+                {text.version} {overview.version}
+              </b>
+              <small>{text.licence}</small>
+            </span>
+          </li>
+          <li>
+            <BookOpen aria-hidden />
+            <Link to={links.documentation}>{text.documentation}</Link>
+          </li>
+          <li>
+            <Code aria-hidden />
+            <Link to={links.repository}>{text.source}</Link>
+          </li>
+          <li>
+            <Bug aria-hidden />
+            <Link to={links.issues}>{text.report}</Link>
+          </li>
+        </ul>
+      </section>
+    </article>
+  );
+}

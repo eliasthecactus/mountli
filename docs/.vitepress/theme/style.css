@@ -1,0 +1,106 @@
+/* The colours of the app, see src/styles.css. */
+:root {
+  --vp-font-family-base: "Figtree Variable", system-ui, sans-serif;
+  --vp-c-brand-1: #0062d1;
+  --vp-c-brand-2: #0055b6;
+  --vp-c-brand-3: #0064d6;
+  --vp-c-brand-soft: rgb(0 98 209 / 10%);
+  --vp-c-text-1: #14181c;
+  --vp-c-text-2: #55606a;
+  --vp-c-bg-alt: #f2f4f6;
+  --vp-c-divider: #d9dee3;
+  --vp-c-gutter: #d9dee3;
+  --m-field: #0064d6;
+  --m-warn: #985700;
+}
+.dark {
+  --vp-c-brand-1: #5cb0ff;
+  --vp-c-brand-2: #82c3ff;
+  --vp-c-brand-3: #5cb0ff;
+  --vp-c-brand-soft: rgb(92 176 255 / 14%);
+  --vp-c-text-1: #e9ecef;
+  --vp-c-text-2: #a5afb9;
+  --vp-c-bg: #101316;
+  --vp-c-bg-alt: #0c0f11;
+  --vp-c-bg-elv: #1c2024;
+  --vp-c-bg-soft: #181c20;
+  --vp-c-divider: #2d343a;
+  --vp-c-gutter: #2d343a;
+  --vp-button-brand-text: #062038;
+  --vp-button-brand-hover-text: #062038;
+  --vp-button-brand-active-text: #062038;
+  --m-field: #0a3f7e;
+  --m-warn: #f5b64f;
+}
+
+.vp-doc h1 {
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.vp-doc h2 {
+  letter-spacing: -0.015em;
+}
+/* Tables that are mostly text read better without stripes and boxes. */
+.vp-doc table {
+  display: table;
+  width: 100%;
+}
+.vp-doc tr,
+.vp-doc tr:nth-child(2n) {
+  background: none;
+}
+.vp-doc th,
+.vp-doc td {
+  border: 0;
+  border-top: 1px solid var(--vp-c-divider);
+  padding: 10px 16px 10px 0;
+  vertical-align: top;
+}
+.vp-doc th {
+  border: 0;
+  background: none;
+  color: var(--vp-c-text-2);
+  font-size: 13px;
+}
+.vp-doc tr {
+  border: 0;
+}
+.vp-doc td:first-child {
+  font-weight: 600;
+}
+.vp-doc img {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}
+.vp-doc h2,
+.vp-doc h3 {
+  text-wrap: balance;
+}
+/* Markdown puts pictures that follow each other into one paragraph. */
+.phones p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+.phones img {
+  width: min(100%, 260px);
+  border-radius: 24px;
+}
+@media (max-width: 640px) {
+  .vp-doc table {
+    font-size: 14px;
+  }
+  .vp-doc th,
+  .vp-doc td {
+    padding-right: 10px;
+    overflow-wrap: break-word;
+    hyphens: auto;
+  }
+  .vp-doc td code {
+    overflow-wrap: anywhere;
+  }
+}
+html.dark .only-light,
+html:not(.dark) .only-dark {
+  display: none;
+}

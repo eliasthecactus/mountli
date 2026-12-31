@@ -1,14 +1,4 @@
-title = "MOUNTLI secret scanning"
+title = "Mountli"
 
 [extend]
 useDefault = true
-
-[[allowlists]]
-description = "Generated build products and vendored binaries"
-paths = [
-  '''^\.build/''',
-  '''^\.build-cache/''',
-  '''^\.bundle/''',
-  '''^DerivedData/''',
-  '''^Packages/MountliCore/Vendor/''',
-]

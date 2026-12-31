@@ -23,6 +23,8 @@ Whoever gets into the web client sees your files. So it starts closed, and you o
 | Requests from other pages, and to other names, are refused | A page you visit cannot talk to Mountli behind your back |
 | The page may load nothing from elsewhere and cannot be framed | There is no way out for data, and no false frame around it |
 
+The address with the secret is printed in your terminal, because you need it to open the page. It works until Mountli is stopped. If you send the output of `mountli serve` to a file, that file contains the secret too.
+
 ## What comes with 0.3
 
 - **A password** of at least 12 characters, stored only as a slow hash (Argon2id). Every wrong attempt makes the next one slower.

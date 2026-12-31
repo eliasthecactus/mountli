@@ -34,7 +34,7 @@ Open this address in a browser on this computer:
 Ctrl+C stops it.
 ```
 
-The part after the `#` is a secret that is new at every start. It opens the page once and disappears from the address bar.
+The part after the `#` is a secret. It works until you stop Mountli, and the next start makes a new one. Whoever has the address and uses this computer can open the page, so do not pass it on.
 
 ## As an app
 

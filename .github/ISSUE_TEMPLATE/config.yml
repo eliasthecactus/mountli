@@ -1,8 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Security vulnerability
+  - name: Security problem
     url: https://github.com/eliasthecactus/mountli/security/advisories/new
-    about: Report security issues privately; never post credentials in an issue.
-  - name: Support
-    url: https://github.com/eliasthecactus/mountli/issues
-    about: Ask for help without posting credentials or private diagnostics.
+    about: Please report it here in private, not in an issue.
+  - name: Documentation
+    url: https://eliasthecactus.github.io/mountli/
+    about: What works, how to try it, and how it is built

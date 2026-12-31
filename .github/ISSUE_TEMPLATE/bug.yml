@@ -1,31 +1,26 @@
-name: Bug report
-description: Report a reproducible Mountli problem
-title: "[Bug]: "
-labels: [bug, needs-triage]
+name: Something does not work
+description: A crash, a wrong result, or a storage that Mountli cannot talk to
+labels: [bug]
 body:
-  - type: checkboxes
+  - type: markdown
     attributes:
-      label: Safety
-      options:
-        - label: I removed credentials, tokens, private keys, and sensitive filenames.
-          required: true
-        - label: I searched existing issues.
-          required: true
-  - type: input
-    attributes: { label: Mountli version, placeholder: 1.0.0 (1) }
+      value: Please leave out passwords, keys, real server names and file names. Security problems go to a [private report](https://github.com/eliasthecactus/mountli/security/advisories/new) instead.
+  - type: textarea
+    attributes: { label: "What happened, and what did you expect?" }
     validations: { required: true }
-  - type: input
-    attributes: { label: Apple device and OS, placeholder: MacBook Pro, macOS 26.0 }
-    validations: { required: true }
-  - type: input
-    attributes: { label: Backend type, placeholder: sftp, s3, crypt over webdav }
+  - type: dropdown
+    attributes:
+      label: "Is a file missing or damaged?"
+      description: These problems come first.
+      options: ["No", "Yes", "Not sure"]
     validations: { required: true }
   - type: textarea
-    attributes: { label: Reproduction steps }
+    attributes: { label: "How can we make it happen again?" }
+  - type: input
+    attributes: { label: Mountli version, description: "At the bottom of the settings, or `mountli --version`" }
     validations: { required: true }
-  - type: textarea
-    attributes: { label: Expected behavior }
+  - type: input
+    attributes: { label: System and version, placeholder: "macOS 27, Windows 11, Fedora 45, iOS 27, Android 17" }
     validations: { required: true }
-  - type: textarea
-    attributes: { label: Actual behavior and diagnostic codes }
-    validations: { required: true }
+  - type: input
+    attributes: { label: Storage, placeholder: "Nextcloud 33, OpenSSH 10, MinIO" }

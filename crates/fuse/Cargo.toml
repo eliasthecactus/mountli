@@ -1,0 +1,20 @@
+[package]
+name = "mountli-fuse"
+description = "Shows a location as a folder on Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+fuser = "0.23"
+mountli-storage.workspace = true
+rustix = { version = "1", features = ["process"] }
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

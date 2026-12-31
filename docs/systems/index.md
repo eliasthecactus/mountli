@@ -2,7 +2,7 @@
 
 <Status is="planned">
 
-Mounting is proven on all five systems first, then built. The app itself already opens on Mac, Windows, Linux and iPhone, and can be built for Android.
+Mounting is proven on all five systems first, then built. [How far that is](/develop/systems#results). The app itself already opens on Mac, Windows, Linux and iPhone, and can be built for Android.
 
 </Status>
 

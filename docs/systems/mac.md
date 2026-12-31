@@ -12,6 +12,10 @@ Mountli brings a [File Provider](https://developer.apple.com/documentation/filep
 - **Space comes back by itself.** macOS removes local copies that are saved and have not been used for a while. **Remove Download** in the menu of a file does it at once.
 - **Keep Downloaded** in the same menu keeps a file or folder on the Mac.
 
+## The first time
+
+macOS shows the files of a location only after you have allowed it. Until then the folder exists, but nothing in it can be opened. Mountli cannot do this for you.
+
 ## What to know
 
 - Spotlight finds files by name. Their content is searchable only when they are on the Mac.

@@ -105,6 +105,10 @@ jobs:
       - run: npm run tauri ios init -- --ci --skip-targets-install
       - run: npm run icons
       - run: npm run tauri ios build -- --ci --debug --target aarch64-sim
+      - name: Build the File Provider extension
+        run: |
+          command -v xcodegen || brew install xcodegen
+          scripts/apple.sh phone
 
   android:
     runs-on: ubuntu-24.04
@@ -123,10 +127,33 @@ jobs:
       - run: npm run icons
       - run: npm run tauri android build -- --ci --debug --apk --target aarch64
 
+  # A real Android with the documents provider, and the test server next to it.
+  android-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup target add x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/android.sh x86_64
+      - run: cargo build -p mountli-testserver --locked
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: nohup target/debug/mountli-testserver 127.0.0.1:8718 > /dev/null 2>&1 &
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          script: result=0; gradle -p android :files:connectedDebugAndroidTest || result=1; adb logcat -d -s mountli-proof:I mountli:W; exit $result
+
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, browser, iphone, android]
+    needs: [interface, documentation, engine, browser, iphone, android, android-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

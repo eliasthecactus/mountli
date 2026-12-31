@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cli", "crates/engine", "crates/web", "src-tauri"]
+members = ["crates/cli", "crates/cloudfiles", "crates/engine", "crates/ffi", "crates/fuse", "crates/storage", "crates/testserver", "crates/web", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,10 @@ publish = false
 
 [workspace.dependencies]
 mountli-engine = { path = "crates/engine" }
+mountli-cloudfiles = { path = "crates/cloudfiles" }
+mountli-fuse = { path = "crates/fuse" }
+mountli-storage = { path = "crates/storage" }
+mountli-testserver = { path = "crates/testserver" }
 mountli-web = { path = "crates/web" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -35,6 +39,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 opt-level = 1
+
+# It invents gigabytes.
+[profile.dev.package.mountli-testserver]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

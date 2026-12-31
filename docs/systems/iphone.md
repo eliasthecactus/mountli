@@ -21,10 +21,11 @@ Your locations appear in Apple’s **Files** app under **Browse**, and in every 
 2. Open **Files**, choose **Browse**, then the three dots and **Edit**.
 3. Switch your location on.
 
-Apple does not allow an app to do steps 2 and 3 for you.
+Apple does not allow an app to do steps 2 and 3 for you. Newer versions of iOS ask on their own when you open the location.
 
 ## What to know
 
+- **Big files** are fetched completely before they open, also films. iOS offers no way to start in the middle in the Files app.
 - **Big uploads** continue in the background when the storage accepts a file in pieces. Otherwise they start again after an interruption.
 - **Changes from elsewhere** appear when you open the folder. In the background, iOS decides when Mountli may look.
 - **Mobile data:** you choose for each location whether it may be used. Otherwise your changes wait for Wi-Fi.

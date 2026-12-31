@@ -34,19 +34,20 @@ crates/
   engine/       files, outbox, conflicts, settings, database
   web/          serves the interface to a browser
   cli/          the program `mountli`
-  storage/      planned: one trait, all providers
+  storage/      lists folders and reads files, WebDAV so far
+  cloudfiles/   the folder on Windows
+  fuse/         the folder on Linux
+  ffi/          the bridge to Swift and Kotlin
+  testserver/   a server with invented files that can disappear on request
   vault/        planned: logins, taken over from Postern
   crypt/        planned: the encryption format of rclone
-  cloudfiles/   planned: Windows
-  fuse/         planned: Linux
-  ffi/          planned: the bridge to Swift and Kotlin
-apple/          planned: File Provider for Mac and iPhone, in Swift
-android/        planned: documents provider, in Kotlin
+apple/          File Provider for Mac and iPhone, in Swift
+android/        documents provider, in Kotlin
 src-tauri/      the app: window, later tray and updates
 src/            the interface, in React
 tests/          the real interface, and the start of the app
 docs/           this site
-brand/          the icon
+brand/          the icon, `icon.svg` is the source of all others
 ```
 
 ## How the parts talk

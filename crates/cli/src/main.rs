@@ -3,7 +3,11 @@
 use std::{error::Error, path::PathBuf, process::ExitCode, sync::Arc};
 
 use clap::{Args, Parser, Subcommand};
+#[cfg(windows)]
+use mountli_cloudfiles as system;
 use mountli_engine::{APP_ID, Engine, Place};
+#[cfg(target_os = "linux")]
+use mountli_fuse as system;
 use mountli_web::Server;
 
 /// Your servers and cloud storage as ordinary folders.
@@ -32,6 +36,20 @@ enum Command {
         #[arg(long, default_value_t = 8717)]
         port: u16,
     },
+    /// Show a WebDAV server as a folder, to try whether this works on your system. Read only
+    #[cfg(any(target_os = "linux", windows))]
+    Mount {
+        /// The address of the server, such as https://cloud.example.ch/remote.php/dav/files/anna
+        address: String,
+        /// The folder that shows the files
+        folder: PathBuf,
+        /// The user name. The password comes from the variable MOUNTLI_PASSWORD
+        #[arg(long, default_value = "")]
+        user: String,
+    },
+    /// Take such a folder away again
+    #[cfg(any(target_os = "linux", windows))]
+    Unmount { folder: PathBuf },
 }
 
 #[derive(Args)]
@@ -71,6 +89,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.open()?, json),
         Command::Serve { data, port } => serve(data.open()?, port),
+        #[cfg(any(target_os = "linux", windows))]
+        Command::Mount { address, folder, user } => mount(&address, &folder, &user),
+        #[cfg(any(target_os = "linux", windows))]
+        Command::Unmount { folder } => Ok(system::remove(&folder)?),
     }
 }
 
@@ -106,11 +128,25 @@ async fn serve(engine: Engine, port: u16) -> Result<(), Box<dyn Error>> {
     let server =
         Server::bind(Arc::new(engine), port).await.map_err(|e| format!("Mountli cannot listen on port {port}: {e}"))?;
     println!("Open this address in a browser on this computer:\n\n  {}\n\nCtrl+C stops it.", server.address());
-    let stop = async {
-        // Without a way to be stopped by hand, it runs until the process ends.
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    };
-    Ok(server.run(stop).await?)
+    Ok(server.run(stopped()).await?)
+}
+
+/// Without a way to be stopped by hand, this waits until the process ends.
+async fn stopped() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::main]
+async fn mount(address: &str, folder: &std::path::Path, user: &str) -> Result<(), Box<dyn Error>> {
+    let password = std::env::var("MOUNTLI_PASSWORD").unwrap_or_default();
+    let storage = mountli_storage::Storage::webdav(address, user, &password)?;
+    // A wrong address or login is said here, not later by an empty folder.
+    storage.list("/").await?;
+    let mount = system::Mount::new(storage, folder, tokio::runtime::Handle::current())?;
+    println!("Your files are in {}\n\nCtrl+C stops it.", folder.display());
+    stopped().await;
+    Ok(tokio::task::spawn_blocking(|| mount.end()).await??)
 }

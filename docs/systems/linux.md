@@ -1,6 +1,10 @@
 # Linux
 
-<Status is="planned" in="0.1" />
+<Status is="planned" in="0.1">
+
+A first try for reading works today, with [`mountli mount`](/guide/command-line#mount).
+
+</Status>
 
 Your locations are folders under `~/Mountli`. They work in every program, also in the terminal and in containers that can see your home folder.
 

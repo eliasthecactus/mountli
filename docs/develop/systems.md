@@ -1,8 +1,8 @@
 # Connect a system
 
-<Status is="planned">
+<Status is="partly">
 
-The next step of the project proves all five mounts with a read-only folder. What turns out differently is corrected here.
+Read-only folders from a WebDAV server exist for all five systems. How far each one is proven stands [at the end of this page](#results).
 
 </Status>
 
@@ -20,17 +20,25 @@ A replicated extension (`NSFileProviderReplicatedExtension`) in Swift, almost th
 | `deleteItem` | An entry in the outbox |
 
 - **Memory:** about 20 MB on the iPhone for everything. No file and no listing may be in memory as a whole. A test on a real device watches this, because the simulator does not enforce the limit.
-- **Identity:** the system wants an identifier that survives renaming. The engine gives every file a number of its own.
+- **Identity:** the system wants an identifier that survives renaming. The engine gives every file a number of its own. Until something can be renamed, the path is enough.
+- **Parts of a file:** macOS can ask for a range of a file (`NSFileProviderPartialContentFetching`, from macOS 12.3). iOS has no such question and always fetches the whole file before it opens. Only Mountli’s own app could play a film on the iPhone while it arrives.
+- **Consent:** both systems ask the person first. Until they allow the extension, macOS does not start it, and every look into the folder ends with “Operation timed out”. One permission is enough for several locations.
+- **Pieces on the Mac:** macOS asks for 1 MB and rests for more than half a second after each piece, so 1 GB would take over ten minutes. `apple/Files/Ahead.swift` therefore gives a program that reads from front to back more each time, up to 256 MB, as long as the pieces arrive quickly.
+- **Local copies on the Mac:** an entry has to say that its copy may be removed (`contentPolicy`). Otherwise macOS keeps every copy of a file that can only be read, and the disk fills up.
+- **One file:** the engine has to be linked into the extension. A library next to it works in the simulator and nowhere else. `scripts/apple.sh` checks this.
+- **Simulator:** it refuses entries that can only be read, and the folder stays empty. `apple/Files/Folders.swift` therefore allows writing there, and only there.
 - **Locks:** iOS ends a process that is put to sleep while it holds a lock on a file in the shared folder. The engine has to let go of the database before that.
-- **Signing:** the app and the extension share a folder, an app group. On a Mac, this needs a profile from Apple even outside the App Store. Whether a “Developer ID” is enough is [reported differently](https://developer.apple.com/forums/thread/773094), so it is tried first.
+- **Signing:** the app and the extension share a folder, an app group. On a Mac, a name for this folder that begins with the number of the team works without a profile from Apple, tried with an “Apple Development” certificate. Whether the same is true for a “Developer ID”, which a download needs, is [reported differently](https://developer.apple.com/forums/thread/773094) and not tried yet.
 
 ## Windows: Cloud Files
 
-In Rust with the `cloud-filter` crate, or with the functions of Windows directly if the crate falls short. It runs in the agent.
+In Rust with the `cloud-filter` crate. It will run in the agent. Until that exists, `mountli mount` holds the folder.
 
 - The folder is registered with `CfRegisterSyncRoot`. Files are placeholders until somebody opens them.
 - Windows asks for a range of a file, not for all of it. `read` works the same way.
 - Windows tells about changes afterwards, not before. The engine therefore looks at the file itself when it adds it to the outbox.
+- For now, Windows asks for the content of a folder once and keeps it. Changes from elsewhere come with the engine.
+- Names that Windows does not allow are left out for now, with a warning in the log. They will get [a replacement character](/systems/#where-systems-differ).
 - The sign in Explorer follows the state of the entry: in sync only when the outbox is empty for this file.
 
 ## Linux: FUSE 3
@@ -40,7 +48,8 @@ In Rust with the `fuser` crate, in the agent, without rights of an administrator
 - Here, Mountli keeps the local copies itself, within a limit.
 - Programs save in different ways. Many write a second file and rename it over the first. The engine must see one new version there, not a new file and a deletion.
 - `fsync` returns when the change is safe on this device. It does not wait for the server, otherwise every editor would freeze without a network.
-- When the agent ends, the folder must not stay behind as a broken mount.
+- When Mountli is ended by force, Linux leaves a broken mount behind. The next start recognises and removes it.
+- A read that fails is asked again by the system. After an error, the storage therefore answers “not reachable” at once for three seconds. Otherwise a program would wait twice as long.
 
 ## Android: documents provider
 
@@ -49,6 +58,7 @@ In Kotlin, with the engine in the process of the app.
 - `openDocument` returns a proxy (`StorageManager.openProxyFileDescriptor`), so a file is read piece by piece.
 - Uploads are a job of the system (`WorkManager`), which survives when the app is closed.
 - Nothing from Google Play Services is used.
+- **Open:** the check of certificates (`rustls-platform-verifier`) needs the context of the app before the first connection with HTTPS, and a small part in Kotlin. Without them the process ends. The proof uses HTTP and does not touch this.
 
 ## Proving a mount
 
@@ -60,3 +70,37 @@ An adapter counts as proven when all of this works with a server from the test c
 4. The server disappears during a transfer. The program gets an error within a minute and does not hang.
 5. Mountli is ended during a transfer. The system stays usable, and the folder comes back.
 6. On the iPhone: the memory stays clearly under 20 MB during all of this.
+
+### Results
+
+As of 1 January 2027, with `mountli-testserver` on the same computer. The times therefore say something about Mountli and nothing about a network.
+
+| | Linux | iPhone, simulator | Mac | Windows | Android |
+|---|---|---|---|---|---|
+| 1. 1,000 entries | 0.09 s | Mountli at once, iOS shows them after about 2 s | 1.6 s the first time | open | open |
+| 2. 1 GB, right checksum | 0.7 s | yes | 5 s copied, 7 s read in pieces | open | open |
+| 3. The middle of a file | one request of 1 MB | not possible on iOS | one request of 16 kB | open | open |
+| 4. The server disappears | error after 30 s | “Waiting…”, continues by itself when the server is back | error after 46 s, the folder stays usable | open | open |
+| 5. Mountli is ended | error at once, folder comes back | iOS starts it again and fetches the file completely | macOS starts it again, the program notices nothing | open | open |
+| 6. Memory | | 8.3 MB at most | 6.1 MB at most | | |
+
+What is open, and why:
+
+- **Mac:** proven with a certificate for development. Whether it also works in a download outside the App Store needs a “Developer ID”.
+- **Windows and Android:** the code compiles or passes the type check, and has never run. The tests for both are part of the checks on GitHub.
+- **iPhone:** the simulator does not enforce the limit for memory. The number has to be confirmed on a real device.
+
+### Try it yourself
+
+```bash
+cargo run --release -p mountli-testserver
+```
+
+The server offers a film of 1 GB, a folder with 1,000 files and some awkward names, all invented. `POST /control/silent` makes it disappear, `POST /control/back` brings it back.
+
+| | |
+|---|---|
+| Linux, Windows | `cargo test -p mountli --test mount` |
+| iPhone | `scripts/apple.sh phone`, then install the app “Mountli Proof” in the simulator |
+| Mac | `MOUNTLI_TEAM=<your team> scripts/apple.sh mac`, then start it with `show http://127.0.0.1:8718` |
+| Android | `scripts/android.sh aarch64`, then `gradle -p android :files:connectedDebugAndroidTest` with a running emulator |

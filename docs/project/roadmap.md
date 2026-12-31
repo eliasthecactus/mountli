@@ -4,17 +4,17 @@ Mountli is being built from scratch, with the riskiest parts first. Each step en
 
 There are no dates here. This is a project made in spare time, and a missed date helps nobody.
 
-## 1. Foundation <Badge type="tip" text="now" />
+## 1. Foundation <Badge type="info" text="done" />
 
 A new repository with the engine, the interface in its final look, the local web server, this documentation and tests on every system.
 
 **Done when** the empty app builds and starts on Mac, Windows and Linux, and builds for iPhone and Android.
 
-## 2. Prove the five mounts
+## 2. Prove the five mounts <Badge type="tip" text="now" />
 
 One read-only folder from a test server, in Finder, in the Files app, in Explorer, on Linux and on Android. No nice interface yet. This is where the project could fail, so it comes before everything that depends on it.
 
-**Done when** each of them opens a file of 1 GB, and a real iPhone stays clearly under 20 MB of memory. [All conditions](/develop/systems#proving-a-mount)
+**Done when** each of them opens a file of 1 GB, and a real iPhone stays clearly under 20 MB of memory. [All conditions](/develop/systems#proving-a-mount) and [how far they are met](/develop/systems#results)
 
 ## 3. Engine and safe saving
 

@@ -1,0 +1,25 @@
+[package]
+name = "mountli-storage"
+description = "Lists folders and reads files, the same way for every kind of storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1"
+futures-util = { version = "0.3", default-features = false }
+opendal = { version = "0.60", default-features = false, features = ["executors-tokio", "layers-timeout", "services-webdav"] }
+opendal-http-transport-reqwest = "0.60"
+reqwest = { version = "0.13", default-features = false }
+thiserror = "2"
+
+[dev-dependencies]
+mountli-testserver.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+[lints]
+workspace = true

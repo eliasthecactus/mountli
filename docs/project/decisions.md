@@ -70,4 +70,4 @@ Everything is public under the MIT licence: code, build scripts, tests, document
 
 *31 December 2026*
 
-The name, the icon and the identifier are kept from the first Mountli. The identifier is registered with Apple and must never change, because every system uses it to recognise the app and its data.
+The name and the identifier are kept from the first Mountli. The icon is new: a big and a little mountain. The identifier is registered with Apple and must never change, because every system uses it to recognise the app and its data.

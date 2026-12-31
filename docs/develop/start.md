@@ -61,6 +61,14 @@ npm run icons
 npm run tauri android dev
 ```
 
+## The icon
+
+`brand/icon.svg` is the source. After a change, this draws all the others:
+
+```bash
+npm run icons -- --draw
+```
+
 ## This documentation
 
 ```bash

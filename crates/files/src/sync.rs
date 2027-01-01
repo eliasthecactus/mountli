@@ -227,7 +227,8 @@ impl Shared {
                 self.moved(row, place, Some(entry), known)
             }
             (Err(Error::Exists), Ok(entry)) => self.step_aside(row.id, &place, &entry),
-            (Err(Error::Absent), Err(Error::Absent)) if Self::lost(storage, row, from).await? => {
+            // If something is in the new place now, somebody has put it there after an earlier attempt had arrived.
+            (Err(Error::Absent), Ok(_) | Err(Error::Absent)) if Self::lost(storage, row, from).await? => {
                 self.forget_lost(row, from)
             }
             (Err(Error::Absent), _) => {

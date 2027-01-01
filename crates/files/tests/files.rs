@@ -797,6 +797,54 @@ async fn what_disappears_while_it_was_moved_aside_is_not_looked_for_forever() {
 }
 
 #[tokio::test]
+async fn what_somebody_replaces_right_after_it_moved_is_not_looked_for_forever() {
+    let check = async |direct: bool, changed: bool| {
+        let server = TestServer::empty().unwrap();
+        let device = device_with(&server, direct, quick());
+        let start = if direct { "/remote.php/dav" } else { "" };
+        for name in ["One", "Two"] {
+            server.control.write(&format!("{start}/{name}.txt"), name);
+        }
+        let files = &device.files;
+        let (one, two) = (files.at("/One.txt").await.unwrap().id, files.at("/Two.txt").await.unwrap().id);
+        // They swap their names, so one of them gets a hidden one. It also leaves that again, but nobody hears of it.
+        server.control.fail([Fault::None, Fault::None, Fault::LostAnswer]);
+        files.rename(one, Files::ROOT, "Three.txt", false).unwrap();
+        files.rename(two, Files::ROOT, "One.txt", false).unwrap();
+        files.rename(one, Files::ROOT, "Two.txt", false).unwrap();
+        let swapped = async {
+            while on_server(&server) != texts(&[("/One.txt", "Two"), ("/Two.txt", "One")]) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), swapped).await.unwrap();
+        let (name, other) = if server.control.changed()[0] == format!("MOVE {start}/One.txt") {
+            ("Two", ("/One.txt", "Two"))
+        } else {
+            ("One", ("/Two.txt", "One"))
+        };
+        // After an interruption, the next attempt takes a few seconds.
+        server.control.write(&format!("{start}/{name}.txt"), "somebody else");
+        if changed {
+            device.write(&format!("/{name}.txt"), "changed here").await.unwrap();
+        }
+        device.finish().await;
+        device.names("/").await;
+        device.finish().await;
+        let (path, names) = (format!("/{name}.txt"), device.names("/").await);
+        let mut wanted = vec![other, (path.as_str(), "somebody else")];
+        let start = format!("{name} (from this device, ");
+        let mine = names.iter().find(|name| name.starts_with(&start)).map(|name| format!("/{name}"));
+        wanted.extend(mine.as_deref().map(|mine| (mine, "changed here")));
+        wanted.sort_unstable();
+        assert_eq!(on_server(&server), texts(&wanted), "direct: {direct}");
+        assert_eq!((names.len(), mine.is_some()), (wanted.len(), changed), "{names:?}");
+        assert_eq!(device.read(&path).await.unwrap(), "somebody else");
+    };
+    tokio::join!(check(false, false), check(false, true), check(true, false), check(true, true));
+}
+
+#[tokio::test]
 async fn something_moved_aside_can_take_the_name_of_the_folder_it_is_in() {
     let server = TestServer::empty().unwrap();
     server.control.create_folder("/Work");

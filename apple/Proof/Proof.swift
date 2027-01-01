@@ -16,6 +16,7 @@ struct ProofApp: App {
             Text(state).padding().task {
                 do {
                     let set = ProcessInfo.processInfo.environment
+                    if set["MOUNTLI_CHECK"] != nil { report("the app runs") }
                     let address = set["MOUNTLI_CHECK"] ?? "http://127.0.0.1:8718"
                     let usual = #"{"provider":"webdav","options":{"address":"\#(address)"}}"#
                     let target = set["MOUNTLI_TARGET"] ?? usual
@@ -56,10 +57,11 @@ struct ProofApp: App {
             state = "\(error)"
             report("failed: \(error)")
         }
+        // What an app says right before its end can get lost on the way to the script, and iOS may end the app as soon as
+        // the folder goes away.
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
         try? await NSFileProviderManager.remove(domain)
         try? Shared.set(nil, of: domain.identifier.rawValue)
-        // What an app says right before its end can get lost on the way to the script.
-        try? await Task.sleep(nanoseconds: 10_000_000_000)
         exit(0)
     }
 }

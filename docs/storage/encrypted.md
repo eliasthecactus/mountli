@@ -59,7 +59,7 @@ A file is encrypted in pieces of 32 KB, and each piece carries its own proof. If
 - **Two devices at the same time:** if somebody puts a file into a folder that you are just deleting, the folder comes back with everything in it that was not deleted yet. If its name is taken by then, it gets a number.
 - **Interruptions:** if Mountli is stopped in the middle of a deletion, encrypted content can stay behind that nobody sees any more. It only takes space. The health check of Cryptomator finds it.
 - **Once encrypted, always encrypted:** a location remembers that it is a vault. If the password gets lost on this device, Mountli asks for it and never shows the encrypted names as if they were your files.
-- **The command line:** `mountli add` cannot ask for this password yet. Add the location in the app or in the browser.
+- **The command line:** [`mountli add`](/guide/command-line#mountli-add) opens an encrypted folder with `--vault open` and makes a new one with `--vault create`.
 
 ## The format of rclone
 

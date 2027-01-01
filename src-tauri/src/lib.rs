@@ -85,10 +85,13 @@ fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         // The system may ask for a password first, and the window should be there by then.
         std::thread::spawn(move || mountli_system::started(&dir));
     }
-    app.manage(Opened(engine));
+    app.manage(Opened(engine.clone()));
     #[cfg(desktop)]
     if own_dir().is_none() {
         desktop::tray(app)?;
+        if let Ok(engine) = engine {
+            desktop::notices(app, engine)?;
+        }
     }
     Ok(())
 }

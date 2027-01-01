@@ -85,6 +85,7 @@ export const text = {
   activity: "Activity",
   onThisDevice: "On this device",
   used: (used: number, limit: number) => `${bytes(used)} of at most ${bytes(limit)}`,
+  free: (left: number) => `${bytes(left)} free`,
   usedHint: "Older files make room by themselves, once they are saved",
   add: {
     title: "Add a location",
@@ -109,6 +110,12 @@ export const text = {
       title: "Is this the right server?",
       body: "It shows this key. Compare it with the one that the person who runs the server gave you. Mountli remembers it and stops if it ever changes.",
       yes: "Yes, connect",
+    },
+    vault: {
+      title: "Create an encrypted folder?",
+      body: "This folder is empty. Mountli can encrypt everything that you put into it from now on. Without the password, nobody can open these files again, and nobody can bring it back.",
+      again: "The same password once more",
+      yes: "Create it",
     },
   },
   others: {
@@ -246,6 +253,7 @@ export const text = {
     download: "Download",
     none: "No limit",
   },
+  notices: "Tell me when a file was changed in two places, or when something needs me",
   atLogin: "Start Mountli with this computer, so that the folders are always there",
   appearance: "Appearance",
   themes: { system: "Like the system", light: "Light", dark: "Dark" },

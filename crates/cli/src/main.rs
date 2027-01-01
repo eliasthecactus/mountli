@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 #[cfg(windows)]
 use mountli_cloudfiles as system;
 use mountli_engine::{APP_ID, Engine, Place};
@@ -44,8 +44,8 @@ enum Command {
         data: Data,
         /// Its name, and the name of its folder
         name: String,
-        /// webdav, sftp, ftp, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also dropbox,
-        /// googledrive or onedrive
+        /// webdav, sftp, ftp, smb, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also
+        /// dropbox, googledrive or onedrive
         provider: String,
         /// How to reach it, each as name=value. The documentation lists the names for every provider
         #[arg(value_name = "NAME=VALUE")]
@@ -53,6 +53,10 @@ enum Command {
         /// Sign in on the page of your Nextcloud, of Dropbox, Google or Microsoft, instead of typing a password
         #[arg(long)]
         browser: bool,
+        /// The folder is encrypted as in Cryptomator: open it, or create it where nothing is yet. The password comes
+        /// from the variable MOUNTLI_VAULT_PASSWORD or is asked for
+        #[arg(long, value_name = "open|create")]
+        vault: Option<Vault>,
         /// Never change anything on the server
         #[arg(long)]
         read_only: bool,
@@ -108,6 +112,12 @@ enum Command {
     /// Take such a folder away again
     #[cfg(any(target_os = "linux", windows))]
     Unmount { folder: PathBuf },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Vault {
+    Open,
+    Create,
 }
 
 /// How other devices get in. Without any of this, only this computer does.
@@ -183,9 +193,10 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, browser, read_only, untested } => {
+        Command::Add { data, name, provider, options, browser, vault, read_only, untested } => {
             let engine = data.open()?.with_browser();
-            add(&engine, &name, &provider, &options, browser, read_only, untested)
+            let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_password(vault)?))).transpose()?;
+            add(&engine, &name, &provider, &options, browser, vault, read_only, untested)
         }
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
@@ -256,12 +267,26 @@ fn secrets(provider: &str) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
     Ok(BTreeMap::from([("password".to_owned(), rpassword::prompt_password(format!("{what}: "))?)]))
 }
 
+fn vault_password(vault: Vault) -> Result<String, Box<dyn Error>> {
+    if let Ok(password) = std::env::var("MOUNTLI_VAULT_PASSWORD") {
+        return Ok(password);
+    }
+    let password = rpassword::prompt_password("Password of the encrypted folder: ")?;
+    // Nobody can bring back what was encrypted with a password that was mistyped.
+    if vault == Vault::Create && rpassword::prompt_password("The same password once more: ")? != password {
+        return Err("The two passwords are not the same.".into());
+    }
+    Ok(password)
+}
+
+#[expect(clippy::too_many_arguments)]
 fn add(
     engine: &Engine,
     name: &str,
     provider: &str,
     options: &[String],
     browser: bool,
+    vault: Option<(Vault, String)>,
     read_only: bool,
     untested: bool,
 ) -> Result<(), Box<dyn Error>> {
@@ -283,13 +308,20 @@ fn add(
             secrets.insert("passphrase".to_owned(), password);
         }
     }
+    let create = vault.as_ref().is_some_and(|(vault, _)| *vault == Vault::Create);
+    secrets.extend(vault.map(|(_, password)| ("vault".to_owned(), password)));
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
     });
     if browser {
         form["login"] = sign_in(engine, &form)?;
     }
-    if !untested && let Err(error) = engine.call("location.test", json!({ "form": form })) {
+    while !untested && let Err(error) = engine.call("location.test", json!({ "form": form })) {
+        if error.code() == "vault-empty" && create {
+            engine.call("vault.create", json!({ "form": form }))?;
+            println!("The folder is encrypted now. Without the password, nobody can open these files again.");
+            continue;
+        }
         let Some(key) = error.detail() else { return Err(error.into()) };
         // The first time, only a person knows whether this is the right server.
         println!("The server shows this key:\n\n  {key}\n");
@@ -304,7 +336,6 @@ fn add(
             return Err("Nothing was added.".into());
         }
         form["options"]["fingerprint"] = json!(key);
-        engine.call("location.test", json!({ "form": form }))?;
     }
     engine.call("location.add", json!({ "form": form }))?;
     println!("Added. It appears as a folder while Mountli runs.");

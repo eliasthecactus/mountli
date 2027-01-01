@@ -14,7 +14,7 @@ use mountli_storage::{
 };
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Server {
     name: String,
     #[serde(flatten)]
@@ -66,11 +66,41 @@ fn names(mut entries: Vec<Entry>) -> Vec<String> {
     entries.into_iter().map(|entry| entry.name).collect()
 }
 
+/// Everything once more in an encrypted folder. Nothing may be different there.
+async fn check_encrypted(server: Server) {
+    let Server { name, mut target, mut secrets, versions, gap } = server;
+    if target.provider == Provider::Sftp {
+        let Err(Error::Fingerprint(found)) = Storage::new(&target, &secrets).unwrap().list("/").await else {
+            panic!("the key was not compared")
+        };
+        target.options.insert("fingerprint".to_owned(), found);
+    }
+    let plain = Storage::new(&target, &secrets).unwrap();
+    let folder = format!("/Vault {}", unique());
+    plain.create_folder(&folder).await.unwrap();
+    // Without a folder, SSH starts at the home of this person and not at the top.
+    let inside = match target.get("folder") {
+        "" if target.provider == Provider::Sftp => folder[1..].to_owned(),
+        around => format!("{}{folder}", around.trim_end_matches('/')),
+    };
+    target.options.insert("folder".to_owned(), inside);
+    secrets.0.insert("vault".to_owned(), "a public password".to_owned());
+    let storage = Storage::new(&target, &secrets).unwrap();
+    assert_eq!(storage.list("/").await, Err(Error::NoVault { empty: true }), "{name}");
+    storage.create_vault().await.unwrap();
+    secrets.0.insert("vault".to_owned(), "another public password".to_owned());
+    assert_eq!(Storage::new(&target, &secrets).unwrap().list("/").await, Err(Error::Password), "{name}");
+    secrets.0.insert("vault".to_owned(), "a public password".to_owned());
+    check(Server { name: format!("{name}, encrypted"), target, secrets, versions, gap }).await;
+    assert_eq!(names(plain.list(&folder).await.unwrap()), ["d", "masterkey.cryptomator", "vault.cryptomator"]);
+    plain.delete_folder(&folder).await.unwrap();
+}
+
 async fn check(server: Server) {
     let Server { name, mut target, secrets, versions, gap } = server;
     let start = Instant::now();
     let mut storage = Storage::new(&target, &secrets).unwrap();
-    if target.provider == Provider::Sftp {
+    if target.provider == Provider::Sftp && target.get("fingerprint").is_empty() {
         // Before anybody has said that this is the right server, not even the login is sent.
         let Err(Error::Fingerprint(found)) = storage.list("/").await else { panic!("the key was not compared") };
         assert!(found.starts_with("SHA256:"));
@@ -80,6 +110,7 @@ async fn check(server: Server) {
     if !target.get("user").is_empty() {
         let mut wrong = secrets.clone();
         wrong.0 = BTreeMap::from([("password".to_owned(), "d3Jvbmc=".to_owned())]);
+        wrong.0.extend(secrets.0.get("vault").map(|password| ("vault".to_owned(), password.clone())));
         let answer = Storage::new(&target, &wrong).unwrap().list("/").await;
         assert_eq!(answer, Err(Error::Login), "{name}");
     }
@@ -100,6 +131,7 @@ async fn check(server: Server) {
     assert_eq!(storage.look(&format!("{top}/nothing"), false).await, Err(Error::Absent));
     assert_eq!(storage.look(&format!("{top}/nothing"), true).await, Err(Error::Absent));
     assert!(storage.look(&top, true).await.unwrap().folder);
+    assert_eq!(storage.look(&top, false).await, Err(Error::Absent));
 
     // Names and sizes.
     let folder = format!("{top}/Names & more 100%");
@@ -162,6 +194,8 @@ async fn check(server: Server) {
     // A storage that keeps every version can still read the old one. It must never pass the new one off as the old.
     let fits = old_reader.as_ref().is_ok_and(|found| *found == big[..20]);
     assert!(old_reader.is_err() || fits || storage.guard() == Guard::Look, "{old_reader:?}");
+    // A network share cannot delete a folder while somebody reads a file in it.
+    drop((reader, whole));
 
     // Earlier versions. A Nextcloud names them after their second, and thins out those that are close together.
     let history = format!("{top}/History & 100%.txt");
@@ -218,20 +252,30 @@ async fn check(server: Server) {
     // More files than fit into one answer.
     let many = format!("{top}/Many");
     storage.create_folder(&many).await.unwrap();
-    let files = stream::iter(0..1_050).map(|number| {
+    // The layer that encrypts asks several times for each of them, which takes ten minutes with Nextcloud.
+    let count = if secrets.get("vault").is_empty() { 1_050 } else { 150 };
+    let files = stream::iter(0..count).map(|number| {
         let (storage, path) = (&storage, format!("{many}/{number}.txt"));
         async move { put(storage, &path, Expect::Absent, vec![b'x'; number % 7]).await.unwrap() }
     });
     files.buffer_unordered(8).collect::<Vec<_>>().await;
-    assert_eq!(storage.list(&many).await.unwrap().len(), 1_050);
+    assert_eq!(storage.list(&many).await.unwrap().len(), count);
+
+    // Only this folder goes, and nothing beside it or above it.
+    let beside = format!("{top} beside.txt");
+    put(&storage, &beside, Expect::Absent, content(5, 5)).await.unwrap();
+    storage.delete_folder(&many).await.unwrap();
+    assert_eq!(names(storage.list(&top).await.unwrap()), ["Big file.bin", "Moved"]);
 
     folders_move_completely(&storage, &format!("{top}/Moves"), gap).await;
 
     storage.delete_folder(&top).await.unwrap();
     assert_eq!(storage.list(&top).await, Err(Error::Absent));
+    storage.delete_file(&beside, None).await.unwrap();
     let guard = if storage.guard() == Guard::Server { "the server itself" } else { "a look right before" };
     let time = if keeps { "kept" } else { "not kept" };
     let space = storage.space().await.unwrap().is_some();
+    assert!(space || !name.contains("Nextcloud"), "the account there has a limit");
     println!("{name}: fine after {:.1?}. Guard: {guard}. Times: {time}. Space: {space}", start.elapsed());
 }
 
@@ -304,14 +348,96 @@ async fn folders_move_completely(storage: &Storage, top: &str, gap: bool) {
     assert_eq!(storage.rename(&other, &half, true).await, Err(Error::Absent));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs servers, see servers.sh"]
-async fn every_server_behaves_the_same() {
+fn servers() -> impl Iterator<Item = Server> {
     let list = std::env::var("MOUNTLI_TEST_SERVERS").expect("MOUNTLI_TEST_SERVERS, see servers.sh");
     let servers: Vec<Server> = serde_json::from_slice(&std::fs::read(Path::new(&list)).unwrap()).unwrap();
     let only = std::env::var("ONLY").unwrap_or_default();
-    let running = servers.into_iter().filter(|server| server.name.contains(&only));
-    let running: Vec<_> = running.map(|server| (server.name.clone(), tokio::spawn(check(server)))).collect();
+    servers.into_iter().filter(move |server| server.name.contains(&only))
+}
+
+/// A network share keeps small things beside the content, such as the coloured tags of Finder, and the day on which a
+/// file was made. Somebody who saves it again must not lose them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn a_saved_file_keeps_its_tags() {
+    for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
+        let storage = Storage::new(&target, &secrets).unwrap();
+        let name = format!("Tags {}.txt", unique());
+        let path = format!("/{name}");
+        let entry = put(&storage, &path, Expect::Absent, content(1, 10)).await.unwrap();
+
+        let host = target.get("host");
+        let config = smb2::ClientConfig {
+            addr: if host.contains(':') { host.to_owned() } else { format!("{host}:445") },
+            username: target.get("user").to_owned(),
+            password: secrets.get("password").to_owned(),
+            ..Default::default()
+        };
+        let mut other = smb2::SmbClient::connect(config).await.unwrap();
+        let mut share = other.connect_share(target.get("share")).await.unwrap();
+        other.write_stream(&share, &name, "tags", b"red").await.unwrap();
+        let made = UNIX_EPOCH + Duration::from_secs(1_234_567_890);
+        other.set_times(&share, &name, smb2::FileTimes::new().set_created(made)).await.unwrap();
+
+        let mark = storage.look(&path, false).await.unwrap().mark.or(entry.mark).unwrap();
+        put(&storage, &path, Expect::Same(mark), content(2, 20)).await.unwrap();
+        assert_eq!(other.read_file(&mut share, &name).await.unwrap(), content(2, 20));
+        assert_eq!(other.read_stream(&mut share, &name, "tags").await.unwrap(), b"red");
+        assert_eq!(other.stat(&mut share, &name).await.unwrap().created.to_system_time(), Some(made));
+        storage.delete_file(&path, None).await.unwrap();
+    }
+}
+
+/// Somebody who does not know the name of the shared folder learns which ones there are.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn a_server_names_its_shared_folders() {
+    for Server { mut target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
+        for wrong in ["", "nothing"] {
+            target.options.insert("share".to_owned(), wrong.to_owned());
+            let answer = Storage::new(&target, &secrets).unwrap().list("/").await;
+            assert!(matches!(&answer, Err(Error::Address(text)) if text.contains("files")), "{answer:?}");
+        }
+    }
+}
+
+/// Windows and Samba keep the name of an open file taken, even for the program that has it open.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn nobody_waits_for_somebody_who_is_reading() {
+    for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
+        let storage = Storage::new(&target, &secrets).unwrap();
+        let unique = unique();
+        let path = format!("/Film {unique}.mp4");
+        let film = content(1, 9_000_000);
+        let entry = put(&storage, &path, Expect::Absent, film.clone()).await.unwrap();
+        let mut watching = storage.stream(&path, 0..entry.size, entry.mark.as_ref()).await.unwrap();
+        let mut seen = watching.next().await.unwrap().unwrap().to_vec();
+
+        put(&storage, &path, Expect::Same(entry.mark.unwrap()), content(2, 20)).await.unwrap();
+        let also = storage.stream(&path, 0..20, None).await.unwrap();
+        storage.delete_file(&path, None).await.unwrap();
+        assert_eq!(storage.look(&path, false).await, Err(Error::Absent));
+        put(&storage, &path, Expect::Absent, content(3, 30)).await.unwrap();
+        while let Some(piece) = watching.next().await {
+            seen.extend_from_slice(&piece.unwrap());
+        }
+        assert!(seen == film);
+        drop((watching, also));
+        storage.delete_file(&path, None).await.unwrap();
+        let left = names(storage.list("/").await.unwrap());
+        assert!(!left.iter().any(|name| name.contains(&unique)), "{left:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn every_server_behaves_the_same() {
+    let both = |server: Server| async {
+        check(server.clone()).await;
+        check_encrypted(server).await;
+    };
+    let running: Vec<_> = servers().map(|server| (server.name.clone(), tokio::spawn(both(server)))).collect();
     let mut failed = Vec::new();
     for (name, test) in running {
         if test.await.is_err() {

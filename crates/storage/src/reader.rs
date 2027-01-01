@@ -86,7 +86,8 @@ impl Reader {
         if self.at == self.end {
             self.end = (self.at + self.length).max(needed).min(self.size);
             self.length = (self.length * 2).min(LONGEST);
-            self.pieces = Some(self.storage.stream(&self.file, self.at..self.end, self.mark.as_ref()).await?);
+            let part = self.storage.part(&self.file, self.at..self.end, self.mark.as_ref(), Some(self.size));
+            self.pieces = Some(part.await?);
         }
         let ended = || Error::Unreachable("the transfer ended early".to_owned());
         match self.pieces.as_mut().ok_or_else(ended)?.next().await {

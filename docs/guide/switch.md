@@ -33,6 +33,6 @@ Passwords come along. rclone writes them in a way that is not readable at first 
 | Private keys for SFTP | Only the place of the file is known. Mountli says where it is, and you paste its content. |
 | The bucket, from rclone | rclone writes it into every command and not into the file. |
 | Logins for Dropbox, Google Drive and OneDrive | They belong to the other program. You sign in again with the browser. |
-| SMB, Box, Backblaze without S3, and others | Mountli does not know them yet. It names every entry that it leaves out. |
+| Box, Backblaze without S3, and others | Mountli does not know them yet. It names every entry that it leaves out. |
 | Encrypted folders of rclone crypt | [Later](/storage/encrypted) |
 | Settings for speed and local copies | Mountli has its own |

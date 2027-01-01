@@ -73,7 +73,7 @@ jobs:
             npm run test:smoke
           fi
 
-  # Every kind of storage against a real server: SSH, FTP, Apache, Nextcloud, S3, Azure and Google.
+  # Every kind of storage against a real server: SSH, FTP, Samba, Apache, Nextcloud, S3, Azure and Google.
   servers:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -82,6 +82,41 @@ jobs:
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: crates/storage/tests/servers.sh all
+
+  # A real Windows shares a folder, and Mountli uses it from the same computer.
+  windows-share:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - shell: pwsh
+        run: |
+          New-LocalUser anna -Password (ConvertTo-SecureString 'Public-password-1' -AsPlainText -Force)
+          New-Item -ItemType Directory C:\share
+          icacls C:\share /grant 'anna:(OI)(CI)F'
+          New-SmbShare -Name files -Path C:\share -FullAccess anna
+          $options = @{ host = '127.0.0.1'; user = 'anna'; share = 'files' }
+          $plain = @{ name = 'Windows'; provider = 'smb'; options = $options; secrets = @{ password = 'Public-password-1' } }
+          $always = $plain.Clone()
+          $always.name = 'Windows, always encrypted'
+          $always.options = $options + @{ encryption = 'always' }
+          ConvertTo-Json @($plain, $always) -Depth 4 | Set-Content servers.json
+          $env:MOUNTLI_TEST_SERVERS = "$PWD\servers.json"
+          cargo test -p mountli-storage --test servers --locked -- --ignored --nocapture
+
+  # Encrypted folders, in turns with the official library of Cryptomator.
+  vault:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: 25 }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: crates/storage/tests/vault/run.sh
 
   # The real interface with the real engine behind it, as a computer and as a phone.
   browser:
@@ -215,7 +250,7 @@ jobs:
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, servers, browser, container, iphone, android, android-files, windows-files]
+    needs: [interface, documentation, engine, servers, windows-share, vault, browser, container, iphone, android, android-files, windows-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

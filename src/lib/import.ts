@@ -99,6 +99,8 @@ function bookmark(values: Values): Answer {
     case "ftp":
     case "ftps":
       return { choice: "ftp", typed: { host, port, user, folder, encryption: port === "990" ? "always" : "asked" } };
+    case "smb":
+      return { choice: "smb", typed: { host, port: port === "445" ? "" : port, user, share: bucket, folder: below } };
     case "dav":
     case "davs":
       return { choice: "webdav", typed: { address: server + folder, user } };
@@ -148,6 +150,11 @@ async function remote(values: Values): Promise<Answer> {
         choice: "ftp",
         typed: { host, port, user, password, encryption: values.tls === "true" ? "always" : "asked" },
       };
+    case "smb": {
+      const { domain = "" } = values;
+      const typed = { host, port, user: domain && user ? `${domain}\\${user}` : user, password };
+      return { choice: "smb", typed, note: "rclone does not say which shared folder you used." };
+    }
     case "webdav": {
       const personal =
         ["nextcloud", "owncloud"].includes(values.vendor ?? "") && url.includes("/remote.php/dav/files/");

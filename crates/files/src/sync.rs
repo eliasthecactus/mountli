@@ -55,7 +55,8 @@ impl Shared {
                 }
                 Link::Offline(why.clone())
             }
-            Err(error @ (Error::Login | Error::Fingerprint(_) | Error::Address(_))) => Link::Stopped(error.clone()),
+            // Only a person can change something about these.
+            Err(error) if stops(error) => Link::Stopped(error.clone()),
             // This says nothing about the server.
             Err(Error::Here(_)) => return,
             _ => {
@@ -149,7 +150,8 @@ impl Shared {
         let mut core = self.core();
         match error {
             // It is the server and not this file.
-            Error::Unreachable(_) | Error::Login | Error::Fingerprint(_) | Error::Address(_) => {}
+            Error::Unreachable(_) => {}
+            error if stops(error) => {}
             // Something is different than expected. The next round looks again.
             Error::Absent | Error::Changed | Error::Exists => core.wait(id, PAUSES[0]),
             error => {
@@ -161,7 +163,7 @@ impl Shared {
         Ok(())
     }
 
-    async fn create(&self, storage: &Storage, id: i64, place: (i64, String), path: &str) -> Result<()> {
+    async fn create(self: &Arc<Self>, storage: &Storage, id: i64, place: (i64, String), path: &str) -> Result<()> {
         match storage.create_folder(path).await {
             Ok(()) => {
                 let core = self.core();
@@ -177,6 +179,11 @@ impl Shared {
                 // Perhaps there is a file with this name.
                 let entry = storage.look(path, false).await.map_err(|_| error)?;
                 self.step_aside(id, &place, &entry)
+            }
+            Err(Error::Absent) => {
+                // The folder around it is gone. Trying again changes nothing before somebody has noticed that.
+                self.look_again(place.0);
+                Err(Error::Absent)
             }
             Err(error) => Err(error),
         }
@@ -224,10 +231,14 @@ impl Shared {
                 self.forget_lost(row, from)
             }
             (Err(Error::Absent), _) => {
-                // Somebody else has moved or deleted it. A look into the old folder shows what remains.
+                // Somebody else has moved or deleted it, or the folder that it should go to. A look into both shows what
+                // remains.
                 self.core().db.set_leaves(row.id, None)?;
                 if let Some((above, _)) = &row.there {
                     self.look_again(*above);
+                }
+                if row.there.as_ref().is_none_or(|(above, _)| *above != place.0) {
+                    self.look_again(place.0);
                 }
                 Err(Error::Absent)
             }
@@ -623,6 +634,19 @@ enum Sent {
     Done(Entry),
     Conflict(Entry),
     Gone,
+}
+
+/// Whether nothing works with this location until a person changes it.
+fn stops(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Login
+            | Error::Fingerprint(_)
+            | Error::Address(_)
+            | Error::Password
+            | Error::NoVault { .. }
+            | Error::Vault(_)
+    )
 }
 
 /// Whether the server has exactly this content.

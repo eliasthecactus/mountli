@@ -62,9 +62,11 @@ impl From<Error> for Failure {
             Error::Exists => Self::Exists,
             Error::Full => Self::Full,
             Error::Refused(_) => Self::Denied,
+            // Only the app can ask for another password.
             Error::Login | Error::Fingerprint(_) => Self::Login,
+            Error::Password | Error::NoVault { .. } | Error::Vault(_) => Self::Login,
             Error::Changed | Error::Unreachable(_) | Error::Address(_) => Self::Unreachable,
-            Error::Here(_) => Self::Here,
+            Error::Damaged | Error::Here(_) => Self::Here,
         }
     }
 }
@@ -465,6 +467,7 @@ fn service(provider: Provider) -> &'static str {
         Provider::WebDav => "WebDAV",
         Provider::Sftp => "SFTP",
         Provider::Ftp => "FTP",
+        Provider::Smb => "Network share",
         Provider::S3 => "S3",
         Provider::Azure => "Azure Blob Storage",
         Provider::Gcs => "Google Cloud Storage",

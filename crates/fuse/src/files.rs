@@ -42,7 +42,7 @@ fn number(error: &Error) -> Errno {
         Error::Absent => Errno::ENOENT,
         Error::Exists => Errno::EEXIST,
         Error::Full => Errno::ENOSPC,
-        Error::Login | Error::Refused(_) => Errno::EACCES,
+        Error::Login | Error::Password | Error::Refused(_) => Errno::EACCES,
         Error::Changed => Errno::ESTALE,
         _ => {
             tracing::warn!("a program got an error: {}", error.kind());

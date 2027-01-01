@@ -6,6 +6,8 @@
 #[cfg(target_os = "android")]
 mod certificates;
 mod dal;
+mod drive;
+mod dropbox;
 mod error;
 mod ftp;
 mod http;
@@ -13,6 +15,7 @@ mod items;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;
+mod onedrive;
 mod properties;
 mod reader;
 mod sftp;
@@ -99,8 +102,8 @@ impl Expect {
     }
 
     /// Servers refuse both with the same words: a file that changed, and one that should not be there.
-    fn meant(&self, error: opendal::Error) -> Error {
-        match (self, Error::from(error)) {
+    fn meant(&self, error: impl Into<Error>) -> Error {
+        match (self, error.into()) {
             (Self::Absent, Error::Changed) => Error::Exists,
             (_, error) => error,
         }

@@ -13,7 +13,8 @@ pub fn concerns(url: &Url) -> bool {
     let path = url.path();
     path.ends_with("/v3/files")
         || path.contains("/files/list_folder")
-        || (path.contains("/me/drive/") && !path.ends_with("/content"))
+        // Content and versions are behind the number of an item, or behind a colon, which no name can have.
+        || (path.contains("/me/drive/") && !path.contains("/me/drive/items/") && !path.ends_with(":/content"))
 }
 
 /// `None` if nothing has to change, or if this is something else.
@@ -79,6 +80,18 @@ mod tests {
             { "name": "Ideas.paper", "is_downloadable": false },
         ]});
         assert_eq!(names(&dropbox, "entries"), ["Letter.txt", "Photos"]);
+    }
+
+    #[test]
+    fn a_file_can_have_any_name() {
+        let about =
+            |path: &str| concerns(&Url::parse(&format!("https://graph.microsoft.com/v1.0/me/drive/{path}")).unwrap());
+        for path in ["root/children", "root:/Plans:/children", "root:/Plans/versions", "root:/Plans/content"] {
+            assert!(about(path), "{path}");
+        }
+        for path in ["root:/Plans/Letter.txt:/content", "items/1/versions", "items/1/versions/2/content"] {
+            assert!(!about(path), "{path}");
+        }
     }
 
     #[test]

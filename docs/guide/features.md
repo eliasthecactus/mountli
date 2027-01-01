@@ -39,7 +39,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | Read-only locations | Yes |
 | A stored login is never sent to another server | Yes |
 | File locks for Office | 0.6 |
-| [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3 and Google Cloud Storage |
+| [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox |
 | [Encrypted folders](/storage/encrypted) in the format of Cryptomator | Yes, not tried on the iPhone |
 | Encrypted folders in the format of rclone crypt | 0.5 |
 

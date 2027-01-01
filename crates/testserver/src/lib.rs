@@ -4,6 +4,7 @@
 pub mod accounts;
 mod cloud;
 pub mod content;
+pub mod drives;
 mod files;
 
 use std::{

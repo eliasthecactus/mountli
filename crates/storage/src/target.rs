@@ -111,6 +111,7 @@ impl Target {
     pub fn keeps_versions(&self) -> bool {
         match self.provider {
             Provider::S3 | Provider::Gcs => true,
+            Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive => true,
             Provider::WebDav => self.get("address").contains(crate::versions::FILES),
             _ => false,
         }

@@ -81,7 +81,7 @@ fn digits<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
     (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(number)
 }
 
-fn extend(url: &mut Url, path: &str) -> Result<()> {
+pub(crate) fn extend(url: &mut Url, path: &str) -> Result<()> {
     let mut segments = url.path_segments_mut().map_err(|()| Error::Address("this is not an address".to_owned()))?;
     segments.pop_if_empty().extend(path.split('/').filter(|name| !name.is_empty()));
     Ok(())

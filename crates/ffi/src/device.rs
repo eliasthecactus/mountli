@@ -465,6 +465,7 @@ fn service(provider: Provider) -> &'static str {
         Provider::WebDav => "WebDAV",
         Provider::Sftp => "SFTP",
         Provider::Ftp => "FTP",
+        Provider::Smb => "Network share",
         Provider::S3 => "S3",
         Provider::Azure => "Azure Blob Storage",
         Provider::Gcs => "Google Cloud Storage",

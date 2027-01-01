@@ -40,6 +40,10 @@ targets:
     templates: [App]
     platform: iOS
     entitlements: { path: generated/ProofPhone.entitlements, properties: &phone { com.apple.security.application-groups: [$(MOUNTLI_GROUP)] } }
+    settings:
+      base:
+        # Nobody is there to press "Turn On" in the simulator. No real device gets this.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Proof/Simulator.entitlements
     dependencies: [{ target: FilesPhone }]
   FilesPhone:
     templates: [Extension]

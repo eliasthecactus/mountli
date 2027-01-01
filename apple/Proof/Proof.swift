@@ -26,6 +26,9 @@ struct ProofApp: App {
                     } else {
                         let place = Shared.Place(target: target, secrets: set["MOUNTLI_SECRETS"] ?? "{}")
                         try Shared.set(place, of: domain.identifier.rawValue)
+                        #if targetEnvironment(simulator)
+                            domain.testingModes = .alwaysEnabled
+                        #endif
                         try await NSFileProviderManager.add(domain)
                         state = "The folder is in the Files app."
                         if let server = set["MOUNTLI_CHECK"].flatMap(URL.init) { await check(server) }

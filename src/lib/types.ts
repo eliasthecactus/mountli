@@ -97,6 +97,8 @@ export type Settings = {
   /** What all locations together may send in a second, in bytes. Zero is no limit. */
   upload: number;
   download: number;
+  /** No notices of the system, such as for a conflict. */
+  quiet: boolean;
 };
 
 /** What is different from system to system. */

@@ -33,6 +33,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | A save is done when the server has confirmed it | Yes |
 | The old version stays complete until the new one is | Yes |
 | [Two versions](./conflicts) when a file was changed in two places | Yes |
+| A notice of the system when a file was changed in two places, or when something needs you | In the app on a computer. Nobody has seen it on a real screen yet |
 | More than 50 deletions at once wait for your yes | Yes |
 | A folder that is suddenly empty is a fault, not a deletion | Yes |
 | Read-only locations | Yes |

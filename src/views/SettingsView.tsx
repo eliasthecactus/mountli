@@ -46,6 +46,17 @@ export function SettingsView({ overview }: { overview: Overview }) {
           {text.atLogin}
         </label>
       )}
+      {/* Only the app on a computer knows about the start, and only there are notices of the system. */}
+      {atLogin !== null && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={!overview.settings.quiet}
+            onChange={(event) => void setSettings({ quiet: !event.target.checked })}
+          />
+          {text.notices}
+        </label>
+      )}
       {/* On an iPhone, another process sends the files, and it does not know about this. */}
       {overview.can.pause && (
         <section>

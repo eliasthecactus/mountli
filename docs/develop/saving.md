@@ -71,7 +71,7 @@ A local copy may go when the server has confirmed exactly this version, no progr
 
 ## How this is tested
 
-- **Two devices:** both make random changes at the same time. Answers get lost, files arrive only half, the server refuses, and one of the devices is ended and started again. In the end, both devices and the server must show the same, and every text that somebody saved and nobody replaced or deleted must still be there. 32 such stories run with every change, and more than a thousand have run in total. The mistakes they found became tests of their own.
+- **Two devices:** both make random changes at the same time. Answers get lost, files arrive only half, the server refuses, and one of the devices is ended and started again. In the end, both devices and the server must show the same, and every text that somebody saved and nobody replaced or deleted must still be there. 32 such stories run with every change, and several thousand have run in total. The mistakes they found became tests of their own.
 - **Pull the plug:** the engine is ended in the middle of its steps, and started again with the same data.
 - **A difficult server:** one that answers late, not at all, or with half a file.
 

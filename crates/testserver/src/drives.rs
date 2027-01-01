@@ -407,7 +407,7 @@ async fn google_piece(State(book): Shared, headers: HeaderMap, body: Bytes) -> R
     if let Some(rival) = book.rival.take() {
         book.letter.push(rival);
     }
-    let Some(mut parts) = book.arrived() else { return nothing() };
+    let Some(mut parts) = book.arrived() else { return StatusCode::GONE.into_response() };
     if range != format!("{}-{}", parts.len(), parts.len() + body.len() - 1) {
         return bad("this piece does not fit");
     }

@@ -169,6 +169,8 @@ impl Drive {
         }
         Err(match answer.status() {
             StatusCode::NOT_FOUND => Error::Absent,
+            // Only the address for the pieces of a big file ends at some time.
+            StatusCode::GONE => interrupted(),
             StatusCode::FORBIDDEN => Error::Refused("no permission".to_owned()),
             // The file is shorter than it was.
             StatusCode::RANGE_NOT_SATISFIABLE if self.provider == Provider::Dropbox => Error::Changed,

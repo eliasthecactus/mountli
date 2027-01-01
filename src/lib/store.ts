@@ -91,6 +91,10 @@ export async function save(form: Form, id: string | null): Promise<Problem | nul
   }
 }
 
+/** Makes an encrypted folder out of an empty one. */
+export const createVault = (form: Form, id: string | null): Promise<Problem | null> =>
+  call("vault.create", { form, id }).then(() => null, toProblem);
+
 /** Starts a login in the browser. `address` is the page for it. */
 export const beginLogin = (form: Form, id: string | null) =>
   call<{ login: string; address: string }>("login.begin", { form, id });

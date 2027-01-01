@@ -11,6 +11,7 @@ mod names;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -26,7 +27,7 @@ use self::{
     keys::{Config, Key},
     names::{NORMAL, Names, SHORT},
 };
-use crate::{Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage};
+use crate::{Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, away};
 
 const CONFIG: &str = "/vault.cryptomator";
 const LOCKED: &str = "/masterkey.cryptomator";
@@ -34,7 +35,6 @@ const LOCKED: &str = "/masterkey.cryptomator";
 /// too long, and that name.
 const ID: &str = "dir.c9r";
 const CONTENT: &str = "contents.c9r";
-const LINK: &str = "symlink.c9r";
 const NAME: &str = "name.c9s";
 /// A copy of its own id in every folder. Only Cryptomator reads it, to repair a vault.
 const COPY: &str = "dirid.c9r";
@@ -64,8 +64,14 @@ pub struct Vault {
     /// Whether a name that Cryptomator would write in another way is really there like this.
     odd: Mutex<HashMap<String, bool>>,
     keys: Mutex<VecDeque<(String, Mark, Arc<FileKey>)>>,
-    /// Content of folders whose entry is already deleted.
-    left: Mutex<Vec<String>>,
+    /// What was in each folder when somebody last looked, by its id.
+    looked: Mutex<HashMap<String, u64>>,
+    /// Folders on their way out, until nothing of them is left.
+    leaving: Mutex<Vec<Leaving>>,
+    /// What was moved into a folder that is perhaps gone.
+    strays: Mutex<Vec<Stray>>,
+    /// Nobody finishes a deletion that is still going on.
+    deleting: tokio::sync::RwLock<()>,
 }
 
 enum Opened {
@@ -99,6 +105,34 @@ struct Spot {
     long: Option<String>,
 }
 
+/// A folder that is being deleted.
+#[derive(Clone)]
+struct Leaving {
+    path: String,
+    id: String,
+    above: String,
+    spot: Spot,
+    /// Where its entry waits until its content is gone, if the server can move folders.
+    away: Option<String>,
+    /// Whether the server has confirmed that the entry is gone. Otherwise somebody may have moved it, and needs the
+    /// content.
+    gone: bool,
+    /// The files that were in it when somebody decided to delete it.
+    known: HashSet<u64>,
+}
+
+/// Something that was moved.
+struct Stray {
+    from: Spot,
+    /// The id of the folder that it was in.
+    above: String,
+    to: Spot,
+    folder: bool,
+    /// The folder that it went to, and the id that this one had.
+    around: String,
+    id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Nothing,
@@ -106,7 +140,8 @@ enum Kind {
     Shell,
     File,
     Folder,
-    Link,
+    /// A link, or something that only its owner understands.
+    Strange,
 }
 
 enum Found {
@@ -122,6 +157,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn random(out: &mut [u8]) -> Result<()> {
     getrandom::fill(out).map_err(|error| Error::Here(error.to_string()))
+}
+
+/// Stands for one version of one thing in a folder.
+fn version(entry: &Entry) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&entry.name, entry.folder, &entry.mark).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The same number for the same things, in any order.
+fn versions(entries: &[Entry]) -> u64 {
+    entries.iter().map(version).fold(0, u64::wrapping_add)
 }
 
 /// For work that would keep others waiting.
@@ -185,6 +232,12 @@ impl Spot {
     }
 }
 
+impl Leaving {
+    fn new(path: String, id: String, above: &str, spot: Spot) -> Self {
+        Self { path, id, above: above.to_owned(), spot, away: None, gone: false, known: HashSet::new() }
+    }
+}
+
 impl std::fmt::Debug for Vault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Vault")
@@ -202,7 +255,10 @@ impl Vault {
             names: Mutex::default(),
             odd: Mutex::default(),
             keys: Mutex::default(),
-            left: Mutex::default(),
+            looked: Mutex::default(),
+            leaving: Mutex::default(),
+            strays: Mutex::default(),
+            deleting: tokio::sync::RwLock::default(),
         }
     }
 
@@ -265,10 +321,7 @@ impl Vault {
 
     pub fn sweep(&self) -> BoxFuture<'_, ()> {
         async {
-            let left = std::mem::take(&mut *lock(&self.left));
-            for place in left {
-                let _ = self.inner.delete_folder(&place).await;
-            }
+            self.finish().await;
             self.inner.sweep().await;
         }
         .boxed()
@@ -466,6 +519,11 @@ impl Vault {
         lock(&self.folders).retain(|known, _| known != path && !known.starts_with(&inside));
     }
 
+    /// What was in this folder does not count any more, because something was changed from here.
+    fn unsee(&self, id: &str) {
+        lock(&self.looked).remove(id);
+    }
+
     fn forget_key(&self, file: &str) {
         lock(&self.keys).retain(|(known, _, _)| known != file);
     }
@@ -527,11 +585,16 @@ impl Vault {
             Err(Error::Absent) => {}
             Err(error) => return Err(error),
         }
-        match inside {
-            Ok(inside) => Ok(kind_of(&inside)),
-            Err(Error::Absent) => Ok(Kind::Nothing),
-            Err(error) => Err(error),
+        let kind = match inside {
+            Ok(inside) => kind_of(&inside),
+            Err(Error::Absent) => Kind::Nothing,
+            Err(error) => return Err(error),
+        };
+        // A file that somebody has just put there answers like an empty folder.
+        if kind == Kind::Shell && spot.long.is_none() && self.inner.look(&spot.entry, false).await.is_ok() {
+            return Ok(Kind::File);
         }
+        Ok(kind)
     }
 
     /// Makes sure that nothing has this name.
@@ -539,11 +602,33 @@ impl Vault {
         match self.kind(spot).await? {
             Kind::Nothing => Ok(()),
             Kind::File | Kind::Folder => Err(Error::Exists),
-            Kind::Link => Err(Error::Refused("a link has this name".to_owned())),
+            Kind::Strange => Err(strange()),
             // It would be in the way of a file.
-            Kind::Shell if spot.long.is_none() => self.inner.delete_folder(&spot.entry).await,
+            Kind::Shell if spot.long.is_none() => self.clear(spot).await,
             Kind::Shell => Ok(()),
         }
+    }
+
+    /// Removes what was left behind when somebody stopped in the middle. Somebody else may be putting something there
+    /// right now. So it leaves its place first, and comes back if there is more to it.
+    async fn clear(&self, spot: &Spot) -> Result<()> {
+        if !self.inner.moves_folders() {
+            // Without real folders, this is in nobody's way.
+            return Ok(());
+        }
+        let place = spot.entry.rsplit_once('/').map_or("", |(place, _)| place);
+        let rest = Spot { name: String::new(), entry: format!("{place}/{}", away()), long: None };
+        let kind = match self.inner.rename(&spot.entry, &rest.entry, true).await {
+            Ok(()) => self.kind(&rest).await,
+            Err(Error::Absent) => return Ok(()),
+            Err(error) => Err(error),
+        };
+        if kind == Ok(Kind::Shell) {
+            return self.inner.delete_folder(&rest.entry).await;
+        }
+        let back = self.inner.rename(&rest.entry, &spot.entry, true).await;
+        kind?;
+        back.and(Err(Error::Exists))
     }
 
     /// The folder on the server that stands for a long name or for a folder.
@@ -558,8 +643,12 @@ impl Vault {
 
     /// Removes what is left of an entry whose heart is gone. If that fails, nobody sees it anyway.
     async fn strip(&self, spot: &Spot) {
-        if self.inner.list(&spot.entry).await.is_ok_and(|inside| inside.iter().all(|entry| entry.name == NAME)) {
-            let _ = self.inner.delete_folder(&spot.entry).await;
+        if self.kind(spot).await == Ok(Kind::Shell) {
+            let _ = if self.inner.moves_folders() {
+                self.clear(spot).await
+            } else {
+                self.inner.delete_folder(&spot.entry).await
+            };
         }
     }
 
@@ -581,11 +670,26 @@ fn kind_of(inside: &[Entry]) -> Kind {
         Kind::Folder
     } else if has(CONTENT) {
         Kind::File
-    } else if has(LINK) {
-        Kind::Link
-    } else {
+    } else if inside.iter().all(|entry| entry.name == NAME || entry.name.starts_with('.')) {
+        // Some systems put hidden files of their own everywhere.
         Kind::Shell
+    } else {
+        Kind::Strange
     }
+}
+
+/// This place, and after that the ones with the same name and a number.
+fn others<'a>(open: &'a Open, spot: &'a Spot, above: &'a str, folder: bool) -> impl Iterator<Item = Spot> + Send + 'a {
+    let (stem, end) = spot.name.rsplit_once('.').filter(|(stem, _)| !folder && !stem.is_empty()).unzip();
+    let other = move |number: u32| match (stem, end) {
+        (Some(stem), Some(end)) => format!("{stem} {number}.{end}"),
+        _ => format!("{} {number}", spot.name),
+    };
+    std::iter::once(spot.clone()).chain((2..10).map(move |number| open.spot(above, &other(number))))
+}
+
+fn strange() -> Error {
+    Error::Refused("something that Mountli cannot show has this name".to_owned())
 }
 
 /// Looking and reading.
@@ -616,6 +720,7 @@ impl Vault {
         if hidden > 0 {
             tracing::debug!("{hidden} entries of an encrypted folder cannot be shown");
         }
+        lock(&self.looked).insert(id, versions(&shown));
         Ok(shown)
     }
 
@@ -651,7 +756,7 @@ impl Vault {
                 // It is a folder. Whoever opens it learns that something is wrong with it.
                 Err(Error::Damaged) => Ok(Found::Entry(Entry { name, ..entry })),
                 Err(Error::Absent) => match self.kind(&spot).await? {
-                    Kind::Link => Ok(Found::Hidden),
+                    Kind::Strange => Ok(Found::Hidden),
                     _ => Ok(Found::Nothing),
                 },
                 Err(error) => Err(error),
@@ -933,9 +1038,10 @@ impl Vault {
         }
         let written = self.inner.replace(&spot.file(), expect, &sealed, progress).await;
         self.forget_key(&spot.file());
+        self.unsee(&id);
         let written = written?;
-        if !new && spot.long.is_some() {
-            // Somebody may have moved it away, and the content is there again without its name.
+        if spot.long.is_some() {
+            // Somebody may have moved the old one away, and the new content is there without its name.
             self.shell(&spot).await?;
         }
         self.still(&open, around, &id).await?;
@@ -975,18 +1081,24 @@ impl Vault {
         self.forget(to);
         self.forget_key(&source.file());
         self.forget_key(&target.file());
-        match self.still(&open, around, &two).await {
-            Ok(()) => Ok(()),
+        self.unsee(&one);
+        self.unsee(&two);
+        let moved = Stray { from: source, above: one, to: target, folder, around: around.to_owned(), id: two };
+        let answer = self.settle(&open, &moved).await;
+        if !matches!(answer, Ok(()) | Err(Error::Absent)) {
+            lock(&self.strays).push(moved);
+        }
+        answer
+    }
+
+    /// Moves something back if the folder that it went to is gone, because nobody would ever find it there.
+    async fn settle(&self, open: &Open, moved: &Stray) -> Result<()> {
+        match self.still(open, &moved.around, &moved.id).await {
             Err(Error::Absent) => {
-                // The folder that it should go to is gone, and nobody would ever find it there.
-                for _ in 0..3 {
-                    if self.carry(&target, &source, folder).await.is_ok() {
-                        break;
-                    }
-                }
+                self.carry_back(open, &moved.to, &moved.from, &moved.above, moved.folder).await?;
                 Err(Error::Absent)
             }
-            Err(error) => Err(error),
+            answer => answer,
         }
     }
 
@@ -1016,38 +1128,57 @@ impl Vault {
         }
         self.inner.delete_file(&spot.file(), mark).await?;
         self.forget_key(&spot.file());
+        self.unsee(&id);
         if spot.long.is_some() {
             self.strip(&spot).await;
         }
         Ok(())
     }
 
-    /// Every folder in this one, and whether something else than files and folders is in it.
-    async fn below(&self, open: &Open, id: &str, path: &str) -> Result<Vec<(String, Spot, String)>> {
-        let place = open.place(id);
-        let entries = match self.inner.list(&place).await {
+    /// Everything in this folder, if all of it can be shown.
+    async fn content(&self, open: &Open, id: &str, path: &str) -> Result<Vec<Entry>> {
+        let entries = match self.inner.list(&open.place(id)).await {
             Err(Error::Absent) => return Ok(Vec::new()),
             entries => entries?,
         };
-        let mut found = Vec::new();
-        for entry in entries {
-            match self.show(open, id, path, entry).await? {
-                Found::Entry(entry) if entry.folder => {
-                    let spot = open.spot(id, &entry.name);
-                    let own = self.ask_at(&spot).await?;
-                    found.push((format!("{path}/{}", entry.name), spot, own));
-                }
-                Found::Entry(_) | Found::Nothing => {}
+        let found = entries.into_iter().map(|entry| self.show(open, id, path, entry));
+        let found: Vec<Found> = stream::iter(found.collect::<Vec<_>>()).buffered(MANY).try_collect().await?;
+        let mut shown = Vec::with_capacity(found.len());
+        for found in found {
+            match found {
+                Found::Entry(entry) => shown.push(entry),
+                Found::Nothing => {}
                 Found::Hidden => {
                     tracing::warn!("an encrypted folder stays, because something in it cannot be shown");
                     return Err(Error::Changed);
                 }
             }
         }
+        Ok(shown)
+    }
+
+    /// Looks at a folder that should be deleted. Returns the folders in it.
+    async fn below(&self, open: &Open, folder: &mut Leaving) -> Result<Vec<Leaving>> {
+        let entries = self.content(open, &folder.id, &folder.path).await?;
+        // Whoever wants to delete it has looked at it before. Nothing may have come since then.
+        if lock(&self.looked).remove(&folder.id).is_some_and(|seen| seen != versions(&entries)) {
+            return Err(Error::Changed);
+        }
+        let mut found = Vec::new();
+        for entry in entries {
+            if entry.folder {
+                let spot = open.spot(&folder.id, &entry.name);
+                let id = self.ask_at(&spot).await?;
+                found.push(Leaving::new(format!("{}/{}", folder.path, entry.name), id, &folder.id, spot));
+            } else {
+                folder.known.insert(version(&entry));
+            }
+        }
         Ok(found)
     }
 
     async fn remove_folder(&self, folder: &str) -> Result<()> {
+        self.finish().await;
         let open = self.opened().await?;
         let folder = folder.trim_end_matches('/');
         let top = || Error::Refused("the top folder cannot be deleted".to_owned());
@@ -1057,54 +1188,160 @@ impl Vault {
         let spot = self.spot(&open, &above, name, false).await?;
         // Looks at everything before anything is deleted.
         let mut seen = HashSet::from([id.clone()]);
-        let mut levels = vec![vec![(folder.to_owned(), spot, id)]];
-        while let Some(level) = levels.last().filter(|level| !level.is_empty()) {
-            let asks = level.iter().map(|(path, _, id)| self.below(&open, id, path));
-            let next: Vec<_> = stream::iter(asks.collect::<Vec<_>>()).buffered(MANY).try_collect().await?;
+        let mut levels = vec![vec![Leaving::new(folder.to_owned(), id, &above, spot)]];
+        while let Some(level) = levels.last_mut().filter(|level| !level.is_empty()) {
+            let asks: Vec<_> = level.iter_mut().map(|folder| self.below(&open, folder)).collect();
+            let next: Vec<_> = stream::iter(asks).buffered(MANY).try_collect().await?;
             let next: Vec<_> = next.into_iter().flatten().collect();
-            if !next.iter().all(|(_, _, id)| seen.insert(id.clone())) {
+            if !next.iter().all(|folder| seen.insert(folder.id.clone())) {
                 // Two names for one folder, or a folder in itself. Cryptomator can repair that.
                 return Err(Error::Damaged);
             }
             levels.push(next);
         }
+        let _busy = self.deleting.read().await;
         // The deepest first, so that whatever stops this, it can be repeated.
-        for level in levels.iter().rev() {
-            let work = level.iter().map(|(path, spot, id)| self.remove_one(&open, path, spot, id));
-            stream::iter(work.collect::<Vec<_>>()).buffer_unordered(MANY).try_collect::<Vec<()>>().await?;
+        for level in levels.into_iter().rev() {
+            let work: Vec<_> = level.into_iter().map(|folder| self.remove_one(&open, folder)).collect();
+            stream::iter(work).buffer_unordered(MANY).try_collect::<Vec<()>>().await?;
         }
-        self.forget(folder);
         Ok(())
     }
 
-    /// Deletes one folder, with the files in it. The entry goes first: what is left after an interruption is content
-    /// that nobody sees, and not a folder that nobody can open.
-    async fn remove_one(&self, open: &Open, path: &str, spot: &Spot, id: &str) -> Result<()> {
-        match self.ask_at(spot).await {
-            Ok(now) if now == *id => {}
+    /// Deletes one folder, with the files in it. Its entry leaves first, because from then on nobody puts anything into
+    /// it without noticing. What is left after an interruption is content that nobody sees, and not a folder that
+    /// nobody can open.
+    async fn remove_one(&self, open: &Open, mut folder: Leaving) -> Result<()> {
+        match self.ask_at(&folder.spot).await {
+            Ok(now) if now == folder.id => {}
             // Somebody has moved it out of here in the meantime, and still needs its content.
             Ok(_) | Err(Error::Absent) => return Err(Error::Changed),
             Err(error) => return Err(error),
         }
         // After an interrupted move, two names can stand for the same folder.
-        let other =
-            lock(&self.folders).iter().find(|(other, known)| *other != path && known.id == id).map(|(o, _)| o.clone());
-        let shared = match other {
-            Some(other) => self.still(open, &other, id).await.is_ok(),
-            None => false,
-        };
-        self.inner.delete_folder(&spot.entry).await?;
-        if shared {
-            return Ok(());
+        let other = lock(&self.folders)
+            .iter()
+            .find(|(other, known)| **other != folder.path && known.id == folder.id)
+            .map(|(other, _)| other.clone());
+        if let Some(other) = other
+            && self.still(open, &other, &folder.id).await.is_ok()
+        {
+            return self.inner.delete_folder(&folder.spot.entry).await;
         }
-        let place = open.place(id);
-        lock(&self.left).push(place.clone());
-        match self.inner.delete_folder(&place).await {
-            Ok(()) | Err(Error::Absent) => {
-                lock(&self.left).retain(|left| *left != place);
-                Ok(())
+        if self.inner.moves_folders() {
+            folder.away = Some(format!("{}/{}", open.place(&folder.above), away()));
+        }
+        // If an answer gets lost, this is looked at again later.
+        lock(&self.leaving).push(folder.clone());
+        let gone = match &folder.away {
+            Some(away) => self.inner.rename(&folder.spot.entry, away, true).await,
+            None => self.inner.delete_folder(&folder.spot.entry).await,
+        };
+        if gone == Err(Error::Absent) {
+            self.left(&folder);
+            return Err(Error::Changed);
+        }
+        gone?;
+        folder.gone = true;
+        self.left(&folder);
+        lock(&self.leaving).push(folder.clone());
+        self.forget(&folder.path);
+        self.empty(open, &folder).await
+    }
+
+    /// Nothing more has to be done about this folder.
+    fn left(&self, folder: &Leaving) {
+        lock(&self.leaving).retain(|other| other.id != folder.id);
+    }
+
+    /// Deletes the content of a folder that has no entry any more. If something has come into it that nobody has
+    /// decided about, the folder comes back.
+    async fn empty(&self, open: &Open, folder: &Leaving) -> Result<()> {
+        let new = match self.content(open, &folder.id, &folder.path).await {
+            Ok(entries) => entries.iter().any(|entry| !folder.known.contains(&version(entry))),
+            Err(Error::Changed) => true,
+            Err(error) => return Err(error),
+        };
+        if new {
+            self.bring_back(open, folder).await?;
+            self.left(folder);
+            return Err(Error::Changed);
+        }
+        match self.inner.delete_folder(&open.place(&folder.id)).await {
+            Ok(()) | Err(Error::Absent) => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(away) = &folder.away {
+            self.inner.delete_folder(away).await?;
+        }
+        self.left(folder);
+        Ok(())
+    }
+
+    async fn bring_back(&self, open: &Open, folder: &Leaving) -> Result<()> {
+        if let Some(away) = &folder.away {
+            let source = Spot { name: String::new(), entry: away.clone(), long: None };
+            match self.carry_back(open, &source, &folder.spot, &folder.above, true).await {
+                Err(Error::Absent) => {}
+                answer => return answer,
             }
-            Err(error) => Err(error),
+        }
+        for target in others(open, &folder.spot, &folder.above, true) {
+            let entry = async {
+                self.shell(&target).await?;
+                self.put(&target.id(), folder.id.clone()).await
+            };
+            match entry.await {
+                Err(Error::Exists) => {}
+                answer => return answer,
+            }
+        }
+        Err(Error::Exists)
+    }
+
+    /// Carries something to where it was. If somebody has taken the name in the meantime, it gets a similar one.
+    async fn carry_back(&self, open: &Open, source: &Spot, target: &Spot, above: &str, folder: bool) -> Result<()> {
+        for target in others(open, target, above, folder) {
+            match self.carry(source, &target, folder).await {
+                Err(Error::Exists) => {}
+                answer => return answer,
+            }
+        }
+        Err(Error::Exists)
+    }
+
+    /// Goes on with everything that an error has stopped.
+    async fn finish(&self) {
+        let Ok(_alone) = self.deleting.try_write() else { return };
+        let (leaving, strays) = (lock(&self.leaving).clone(), std::mem::take(&mut *lock(&self.strays)));
+        if leaving.is_empty() && strays.is_empty() {
+            return;
+        }
+        let Ok(open) = self.opened().await else {
+            lock(&self.strays).extend(strays);
+            return;
+        };
+        for folder in leaving {
+            let gone = match &folder.away {
+                _ if folder.gone => true,
+                Some(away) => match self.inner.look(&format!("{away}/{ID}"), false).await {
+                    Ok(_) => true,
+                    Err(Error::Absent) => false,
+                    Err(_) => break,
+                },
+                None => false,
+            };
+            if gone {
+                let _ = self.empty(&open, &folder).await;
+            } else {
+                // It never left, as far as anybody knows.
+                self.left(&folder);
+            }
+        }
+        for moved in strays {
+            if !matches!(self.settle(&open, &moved).await, Ok(()) | Err(Error::Absent)) {
+                lock(&self.strays).push(moved);
+            }
         }
     }
 
@@ -1114,10 +1351,12 @@ impl Vault {
         let Some((around, name)) = split(folder) else { return Ok(()) };
         let above = self.id(&open, around, TRUST, TRUST).await?;
         let spot = self.spot(&open, &above, name, true).await?;
-        match self.free(&spot).await {
-            Ok(()) => {}
-            Err(Error::Exists) if self.ask_at(&spot).await.is_ok() => return Ok(()),
-            Err(error) => return Err(error),
+        match self.kind(&spot).await? {
+            // The rest of an earlier attempt is as good as a new one.
+            Kind::Nothing | Kind::Shell => {}
+            Kind::Folder => return self.ask_at(&spot).await.map(drop),
+            Kind::File => return Err(Error::Exists),
+            Kind::Strange => return Err(strange()),
         }
         let id = new_id()?;
         // The content comes first. So whoever sees the folder can also open it.
@@ -1126,7 +1365,9 @@ impl Vault {
             self.shell(&spot).await?;
             self.put(&spot.id(), id.clone()).await
         };
-        match entry.await {
+        let created = entry.await;
+        self.unsee(&above);
+        match created {
             Ok(()) => {}
             Err(error) => {
                 // After a lost answer the folder may be there.

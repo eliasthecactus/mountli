@@ -292,7 +292,8 @@ async fn an_old_id_never_leads_to_a_place_that_nobody_sees() {
     assert_eq!(storage.rename("/Notes/b.txt", "/b.txt", false).await, Err(Error::Absent));
     assert_eq!(names(&storage, "/Moved").await, ["b.txt", "c.txt"]);
 
-    // And then deletes it.
+    // And then deletes it, but not together with a file that it has not seen.
+    assert_eq!(other.delete_folder("/Moved").await, Err(Error::Changed));
     other.delete_folder("/Moved").await.unwrap();
     assert_eq!(put(&storage, "/Moved/d.txt", &Expect::Absent, "new").await, Err(Error::Absent));
     assert_eq!(storage.create_folder("/Moved/Inside").await, Err(Error::Absent));
@@ -320,7 +321,7 @@ async fn a_move_that_stopped_halfway_is_finished_and_costs_nothing() {
 
 #[tokio::test]
 async fn an_interrupted_deletion_can_be_repeated() {
-    futures_util::future::join_all((0..9).map(interrupted_deletion)).await;
+    futures_util::future::join_all((0..14).map(interrupted_deletion)).await;
 }
 
 async fn interrupted_deletion(passes: usize) {
@@ -349,6 +350,34 @@ async fn interrupted_deletion(passes: usize) {
     storage.sweep().await;
     assert_eq!(storage.list("/").await.unwrap(), []);
     assert_eq!(files(&server), left, "{passes}");
+}
+
+#[tokio::test]
+async fn what_comes_into_a_folder_while_it_is_deleted_brings_it_back() {
+    for taken in [false, true] {
+        let (server, storage) = vault().await;
+        let other = open(&server, "", PASSWORD);
+        storage.create_folder("/Notes").await.unwrap();
+        put(&storage, "/Notes/a.txt", &Expect::Absent, "old").await.unwrap();
+        let file = new(&server, put(&storage, "/Notes/b.txt", &Expect::Absent, "new")).await.remove(0);
+        let late = server.control.read(&file).unwrap();
+        server.control.remove(&file);
+        storage.list("/Notes").await.unwrap();
+        // The folder is out of sight, and its content is still there.
+        server.control.fail([Fault::None, Fault::Refused(503)]);
+        assert!(matches!(storage.delete_folder("/Notes").await, Err(Error::Unreachable(_))));
+        assert_eq!(names(&other, "/").await, Vec::<String>::new());
+        server.control.write(&file, late);
+        if taken {
+            other.create_folder("/Notes").await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(3_100)).await;
+        storage.sweep().await;
+        let folder = if taken { "/Notes 2" } else { "/Notes" };
+        assert_eq!(names(&other, folder).await, ["a.txt", "b.txt"]);
+        assert_eq!(get(&other, &format!("{folder}/b.txt")).await.unwrap(), b"new");
+        assert_eq!(names(&storage, "/").await, if taken { vec!["Notes", "Notes 2"] } else { vec!["Notes"] });
+    }
 }
 
 #[tokio::test]

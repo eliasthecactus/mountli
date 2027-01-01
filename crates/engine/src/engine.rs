@@ -6,7 +6,7 @@ use std::{
 };
 
 use mountli_files::{Answer, Choice, Files, Wish};
-use mountli_storage::{Access, Provider, Secrets, Storage, Target, oauth::Keeper};
+use mountli_storage::{Access, Provider, Secrets, Storage, Target, VAULT, oauth::Keeper};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -191,6 +191,12 @@ impl Engine {
                 self.test(&form, id.as_deref())?;
                 return Ok(Value::Null);
             }
+            "vault.create" => {
+                let form: Form = read(call, "form", params.clone())?;
+                let id: Option<String> = read(call, "id", params)?;
+                self.create_vault(&form, id.as_deref())?;
+                return Ok(Value::Null);
+            }
             "location.add" => self.add(&read(call, "form", params)?)?,
             "location.change" => {
                 let form: Form = read(call, "form", params.clone())?;
@@ -266,29 +272,56 @@ impl Engine {
         let mut secrets = Secrets(given.map(|(name, value)| (name.clone(), value.clone())).collect());
         let options = form.options.iter().map(|(name, value)| (name.clone(), value.trim().to_owned()));
         let mut options: BTreeMap<_, _> = options.filter(|(_, value)| !value.is_empty()).collect();
+        // The password of an encrypted folder is no login, so a login in the browser does not replace it.
+        let mut password = secrets.0.remove(VAULT);
         if let Some(number) = &form.login {
             let known = self.logins.result(number, form.provider)?;
             options.extend(known.options);
             secrets = known.secrets;
         }
-        let target = Target { provider: form.provider, options };
+        let mut target = Target { provider: form.provider, options };
         // A new location is not stored yet.
         let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
-        if let Some(old) = old.filter(|_| form.login.is_none()) {
-            let known = lock(&self.vault).get(&old.id)?;
+        if let Some(old) = old {
+            let mut known = lock(&self.vault).get(&old.id)?;
+            let stored = known.0.remove(VAULT);
             if target.may_use_login_of(&old.target) {
-                for (name, value) in known.0 {
-                    secrets.0.entry(name).or_insert(value);
+                password = password.or(stored);
+                if form.login.is_none() {
+                    for (name, value) in known.0 {
+                        secrets.0.entry(name).or_insert(value);
+                    }
                 }
-            } else if secrets.0.is_empty() && !known.0.is_empty() {
+            } else if form.login.is_none() && secrets.0.is_empty() && !known.0.is_empty() {
                 return Err(Error::Again);
             }
+        }
+        if let Some(password) = password {
+            // Says even without the password that the names on the server are encrypted.
+            target.options.insert(VAULT.to_owned(), "cryptomator".to_owned());
+            secrets.0.insert(VAULT.to_owned(), password);
         }
         Ok((target, secrets))
     }
 
     /// Asks the server whether this location works. Changes nothing.
     fn test(&self, form: &Form, id: Option<&str>) -> Result<()> {
+        self.ask_server(form, id, PATIENCE, async |storage| storage.list("/").await.map(drop))
+    }
+
+    /// Turns an empty folder on the server into an encrypted one. The location itself is not stored yet.
+    fn create_vault(&self, form: &Form, id: Option<&str>) -> Result<()> {
+        // Giving up half way would leave half of one behind.
+        self.ask_server(form, id, 4 * PATIENCE, async |storage| storage.create_vault().await)
+    }
+
+    fn ask_server(
+        &self,
+        form: &Form,
+        id: Option<&str>,
+        patience: Duration,
+        question: impl AsyncFnOnce(Storage) -> mountli_storage::Result<()>,
+    ) -> Result<()> {
         let (target, secrets) = self.complete(form, id)?;
         let access = match (&form.login, id) {
             (Some(number), _) => self.logins.access(target.provider, number),
@@ -298,9 +331,9 @@ impl Engine {
         let answer = self.runtime()?.block_on(async {
             let storage = Storage::with(&target, &secrets, &access)?;
             let late = || mountli_storage::Error::Unreachable("it does not answer".to_owned());
-            tokio::time::timeout(PATIENCE, storage.list("/")).await.unwrap_or_else(|_| Err(late()))
+            tokio::time::timeout(patience, question(storage)).await.unwrap_or_else(|_| Err(late()))
         });
-        Ok(answer.map(drop)?)
+        Ok(answer?)
     }
 
     fn add(&self, form: &Form) -> Result<()> {
@@ -453,7 +486,7 @@ impl Drop for Engine {
 }
 
 /// The calls that change a location.
-const KNOWN: [&str; 10] = [
+const KNOWN: [&str; 11] = [
     "conflict.decide",
     "files.free",
     "files.keep",
@@ -464,6 +497,7 @@ const KNOWN: [&str; 10] = [
     "location.remove",
     "location.retry",
     "location.test",
+    "vault.create",
 ];
 
 #[derive(Clone, Copy, Deserialize)]
@@ -640,6 +674,97 @@ mod tests {
         changed["options"]["folder"] = json!("/photos");
         engine.call("location.change", json!({ "id": id, "form": changed })).unwrap();
         assert_eq!(engine.vault.lock().unwrap().get(&id).unwrap().get("password"), "secret");
+    }
+
+    /// A form with the password of an encrypted folder.
+    fn secret_form(server: &TestServer, password: &str) -> Value {
+        let mut form = form(server);
+        form["secrets"]["vault"] = json!(password);
+        form
+    }
+
+    #[test]
+    fn an_encrypted_folder_is_created_and_used() {
+        const PASSWORD: &str = "mountli:public-password";
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let ask = |call: &str, form: &Value| engine.call(call, json!({ "form": form }));
+        let code = |answer: Result<Value>| json!(answer.unwrap_err())["code"].clone();
+        let form = secret_form(&server, PASSWORD);
+        // Nothing is created before a person says so.
+        assert_eq!(code(ask("location.test", &form)), "vault-empty");
+        assert!(server.control.all().is_empty());
+        assert_eq!(code(ask("vault.create", &secret_form(&server, "short"))), "vault-unusable");
+        assert_eq!(ask("vault.create", &form).unwrap(), Value::Null);
+        ask("location.test", &form).unwrap();
+        let wrong = json!(ask("location.test", &secret_form(&server, "another password")).unwrap_err());
+        assert_eq!(wrong["code"], "vault-password");
+        assert!(!wrong.to_string().contains("another"), "{wrong}");
+
+        let added = ask("location.add", &form).unwrap();
+        assert!(!added.to_string().contains(PASSWORD), "{added}");
+        let location = &added["locations"][0];
+        assert_eq!(location["options"]["vault"], "cryptomator");
+        let id = location["id"].as_str().unwrap().to_owned();
+        drop(engine.files(&id).unwrap().create_folder(Files::ROOT, "Taxes").unwrap());
+        for _ in 0..200 {
+            if server.control.all().keys().any(|path| path.ends_with("/dir.c9r")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let there = server.control.all();
+        assert!(there.keys().any(|path| path.ends_with("/dir.c9r")));
+        assert!(!there.keys().any(|path| path.contains("Taxes")));
+
+        // Somebody changes the name later and types no password again.
+        let mut later = form.clone();
+        later["secrets"] = json!({});
+        later["name"] = json!("Secret");
+        engine.call("location.test", json!({ "id": id, "form": later })).unwrap();
+        let changed = engine.call("location.change", json!({ "id": id, "form": later })).unwrap();
+        assert_eq!(changed["locations"][0]["options"]["vault"], "cryptomator");
+        assert_eq!(engine.vault.lock().unwrap().get(&id).unwrap().get("vault"), PASSWORD);
+        // Another server hears neither the login nor anything that was written with the password.
+        let other = TestServer::empty().unwrap();
+        later["options"]["address"] = json!(other.address());
+        later["secrets"] = json!({ "vault": PASSWORD });
+        assert_eq!(code(engine.call("location.test", json!({ "id": id, "form": later }))), "login-again");
+        assert_eq!(other.control.listed(), 0);
+    }
+
+    #[test]
+    fn a_login_in_the_browser_keeps_the_password_of_the_encrypted_folder() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let sign_in = |form: &Value| {
+            let begun = engine.call("login.begin", json!({ "form": form })).unwrap();
+            server.control.confirm(begun["address"].as_str().unwrap());
+            assert_eq!(ended(&engine, &begun["login"])["state"], "done");
+            begun["login"].clone()
+        };
+        let mut form = cloud_form(&server);
+        // The folder with the files of this person is not empty.
+        form["options"]["folder"] = json!("/Secret");
+        form["secrets"] = json!({ "vault": "a public password" });
+        let login = sign_in(&form);
+        engine.call("vault.create", with_login(form.clone(), &login)).unwrap();
+        let added = engine.call("location.add", with_login(form.clone(), &login)).unwrap();
+        let location = &added["locations"][0];
+        let id = location["id"].as_str().unwrap().to_owned();
+        let stored = || engine.vault.lock().unwrap().get(&id).unwrap();
+        let first = stored();
+        assert_eq!(first.get("vault"), "a public password");
+        assert!(!first.get("password").is_empty());
+
+        let mut again = json!({ "name": "Cloud", "provider": "webdav", "options": location["options"] });
+        let login = sign_in(&again);
+        again = with_login(again, &login);
+        again["id"] = json!(id);
+        engine.call("location.test", again.clone()).unwrap();
+        engine.call("location.change", again).unwrap();
+        assert_eq!(stored().get("vault"), "a public password");
+        assert_ne!(stored().get("password"), first.get("password"));
     }
 
     #[test]

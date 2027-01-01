@@ -143,7 +143,7 @@ impl Shared {
         Ok(())
     }
 
-    async fn create(&self, storage: &Storage, id: i64, place: (i64, String), path: &str) -> Result<()> {
+    async fn create(self: &Arc<Self>, storage: &Storage, id: i64, place: (i64, String), path: &str) -> Result<()> {
         match storage.create_folder(path).await {
             Ok(()) => {
                 let core = self.core();
@@ -159,6 +159,11 @@ impl Shared {
                 // Perhaps there is a file with this name.
                 let entry = storage.look(path, false).await.map_err(|_| error)?;
                 self.step_aside(id, &place, &entry)
+            }
+            Err(Error::Absent) => {
+                // The folder around it is gone. Trying again changes nothing before somebody has noticed that.
+                self.look_again(place.0);
+                Err(Error::Absent)
             }
             Err(error) => Err(error),
         }

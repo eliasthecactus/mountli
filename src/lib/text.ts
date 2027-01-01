@@ -109,6 +109,12 @@ export const text = {
       body: "It shows this key. Compare it with the one that the person who runs the server gave you. Mountli remembers it and stops if it ever changes.",
       yes: "Yes, connect",
     },
+    vault: {
+      title: "Create an encrypted folder?",
+      body: "This folder is empty. Mountli can encrypt everything that you put into it from now on. Without the password, nobody can open these files again, and nobody can bring it back.",
+      again: "The same password once more",
+      yes: "Create it",
+    },
   },
   login: {
     browser: "Sign in with the browser",

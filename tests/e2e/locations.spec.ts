@@ -70,3 +70,30 @@ test("a location is added, looked at, changed and removed", async ({ page, addre
     "Your servers and cloud storage as ordinary folders",
   );
 });
+
+test("an encrypted folder is created, and opened only with its password", async ({ page, address }) => {
+  const fill = async (password: string) => {
+    await page.goto(address);
+    await page.getByRole("link", { name: "Add a location" }).last().click();
+    await page.getByRole("link", { name: "WebDAV" }).click();
+    await page.getByLabel("Address").fill(cloud);
+    await page.getByLabel(/^Only this folder/).fill("/Secret");
+    await page.getByLabel(/^Password of the encrypted folder/).fill(password);
+    await page.getByRole("button", { name: "Connect" }).click();
+  };
+  await fill("a public password");
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText("Create an encrypted folder?");
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
+  const create = notice.getByRole("button", { name: "Create it" });
+  await expect(create).toBeDisabled();
+  await notice.getByLabel("The same password once more").fill("a public passwort");
+  await expect(create).toBeDisabled();
+  await notice.getByLabel("The same password once more").fill("a public password");
+  await create.click();
+  await expect(page.getByText("Everything is on the server")).toBeVisible();
+
+  await fill("another password");
+  await expect(page.getByRole("alert")).toHaveText("The password of the encrypted folder is wrong.");
+});

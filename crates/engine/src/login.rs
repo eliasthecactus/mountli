@@ -201,8 +201,10 @@ impl Logins {
         if let Some(task) = login.task {
             task.abort();
         }
-        if let (Provider::WebDav, State::Done(known)) = (login.provider, login.state) {
-            runtime.spawn(async move { allowed(&known).give_back().await });
+        if let (Provider::WebDav, State::Done(known)) = (login.provider, login.state)
+            && let Some(allowed) = allowed(known)
+        {
+            runtime.spawn(async move { allowed.give_back().await });
         }
     }
 
@@ -255,9 +257,10 @@ pub fn renew(secrets: &mut Secrets, old: &str, new: &str) -> bool {
     same
 }
 
-fn allowed(known: &Known) -> Allowed {
-    let option = |name: &str| known.options.get(name).cloned().unwrap_or_default();
-    Allowed { address: option("address"), user: option("user"), password: known.secrets.get("password").to_owned() }
+/// What the server has handed out, if it is complete.
+fn allowed(Known { mut options, mut secrets }: Known) -> Option<Allowed> {
+    let (address, user) = (options.remove("address")?, options.remove("user")?);
+    Some(Allowed { address, user, password: secrets.0.remove("password")? })
 }
 
 /// Writes down how a login ended, and forgets it if nobody comes back for it.

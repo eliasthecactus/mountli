@@ -822,7 +822,9 @@ mod tests {
             assert!(!added.to_string().contains("invented"), "{added}");
             let id = added["locations"][0]["id"].clone();
             let list = |engine: &Engine| engine.call("files.list", json!({ "id": id })).unwrap();
-            assert_eq!(list(&engine)["entries"][0]["name"], "Letter.txt", "{provider}");
+            let entries = list(&engine)["entries"].clone();
+            assert_eq!(entries[0]["name"], "Letter.txt", "{provider}");
+            assert_eq!(entries.as_array().unwrap().len(), 1, "only real files: {entries}");
             drop(engine);
             for _ in 0..2 {
                 let engine = open_with(&accounts, dir.path());

@@ -9,6 +9,7 @@ mod dal;
 mod error;
 mod ftp;
 mod http;
+mod items;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;

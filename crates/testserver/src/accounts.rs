@@ -149,7 +149,11 @@ async fn onedrive(State(book): Shared, request: Request) -> Response {
         })
     };
     let answer = match request.uri().path().ends_with("/children") {
-        true => json!({ "value": [item("Letter.txt", "file", json!({ "mimeType": "text/plain" }))] }),
+        // Real ones have such things between the files.
+        true => json!({ "value": [
+            item("Notebook", "package", json!({ "type": "oneNote" })),
+            item("Letter.txt", "file", json!({ "mimeType": "text/plain" })),
+        ] }),
         false => item("root", "folder", json!({ "childCount": 1 })),
     };
     open(&book, request.uri(), request.headers(), &answer)
@@ -160,7 +164,9 @@ async fn dropbox(State(book): Shared, request: Request) -> Response {
         ".tag": "file", "id": "1", "name": "Letter.txt", "size": 5, "path_display": "/Letter.txt",
         "path_lower": "/letter.txt", "client_modified": "2026-12-31T12:00:00Z", "rev": "1",
     });
-    let answer = json!({ "entries": [file], "cursor": "", "has_more": false });
+    let paper = json!({ ".tag": "file", "id": "2", "name": "Ideas.paper", "size": 5, "path_display": "/Ideas.paper",
+        "path_lower": "/ideas.paper", "client_modified": "2026-12-31T12:00:00Z", "rev": "1", "is_downloadable": false });
+    let answer = json!({ "entries": [paper, file], "cursor": "", "has_more": false });
     open(&book, request.uri(), request.headers(), &answer)
 }
 
@@ -169,5 +175,9 @@ async fn google(State(book): Shared, request: Request) -> Response {
         "id": "1", "name": "Letter.txt", "size": "5", "mimeType": "text/plain",
         "modifiedTime": "2026-12-31T12:00:00Z", "parents": ["root"],
     });
-    open(&book, request.uri(), request.headers(), &json!({ "files": [file] }))
+    let document = json!({
+        "id": "2", "name": "Ideas", "mimeType": "application/vnd.google-apps.document",
+        "modifiedTime": "2026-12-31T12:00:00Z", "parents": ["root"],
+    });
+    open(&book, request.uri(), request.headers(), &json!({ "files": [document, file] }))
 }

@@ -1,0 +1,102 @@
+//! Some services have things between the files that are none: a notebook of OneNote, a document of Google, a shortcut to
+//! the folder of somebody else. Nobody can read or write them as a file, and one of them is enough to make `OpenDAL`
+//! give up a whole folder of `OneDrive`. So they are taken out of a list before it is read.
+
+use percent_encoding::percent_decode_str;
+use reqwest::Url;
+use serde_json::{Map, Value, json};
+
+const GOOGLE: &str = "application/vnd.google-apps.";
+
+/// Whether the answer to this question is a list, or says something about one item.
+pub fn concerns(url: &Url) -> bool {
+    let path = url.path();
+    path.ends_with("/v3/files")
+        || path.contains("/files/list_folder")
+        || (path.contains("/me/drive/") && !path.ends_with("/content"))
+}
+
+/// `None` if nothing has to change, or if this is something else.
+pub fn only_files(answer: &[u8]) -> Option<Vec<u8>> {
+    let mut answer: Map<String, Value> = serde_json::from_slice(answer).ok()?;
+    if let Some(Value::Array(items)) = answer.get_mut("value") {
+        items.retain(|item| item.get("file").or_else(|| item.get("folder")).is_some());
+        items.iter_mut().filter_map(Value::as_object_mut).for_each(complete);
+    } else if let Some(Value::Array(items)) = answer.get_mut("files") {
+        items.retain(|item| {
+            let kind = item["mimeType"].as_str().and_then(|kind| kind.strip_prefix(GOOGLE));
+            kind.is_none_or(|kind| kind == "folder")
+        });
+    } else if let Some(Value::Array(items)) = answer.get_mut("entries") {
+        items.retain(|item| item["is_downloadable"] != json!(false));
+    } else if answer.contains_key("parentReference") {
+        // Somebody asks for exactly this name, so it must not look free.
+        if !answer.contains_key("folder") {
+            answer.entry("file").or_insert_with(|| json!({}));
+        }
+        complete(&mut answer);
+    } else {
+        return None;
+    }
+    serde_json::to_vec(&answer).ok()
+}
+
+/// What `OpenDAL` needs of an item in `OneDrive`, and what Microsoft does not promise.
+fn complete(item: &mut Map<String, Value>) {
+    if let Some(Value::Object(file)) = item.get_mut("file") {
+        file.entry("mimeType").or_insert_with(|| json!("application/octet-stream"));
+    }
+    if let Some(Value::String(path)) = item.get_mut("parentReference").and_then(|parent| parent.get_mut("path")) {
+        *path = percent_decode_str(path).decode_utf8_lossy().into_owned();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(answer: &Value, list: &str) -> Vec<String> {
+        let tidy: Value = serde_json::from_slice(&only_files(answer.to_string().as_bytes()).unwrap()).unwrap();
+        let name = |item: &Value| item["name"].as_str().unwrap().to_owned();
+        tidy[list].as_array().unwrap().iter().map(name).collect()
+    }
+
+    #[test]
+    fn only_files_and_folders_stay_in_a_list() {
+        let onedrive = json!({ "@odata.nextLink": "next", "value": [
+            { "name": "Letter.txt", "file": {} }, { "name": "Photos", "folder": { "childCount": 1 } },
+            { "name": "My notebook", "size": 9 },
+        ]});
+        assert_eq!(names(&onedrive, "value"), ["Letter.txt", "Photos"]);
+        let google = json!({ "files": [
+            { "name": "Letter.txt", "mimeType": "text/plain" }, { "name": "Plan", "mimeType": format!("{GOOGLE}document") },
+            { "name": "Photos", "mimeType": format!("{GOOGLE}folder") },
+            { "name": "Shared", "mimeType": format!("{GOOGLE}shortcut") },
+        ]});
+        assert_eq!(names(&google, "files"), ["Letter.txt", "Photos"]);
+        let dropbox = json!({ "entries": [
+            { "name": "Letter.txt", "is_downloadable": true }, { "name": "Photos" },
+            { "name": "Ideas.paper", "is_downloadable": false },
+        ]});
+        assert_eq!(names(&dropbox, "entries"), ["Letter.txt", "Photos"]);
+    }
+
+    #[test]
+    fn the_rest_of_an_answer_stays_as_it_is() {
+        let list = json!({ "@odata.nextLink": "next", "value": [] });
+        let tidy: Value = serde_json::from_slice(&only_files(list.to_string().as_bytes()).unwrap()).unwrap();
+        assert_eq!(tidy, list);
+        for other in ["{\"error\":{\"code\":\"itemNotFound\"}}", "[1]", "hello", ""] {
+            assert_eq!(only_files(other.as_bytes()), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_notebook_keeps_its_name() {
+        let notebook =
+            json!({ "name": "My notebook", "parentReference": { "path": "/drive/root:/Caf%C3%A9%20100%25" } });
+        let tidy: Value = serde_json::from_slice(&only_files(notebook.to_string().as_bytes()).unwrap()).unwrap();
+        assert!(tidy["file"]["mimeType"].is_string());
+        assert_eq!(tidy["parentReference"]["path"], "/drive/root:/Café 100%");
+    }
+}

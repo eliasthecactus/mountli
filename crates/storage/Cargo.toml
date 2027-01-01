@@ -30,6 +30,7 @@ opendal = { version = "0.60", default-features = false, features = [
   "services-swift",
   "services-webdav",
 ] }
+percent-encoding = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 russh = "0.67"
 russh-sftp = "4"

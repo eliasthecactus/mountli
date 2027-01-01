@@ -13,7 +13,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use http::{HeaderName, HeaderValue, Method, Request, Response, header};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, Result};
 
-use crate::{PATIENCE, Progress, oauth::Tokens};
+use crate::{PATIENCE, Progress, items, oauth::Tokens};
 
 /// What is sent at once.
 const PIECE: usize = 128 * 1024;
@@ -185,7 +185,11 @@ impl HttpTransport for Transport {
             parts.headers.insert(header::AUTHORIZATION, value);
             let answer = self.send(parts.clone(), url.clone(), body.clone()).await?;
             if answer.status() != http::StatusCode::UNAUTHORIZED {
-                return Ok(answer);
+                return if answer.status().is_success() && items::concerns(&url) {
+                    tidy(answer).await
+                } else {
+                    Ok(answer)
+                };
             }
             // A service can take a key back before its time. Once, a new one is worth a try.
             if refused.is_some() {
@@ -197,6 +201,17 @@ impl HttpTransport for Transport {
             }
         }
     }
+}
+
+async fn tidy(answer: Response<HttpBody>) -> Result<Response<HttpBody>> {
+    let (mut parts, mut body) = answer.into_parts();
+    let body = body.to_buffer().await?.to_bytes();
+    let body = items::only_files(&body).map_or(body, Into::into);
+    let length = body.len() as u64;
+    parts.headers.remove(header::CONTENT_ENCODING);
+    parts.headers.insert(header::CONTENT_LENGTH, length.into());
+    let pieces = stream::iter([Ok(Buffer::from(body))]);
+    Ok(Response::from_parts(parts, HttpBody::new(pieces, Some(length))))
 }
 
 impl Transport {

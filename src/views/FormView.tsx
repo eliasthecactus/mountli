@@ -6,7 +6,7 @@ import { links } from "../lib/links";
 import { useLogin } from "../lib/login";
 import { type Choice, choice, type Field, keepsLogin, needed, toForm } from "../lib/providers";
 import { toAdd, toLocation } from "../lib/route";
-import { save, used } from "../lib/store";
+import { createVault, save, used } from "../lib/store";
 import { text } from "../lib/text";
 import type { Abilities, Form, Location, Problem, SignIn } from "../lib/types";
 import { Link } from "../ui/Link";
@@ -35,6 +35,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
   const [limit, setLimit] = useState(location?.space.limit ?? 10 * GB);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
+  const [repeated, setRepeated] = useState("");
   const back = location ? toLocation(location.id) : toAdd;
   const id = location?.id ?? null;
 
@@ -48,6 +49,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
   const login = useLogin((number) => void submit({ login: number }), setProblem);
   const visit = login.visit;
   const first = inBrowser && !byHand && !location && !visit?.done;
+  const empty = problem?.code === "vault-empty";
 
   function form(more: Record<string, string> = {}): Form {
     const shown = new Set(fields.map((field) => field.name));
@@ -58,11 +60,13 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
     return { ...form, name: name.trim() || chosen.name, readOnly, limit };
   }
 
-  async function submit({ fingerprint, login }: { fingerprint?: string; login?: string } = {}) {
+  async function submit(more: { fingerprint?: string; login?: string; create?: boolean } = {}) {
     setBusy(true);
     setProblem(null);
-    const number = login ?? (visit?.done ? visit.login : undefined);
-    const wrong = await save({ ...form(fingerprint ? { fingerprint } : {}), login: number }, id);
+    setRepeated("");
+    const { fingerprint, login = visit?.done ? visit.login : undefined, create } = more;
+    const full = { ...form(fingerprint ? { fingerprint } : {}), login };
+    const wrong = (create ? await createVault(full, id) : null) ?? (await save(full, id));
     if (!wrong && draft) used(draft);
     setProblem(wrong);
     setBusy(false);
@@ -77,7 +81,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
 
   const send = (event: FormEvent) => {
     event.preventDefault();
-    void (first ? begin() : submit());
+    void (empty ? submit({ create: true }) : first ? begin() : submit());
   };
 
   const turn = () => {
@@ -106,7 +110,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
           <Input
             key={field.name}
             field={field}
-            known={known}
+            known={known && (field.as !== "vault" || !!location?.options.vault)}
             value={typed[field.name] ?? ""}
             onChange={(value) => setTyped({ ...typed, [field.name]: value })}
           />
@@ -144,6 +148,28 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
             <div className="buttons">
               <button type="button" className="main" onClick={() => void submit({ fingerprint: problem.detail ?? "" })}>
                 {text.add.key.yes}
+              </button>
+              <button type="button" onClick={() => setProblem(null)}>
+                {text.add.cancel}
+              </button>
+            </div>
+          </section>
+        ) : empty ? (
+          <section className="notice" role="alert">
+            <b>{text.add.vault.title}</b>
+            <p>{text.add.vault.body}</p>
+            {/* A password that is stored already was typed twice before. */}
+            {typed.vaultPassword && (
+              <Input
+                field={{ name: "repeated", label: text.add.vault.again, secret: true }}
+                known={false}
+                value={repeated}
+                onChange={setRepeated}
+              />
+            )}
+            <div className="buttons">
+              <button type="submit" className="main" disabled={busy || repeated !== (typed.vaultPassword ?? "")}>
+                {text.add.vault.yes}
               </button>
               <button type="button" onClick={() => setProblem(null)}>
                 {text.add.cancel}

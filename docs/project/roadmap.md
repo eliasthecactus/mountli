@@ -18,7 +18,7 @@ One folder from a test server, in Finder, in the Files app, in Explorer, on Linu
 
 ## 3. Engine and safe saving <Badge type="tip" text="now" />
 
-Files, local copies, outbox, conflicts and the vault for logins. Folders on all five systems can be written to. WebDAV, SFTP, FTP, S3, Azure, Google Cloud Storage, Swift, Seafile, Koofr and pCloud, and adding them in the app. Signing in with the browser, also for Dropbox, Google Drive and OneDrive. A sign in the menu bar or tray, and a start at login.
+Files, local copies, outbox, conflicts and the vault for logins. Folders on all five systems can be written to. WebDAV, SFTP, network shares (SMB), FTP, S3, Azure, Google Cloud Storage, Swift, Seafile, Koofr and pCloud, and adding them in the app. Signing in with the browser, also for Dropbox, Google Drive and OneDrive. A sign in the menu bar or tray, and a start at login.
 
 **Done when** the tests for storage, for pulled plugs and for two devices pass, on every pull request. [How a save works](/develop/saving)
 
@@ -43,7 +43,7 @@ iPhone and iPad through TestFlight, Android as a download.
 
 ## Release 0.3: the web client
 
-Your files in a browser, served by a NAS or home server: password, HTTPS, upload and preview, with a container image. [What it will be](/web-client/)
+Your files in a browser, served by a NAS or home server: password, HTTPS, upload and preview. This is built already, see [Files in a browser](/web-client/). With the release come the container image and single programs for Linux to download.
 
 **Done when** it has passed security tests of its own, and is used from another device.
 
@@ -55,7 +55,11 @@ OneDrive, Google Drive and Dropbox already work with [an app of your own](/stora
 
 ## Release 0.5: encrypted folders
 
-A password on a folder, and the server only sees gibberish. Two formats that exist already, so that your files never depend on Mountli: Cryptomator and rclone crypt. [What it will be](/storage/encrypted)
+A password on a folder, and the server only sees gibberish. Two formats that exist already, so that your files never depend on Mountli: Cryptomator and rclone crypt. [How far it is](/storage/encrypted)
+
+- Vaults of Cryptomator: open, change and create them. Done.
+- Vaults on the iPhone, where a program for files gets very little memory
+- Folders of rclone crypt
 
 **Done when** both programs can read what Mountli has written, and the other way round.
 
@@ -78,7 +82,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 ## Release 0.8: more storage
 
-In the order in which people ask for it: SMB for a NAS without WebDAV, Proton Drive, Mega, Box, Jottacloud, IPFS, a folder of this computer. [Say what you need](https://github.com/eliasthecactus/mountli/issues)
+In the order in which people ask for it: Proton Drive, Mega, Box, Jottacloud, IPFS, a folder of this computer. [Say what you need](https://github.com/eliasthecactus/mountli/issues)
 
 ## Release 1.0
 

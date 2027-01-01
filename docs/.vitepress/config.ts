@@ -66,6 +66,7 @@ export default defineConfig({
           { text: "Compared", link: "/storage/" },
           { text: "Nextcloud and WebDAV", link: "/storage/webdav" },
           { text: "SFTP", link: "/storage/sftp" },
+          { text: "Network shares (SMB)", link: "/storage/smb" },
           { text: "FTP", link: "/storage/ftp" },
           { text: "S3", link: "/storage/s3" },
           { text: "More storage", link: "/storage/more" },

@@ -63,6 +63,11 @@ describe("bookmarks of Cyberduck and Mountain Duck", () => {
       { host: "ftp.example.ch", port: "990", encryption: "always" },
     ],
     [
+      { Protocol: "smb", Hostname: "nas.local", Port: "445", Username: "OFFICE\\anna", Path: "/photos/2026" },
+      "smb",
+      { host: "nas.local", user: "OFFICE\\anna", share: "photos", folder: "/2026" },
+    ],
+    [
       { Protocol: "swift", Hostname: "id.example.ch", Port: "443", Username: "work:Default:anna", Path: "/box" },
       "swift",
       { address: "https://id.example.ch/v3", user: "anna", project: "work", domain: "Default", container: "box" },
@@ -80,7 +85,7 @@ describe("bookmarks of Cyberduck and Mountain Duck", () => {
 
   it("says what it cannot use", async () => {
     const { drafts, left } = await read([
-      file("Office.duck", duck({ Protocol: "smb", Hostname: "office" })),
+      file("Office.duck", duck({ Protocol: "box", Hostname: "office" })),
       file("x.txt", "hello"),
     ]);
     expect(drafts).toEqual([]);
@@ -111,6 +116,12 @@ host = nas.example.ch
 user = anna
 key_file = ~/.ssh/id_ed25519
 
+[office]
+type = smb
+host = files.example.ch
+user = anna
+domain = OFFICE
+
 [buckets]
 type = s3
 provider = Minio
@@ -135,6 +146,7 @@ token = {"access_token":"x"}
         { address: "https://cloud.example.ch/remote.php/dav/files/anna", user: "anna", password: "potato" },
       ],
       ["nas", "sftp", { host: "nas.example.ch", user: "anna" }],
+      ["office", "smb", { host: "files.example.ch", user: "OFFICE\\anna" }],
       ["buckets", "minio", { address: "https://s3.example.ch", user: "AK", password: "a=b", style: "path" }],
       ["drive", "googledrive", { client: "123" }],
     ]);
@@ -155,6 +167,7 @@ it("fills in only what the form of each choice has", async () => {
   const kinds = [
     "sftp",
     "ftp",
+    "smb",
     "webdav",
     "s3",
     "b2",

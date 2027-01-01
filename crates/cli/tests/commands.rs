@@ -1,7 +1,7 @@
 //! Runs the real program.
 
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     process::{Command, Output, Stdio},
 };
 
@@ -55,4 +55,28 @@ fn a_second_process_is_told_why_it_has_to_wait() {
     assert!(address.is_some());
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("already running"));
+}
+
+#[test]
+fn nothing_opens_for_other_devices_without_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    let serve = |more: &[&str]| {
+        let output = mountli().args(["serve", "--no-folders", "--dir"]).arg(dir.path()).args(more).output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let address = ["--address", "https://files.example.ch"];
+    assert!(serve(&["--listen", "0.0.0.0:0"]).contains("--address"));
+    assert!(serve(&address).contains("mountli password"));
+
+    let password = |given: &str| {
+        let mut set = mountli();
+        set.args(["password", "--dir"]).arg(dir.path()).stdin(Stdio::piped()).stderr(Stdio::null());
+        let mut set = set.stdout(Stdio::null()).spawn().unwrap();
+        set.stdin.take().unwrap().write_all(given.as_bytes()).unwrap();
+        set.wait().unwrap().success()
+    };
+    assert!(!password("too short\n"));
+    assert!(password("a long enough password\n"));
+    assert!(serve(&[&address[..], &["--listen", "0.0.0.0:0"]].concat()).contains("without HTTPS"));
 }

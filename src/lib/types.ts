@@ -5,6 +5,7 @@ export type Provider =
   | "webdav"
   | "sftp"
   | "ftp"
+  | "smb"
   | "s3"
   | "azure"
   | "gcs"
@@ -83,16 +84,24 @@ export type Entry = {
   kept: boolean;
 };
 
+/** On the server, in bytes. */
+export type Room = { free: number; total: number };
+
 /** An earlier version of a file. */
 export type Version = { id: string; size: number; modified: number };
 
 export type Listing = { folder: number; way: { id: number; name: string }[]; entries: Entry[] };
+
+/** Something that was found by its name, and where it is. */
+export type Hit = Entry & { folder: number; path: string };
 
 export type Settings = {
   theme: Theme;
   /** What all locations together may send in a second, in bytes. Zero is no limit. */
   upload: number;
   download: number;
+  /** No notices of the system, such as for a conflict. */
+  quiet: boolean;
 };
 
 /** What is different from system to system. */
@@ -103,7 +112,12 @@ export type Abilities = {
   pause: boolean;
   /** Mountli has the copies of the files itself, so a person can say how much space they may take. */
   limit: boolean;
+  /** Locations and settings can be changed. A browser may be allowed to see files only. */
+  manage: boolean;
 };
+
+/** A browser that is signed in. Times are seconds since 1970. */
+export type Device = { id: string; name: string; since: number; last: number; this: boolean };
 
 /** `here`: the browser can lead back to Mountli. `known`: Mountli is registered with these services. */
 export type SignIn = { here: boolean; known: Provider[] };

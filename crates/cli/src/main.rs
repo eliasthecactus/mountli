@@ -4,19 +4,20 @@ use std::{
     collections::BTreeMap,
     error::Error,
     io::{IsTerminal, Write},
-    path::PathBuf,
+    net::SocketAddr,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
     time::Duration,
 };
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 #[cfg(windows)]
 use mountli_cloudfiles as system;
 use mountli_engine::{APP_ID, Engine, Place};
 #[cfg(target_os = "linux")]
 use mountli_fuse as system;
-use mountli_web::Server;
+use mountli_web::{Options, Server};
 use serde_json::{Value, json};
 
 /// Your servers and cloud storage as ordinary folders.
@@ -43,8 +44,8 @@ enum Command {
         data: Data,
         /// Its name, and the name of its folder
         name: String,
-        /// webdav, sftp, ftp, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also dropbox,
-        /// googledrive or onedrive
+        /// webdav, sftp, ftp, smb, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also
+        /// dropbox, googledrive or onedrive
         provider: String,
         /// How to reach it, each as name=value. The documentation lists the names for every provider
         #[arg(value_name = "NAME=VALUE")]
@@ -52,6 +53,10 @@ enum Command {
         /// Sign in on the page of your Nextcloud, of Dropbox, Google or Microsoft, instead of typing a password
         #[arg(long)]
         browser: bool,
+        /// The folder is encrypted as in Cryptomator: open it, or create it where nothing is yet. The password comes
+        /// from the variable MOUNTLI_VAULT_PASSWORD or is asked for
+        #[arg(long, value_name = "open|create")]
+        vault: Option<Vault>,
         /// Never change anything on the server
         #[arg(long)]
         read_only: bool,
@@ -78,11 +83,18 @@ enum Command {
         #[command(flatten)]
         data: Data,
         /// The port to listen on, 0 takes any free one
-        #[arg(long, default_value_t = 8717)]
+        #[arg(long, default_value_t = 8717, conflicts_with = "listen")]
         port: u16,
+        #[command(flatten)]
+        door: Door,
         /// Only the interface, for a computer where the folders are of no use
         #[arg(long)]
         no_folders: bool,
+    },
+    /// Set the password with which other devices open the interface in a browser
+    Password {
+        #[command(flatten)]
+        data: Data,
     },
     /// Show a WebDAV server as a folder
     #[cfg(any(target_os = "linux", windows))]
@@ -100,6 +112,38 @@ enum Command {
     /// Take such a folder away again
     #[cfg(any(target_os = "linux", windows))]
     Unmount { folder: PathBuf },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Vault {
+    Open,
+    Create,
+}
+
+/// How other devices get in. Without any of this, only this computer does.
+#[derive(Args)]
+struct Door {
+    /// The address under which people open it, such as https://files.example.ch
+    #[arg(long, value_name = "URL", env = "MOUNTLI_ADDRESS")]
+    address: Option<String>,
+    /// Listen for other computers as well, such as 0.0.0.0:8717
+    #[arg(long, value_name = "IP:PORT", requires = "address")]
+    listen: Option<SocketAddr>,
+    /// The certificate for HTTPS, with everything that belongs to it, as a PEM file
+    #[arg(long, value_name = "FILE", requires = "key")]
+    certificate: Option<PathBuf>,
+    /// The key of the certificate, as a PEM file
+    #[arg(long, value_name = "FILE", requires = "certificate")]
+    key: Option<PathBuf>,
+    /// A proxy in front of Mountli takes care of HTTPS, and nobody gets past it
+    #[arg(long, requires = "address", conflicts_with = "certificate")]
+    proxy: bool,
+    /// Show only this location, can be given more than once
+    #[arg(long = "only", value_name = "NAME")]
+    only: Vec<String>,
+    /// Files can be seen and downloaded, and nothing can be changed
+    #[arg(long)]
+    read_only: bool,
 }
 
 #[derive(Args)]
@@ -128,9 +172,9 @@ impl Data {
         Ok(mountli_system::look(&self.dir()?)?)
     }
 
-    fn dir(self) -> Result<PathBuf, Box<dyn Error>> {
+    fn dir(&self) -> Result<PathBuf, Box<dyn Error>> {
         let usual = || dirs::data_dir().map(|dir| dir.join(APP_ID));
-        Ok(self.dir.or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?)
+        Ok(self.dir.clone().or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?)
     }
 }
 
@@ -149,13 +193,23 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, browser, read_only, untested } => {
+        Command::Add { data, name, provider, options, browser, vault, read_only, untested } => {
             let engine = data.open()?.with_browser();
-            add(&engine, &name, &provider, &options, browser, read_only, untested)
+            let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_password(vault)?))).transpose()?;
+            add(&engine, &name, &provider, &options, browser, vault, read_only, untested)
         }
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
-        Command::Serve { data, port, no_folders } => serve(if no_folders { data.look()? } else { data.open()? }, port),
+        Command::Serve { data, port, door, no_folders } => {
+            let place = if data.examples { None } else { Some(data.dir()?) };
+            let engine = match &place {
+                None => Engine::with_examples()?,
+                Some(place) if no_folders => mountli_system::look(place)?,
+                Some(place) => mountli_system::open(place)?,
+            };
+            serve(engine, door.options(port, place))
+        }
+        Command::Password { data } => password(&data.dir()?),
         #[cfg(any(target_os = "linux", windows))]
         Command::Mount { data, address, folder, user } => mount(&data.dir()?, &address, &folder, &user),
         #[cfg(any(target_os = "linux", windows))]
@@ -213,12 +267,26 @@ fn secrets(provider: &str) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
     Ok(BTreeMap::from([("password".to_owned(), rpassword::prompt_password(format!("{what}: "))?)]))
 }
 
+fn vault_password(vault: Vault) -> Result<String, Box<dyn Error>> {
+    if let Ok(password) = std::env::var("MOUNTLI_VAULT_PASSWORD") {
+        return Ok(password);
+    }
+    let password = rpassword::prompt_password("Password of the encrypted folder: ")?;
+    // Nobody can bring back what was encrypted with a password that was mistyped.
+    if vault == Vault::Create && rpassword::prompt_password("The same password once more: ")? != password {
+        return Err("The two passwords are not the same.".into());
+    }
+    Ok(password)
+}
+
+#[expect(clippy::too_many_arguments)]
 fn add(
     engine: &Engine,
     name: &str,
     provider: &str,
     options: &[String],
     browser: bool,
+    vault: Option<(Vault, String)>,
     read_only: bool,
     untested: bool,
 ) -> Result<(), Box<dyn Error>> {
@@ -240,13 +308,20 @@ fn add(
             secrets.insert("passphrase".to_owned(), password);
         }
     }
+    let create = vault.as_ref().is_some_and(|(vault, _)| *vault == Vault::Create);
+    secrets.extend(vault.map(|(_, password)| ("vault".to_owned(), password)));
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
     });
     if browser {
         form["login"] = sign_in(engine, &form)?;
     }
-    if !untested && let Err(error) = engine.call("location.test", json!({ "form": form })) {
+    while !untested && let Err(error) = engine.call("location.test", json!({ "form": form })) {
+        if error.code() == "vault-empty" && create {
+            engine.call("vault.create", json!({ "form": form }))?;
+            println!("The folder is encrypted now. Without the password, nobody can open these files again.");
+            continue;
+        }
         let Some(key) = error.detail() else { return Err(error.into()) };
         // The first time, only a person knows whether this is the right server.
         println!("The server shows this key:\n\n  {key}\n");
@@ -261,7 +336,6 @@ fn add(
             return Err("Nothing was added.".into());
         }
         form["options"]["fingerprint"] = json!(key);
-        engine.call("location.test", json!({ "form": form }))?;
     }
     engine.call("location.add", json!({ "form": form }))?;
     println!("Added. It appears as a folder while Mountli runs.");
@@ -315,13 +389,48 @@ async fn keep_running(engine: &Engine) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+impl Door {
+    fn options(self, port: u16, data: Option<PathBuf>) -> Options {
+        Options {
+            listen: self.listen.unwrap_or_else(|| Options::local(port).listen),
+            address: self.address,
+            certificate: self.certificate.zip(self.key),
+            data,
+            proxy: self.proxy,
+            only: self.only,
+            read_only: self.read_only,
+        }
+    }
+}
+
+fn password(data: &Path) -> Result<(), Box<dyn Error>> {
+    let given = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("New password for the browser: ")?;
+        if rpassword::prompt_password("The same again: ")? != first {
+            return Err("These are two different passwords. Nothing has changed.".into());
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    mountli_web::password::set(data, &given)?;
+    println!("Done. Everybody has to sign in again with it.");
+    Ok(())
+}
+
 #[tokio::main]
-async fn serve(engine: Engine, port: u16) -> Result<(), Box<dyn Error>> {
-    let server =
-        Server::bind(Arc::new(engine), port).await.map_err(|e| format!("Mountli cannot listen on port {port}: {e}"))?;
+async fn serve(engine: Engine, options: Options) -> Result<(), Box<dyn Error>> {
+    let (listen, public) = (options.listen, options.address.is_some());
+    let server = Server::bind(Arc::new(engine), options).await.map_err(|error| match error.kind() {
+        std::io::ErrorKind::Other => error.to_string(),
+        _ => format!("Mountli cannot listen on {listen}: {error}"),
+    })?;
     let engine = server.engine();
     std::thread::spawn(move || engine.start().inspect_err(|error| eprintln!("{error}")));
-    println!("Open this address in a browser on this computer:\n\n  {}\n\nCtrl+C stops it.", server.address());
+    let place = if public { "" } else { " on this computer" };
+    println!("Open this address in a browser{place}:\n\n  {}\n\nCtrl+C stops it.", server.address());
     Ok(server.run(stopped()).await?)
 }
 

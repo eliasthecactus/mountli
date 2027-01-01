@@ -1,11 +1,13 @@
 import { BookOpen, Bug, Code, Info } from "lucide-react";
 import { useEffect, useState } from "react";
+import { inApp } from "../lib/engine";
 import { bytes } from "../lib/format";
 import { links } from "../lib/links";
 import { setSettings, setStartsAtLogin, startsAtLogin } from "../lib/store";
 import { text } from "../lib/text";
 import type { Overview, Theme } from "../lib/types";
 import { Link } from "../ui/Link";
+import { Devices } from "./Door";
 
 const themes: Theme[] = ["system", "light", "dark"];
 const speeds = [0, 250_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000];
@@ -18,20 +20,22 @@ export function SettingsView({ overview }: { overview: Overview }) {
       <header>
         <h1>{text.settings}</h1>
       </header>
-      <fieldset className="choice">
-        <legend>{text.appearance}</legend>
-        {themes.map((theme) => (
-          <label key={theme}>
-            <input
-              type="radio"
-              name="theme"
-              checked={overview.settings.theme === theme}
-              onChange={() => void setSettings({ theme })}
-            />
-            {text.themes[theme]}
-          </label>
-        ))}
-      </fieldset>
+      {overview.can.manage && (
+        <fieldset className="choice">
+          <legend>{text.appearance}</legend>
+          {themes.map((theme) => (
+            <label key={theme}>
+              <input
+                type="radio"
+                name="theme"
+                checked={overview.settings.theme === theme}
+                onChange={() => void setSettings({ theme })}
+              />
+              {text.themes[theme]}
+            </label>
+          ))}
+        </fieldset>
+      )}
       {atLogin !== null && (
         <label className="check">
           <input
@@ -40,6 +44,17 @@ export function SettingsView({ overview }: { overview: Overview }) {
             onChange={(event) => void setStartsAtLogin(event.target.checked).then(setAtLogin, () => {})}
           />
           {text.atLogin}
+        </label>
+      )}
+      {/* Only the app on a computer knows about the start, and only there are notices of the system. */}
+      {atLogin !== null && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={!overview.settings.quiet}
+            onChange={(event) => void setSettings({ quiet: !event.target.checked })}
+          />
+          {text.notices}
         </label>
       )}
       {/* On an iPhone, another process sends the files, and it does not know about this. */}
@@ -68,6 +83,7 @@ export function SettingsView({ overview }: { overview: Overview }) {
           </div>
         </section>
       )}
+      {!inApp && <Devices />}
       <section>
         <h2>{text.about}</h2>
         <ul className="rows">

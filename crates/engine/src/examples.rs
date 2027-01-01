@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    Activity, Conflict, Entry, Event, Kept, Kind, Listing, Location, Place, Provider, Space, Version, Waiting,
+    Activity, Conflict, Entry, Event, Found, Kept, Kind, Listing, Location, Place, Provider, Space, Version, Waiting,
 };
 
 const MB: u64 = 1_000_000;
@@ -136,6 +136,12 @@ pub fn versions() -> Vec<Version> {
 }
 
 /// What is in every made-up location.
+pub fn found(text: &str) -> Vec<Found> {
+    let text = text.to_lowercase();
+    let entries = listing().entries.into_iter().filter(|entry| entry.name.to_lowercase().contains(&text));
+    entries.map(|entry| Found { entry, folder: 1, path: "/".to_owned() }).collect()
+}
+
 pub fn listing() -> Listing {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
     let entry = |id, kind, name: &str, size, hours, place, kept| Entry {

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, VAULT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -12,6 +12,7 @@ pub enum Provider {
     WebDav,
     Sftp,
     Ftp,
+    Smb,
     S3,
     Azure,
     Gcs,
@@ -55,7 +56,7 @@ impl Secrets {
 }
 
 /// The options that say which files of a server belong to a location.
-const PLACE: [&str; 4] = ["folder", "bucket", "container", "library"];
+const PLACE: [&str; 6] = ["folder", "share", "bucket", "container", "library", VAULT];
 
 impl Target {
     pub fn new(provider: Provider, options: &[(&str, &str)]) -> Self {
@@ -124,7 +125,7 @@ impl Target {
         };
         match self.provider {
             Provider::WebDav | Provider::Seafile | Provider::Swift => plain(self.get("address")),
-            Provider::Sftp | Provider::Ftp => plain(self.get("host")),
+            Provider::Sftp | Provider::Ftp | Provider::Smb => plain(self.get("host")),
             Provider::S3 | Provider::Gcs => self.get("bucket").to_owned(),
             Provider::Azure => format!("{}/{}", self.get("account"), self.get("container")),
             Provider::Koofr => "koofr.net".to_owned(),

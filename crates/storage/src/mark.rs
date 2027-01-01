@@ -40,10 +40,15 @@ impl Mark {
         format!("\"{}\"", self.0)
     }
 
+    /// The mark without the word "weak". Apache takes that word away a second after a change, and nothing else of it.
+    pub(crate) fn bare(&self) -> &str {
+        self.0.strip_prefix("W/").unwrap_or(&self.0)
+    }
+
     /// Whether both are the same version, as far as one can tell. One may say the day and the other the second.
     pub fn same(&self, other: &Self) -> bool {
         let day = |short: &str, long: &str| short.starts_with('~') && short.contains('-') && long.starts_with(short);
-        self == other
+        self.bare() == other.bare()
             || (self.0.len() == other.0.len() + 6 && day(&other.0, &self.0))
             || (other.0.len() == self.0.len() + 6 && day(&self.0, &other.0))
     }
@@ -76,7 +81,16 @@ mod tests {
         assert_eq!(Mark::server("\"\""), None);
         assert!(Mark::server("\"abc\"").unwrap().strong());
         assert!(!Mark::server("W/\"abc\"").unwrap().strong());
+        assert!(Mark::server("W/\"abc\"").unwrap().same(&Mark::server("abc").unwrap()));
+        assert!(!Mark::server("W/\"abc\"").unwrap().same(&Mark::server("W/\"abd\"").unwrap()));
         assert!(!Mark::time(3, None).strong());
+    }
+
+    #[test]
+    fn a_weak_mark_becomes_a_strong_one_by_itself() {
+        let (weak, strong) = (Mark::server("W/\"abc\"").unwrap(), Mark::server("\"abc\"").unwrap());
+        assert!(weak.same(&strong) && strong.same(&weak));
+        assert!(!weak.same(&Mark::server("\"abd\"").unwrap()));
     }
 
     #[test]

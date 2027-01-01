@@ -7,16 +7,19 @@ What is new for people who use Mountli. The format follows [Keep a Changelog](ht
 Mountli starts again from scratch, for computers, phones and browsers. There is no finished download yet.
 
 - **Your storage as ordinary folders**, in Finder, Explorer, the Files app of iPhone and iPad, the file picker of Android, and under `~/Mountli` on Linux.
-- **Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet.
+- **Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet.
 - **Files come when you open them** and stay as local copies, within a limit that you set. **Keep on this device** is for files and folders that you always need.
 - **Changes never get lost in silence.** They wait on your device until the server has confirmed them, also without a network, through a crash and through a restart. If a file was changed in two places, both versions stay.
+- **Encrypted folders** in the format of Cryptomator can be opened, changed and created, over every kind of storage.
 - **Earlier versions** of a file come back with one click, for Nextcloud, S3 and Google Cloud Storage.
+- **A search** for the names of files and folders, in the app, in a browser and on Android.
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive and OneDrive.
 - **A limit for the speed** of uploads and downloads, for all locations together.
+- **Your files in a browser**, from a NAS or home server: look, download, upload, rename, move and delete, with a password, HTTPS and a list of who is signed in. Mountli does not start for other devices without protection.
 - **Switching is easy:** Mountli takes over bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf`.
 - **Logins are encrypted**, and the key is in the safe of your system.
 - A sign in the menu bar or tray, and a start when you log in.
-- `mountli` on the command line, for servers without a screen: `add`, `remove`, `status`, `run` and `serve`, which opens the same interface in a browser.
+- `mountli` on the command line, for servers without a screen: `add`, `remove`, `status`, `run`, `serve` and `password`.
 - A new documentation and a new icon: a big and a little mountain.
 
 The releases `v0.1.0-dev.1` and `v0.1.0-dev.2` belong to the first Mountli, an app for Apple devices only. It is no longer developed.

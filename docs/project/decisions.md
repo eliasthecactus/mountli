@@ -92,6 +92,16 @@ macOS and iOS use the same kind of extension, and still need two answers to the 
 
 **Cost:** more code of our own. It is tested with OpenSSH, vsftpd and ProFTPD on every change.
 
+## Network shares with a library of our choice
+
+*1 January 2027*
+
+Mountli speaks SMB with the library [`smb2`](https://github.com/vdavid/smb2).
+
+**Why:** it is written in Rust without unsafe code and without a library of the system, so it runs on all five systems and in the small memory of an iPhone extension. It sends many questions at once, checks the signature of each answer, and can replace a file in one step. A network share that the system itself mounts would be easier, but phones do not have that, and it would know nothing of an outbox or local copies.
+
+**Cost:** the library is young and changes often. What Mountli needs from it is tested against Samba and against Windows on every change.
+
 ## The name of the program is `mountli`, its identifier `ch.benavo.mountli`
 
 *31 December 2026*

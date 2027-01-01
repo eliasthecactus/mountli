@@ -25,6 +25,7 @@ Adds a location. The first word is its name, the second one the kind of storage,
 ```bash
 mountli add Cloud webdav address=https://cloud.example.ch/remote.php/dav/files/anna user=anna
 mountli add Server sftp host=server.example.ch user=anna folder=/srv/files
+mountli add NAS smb host=nas.local share=photos user=anna
 mountli add Backups s3 address=https://s3.example.ch bucket=backups user=ACCESSKEY
 ```
 
@@ -36,6 +37,8 @@ Mountli tries the location before it adds it. For an SFTP server that it does no
 |---|---|
 | `--browser` | Sign in with the browser |
 | `key=~/.ssh/id_ed25519` | For SFTP: reads the key from this file. The password is then the one of the key. |
+| `--vault open` | The folder is [encrypted](/storage/encrypted). Mountli asks for its password as well, or takes it from the variable `MOUNTLI_VAULT_PASSWORD`. |
+| `--vault create` | Makes an encrypted folder out of an empty one |
 | `--read-only` | Never change anything on the server |
 | `--untested` | Add it without trying whether it works |
 
@@ -60,13 +63,21 @@ Shows all locations as folders until you press Ctrl+C, without a window. This is
 
 ## `mountli serve`
 
-Opens Mountli in a browser on this computer, and shows the folders like `run`. It accepts nobody from outside. [More about the web client](/web-client/)
+Opens Mountli in a browser on this computer, and shows the folders like `run`. Without more options, it accepts nobody from outside. [More about the web client](/web-client/)
 
 | Option | |
 |---|---|
 | `--port <PORT>` | The port to listen on, 8717 if you name none. `0` takes any free one. |
 | `--no-folders` | Only the interface |
+| `--only <NAME>` | Shows only this location, can be given more than once |
+| `--read-only` | Nothing can be changed in the browser |
 | `--examples`, `--dir` | As above |
+
+For other devices, there are `--address`, `--listen`, `--certificate`, `--key` and `--proxy`. [Run it on a server](/web-client/server)
+
+## `mountli password`
+
+Sets the password with which other devices get into the web client. It needs at least 12 characters. Mountli asks for it twice. In a script, it reads one line from its input. Who is signed in has to sign in again.
 
 ## `mountli mount` {#mount}
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts real servers in containers and runs the tests for every storage against them.
 #
-#   crates/storage/tests/servers.sh          SSH, FTP and WebDAV
+#   crates/storage/tests/servers.sh          SSH, FTP, WebDAV and Samba
 #   crates/storage/tests/servers.sh all      with Nextcloud, S3, Azure and Google's storage, which are bigger downloads
 #   crates/storage/tests/servers.sh stop     removes the containers
 set -euo pipefail
@@ -24,7 +24,7 @@ stop
 mkdir -p "$work"
 [ -f "$work/key" ] || ssh-keygen -q -t ed25519 -N 'a phrase' -C test -f "$work/key"
 docker build --quiet --tag mountli-test-classic servers >/dev/null
-docker run --detach --name mountli-test-classic -p 127.0.0.1:8721-8724:8721-8724 -p 127.0.0.1:8740-8759:8740-8759 -p 127.0.0.1:21100-21499:21100-21499 \
+docker run --detach --name mountli-test-classic -p 127.0.0.1:8721-8725:8721-8725 -p 127.0.0.1:8740-8759:8740-8759 -p 127.0.0.1:21100-21499:21100-21499 \
   mountli-test-classic >/dev/null
 docker cp "$work/key.pub" mountli-test-classic:/home/anna/.ssh/authorized_keys >/dev/null 2>&1
 docker exec mountli-test-classic chown anna /home/anna/.ssh/authorized_keys
@@ -44,6 +44,11 @@ servers='
    "secrets": {"password": "public"}},
   {"name": "FTP of ProFTPD", "provider": "ftp",
    "options": {"host": "127.0.0.1:8723", "user": "anna", "folder": "/home/anna", "encryption": "none"},
+   "secrets": {"password": "public"}},
+  {"name": "Samba", "provider": "smb",
+   "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files"}, "secrets": {"password": "public"}},
+  {"name": "Samba, always encrypted", "provider": "smb",
+   "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files", "encryption": "always"},
    "secrets": {"password": "public"}}'
 
 if [ "${1:-}" = all ]; then
@@ -89,7 +94,7 @@ if [ "${1:-}" = all ]; then
       .then((answer) => process.exit(answer.status === 201 ? 0 : 1));' "$azure_key"
   # The server answers before it has an account.
   for _ in $(seq 120); do
-    docker exec --user www-data mountli-test-nextcloud php occ user:info anna >/dev/null 2>&1 && break
+    docker exec --user www-data mountli-test-nextcloud php occ user:setting anna files quota "5 GB" >/dev/null 2>&1 && break
     sleep 1
   done
   servers+=',

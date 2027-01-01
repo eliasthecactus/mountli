@@ -1,10 +1,13 @@
 //! What the interface wants from the files of a location. On the iPhone, they are in another process, so all of this can
 //! be sent.
 
-use mountli_storage::{Result, Version};
+use mountli_storage::{Result, Space, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::{Choice, Files, Item, Status};
+
+/// Nobody reads a longer list.
+const FOUND: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wish {
@@ -12,6 +15,10 @@ pub enum Wish {
     Look,
     List {
         folder: u64,
+    },
+    /// Everything that is known and has this text in its name.
+    Find {
+        text: String,
     },
     Keep {
         id: u64,
@@ -29,6 +36,21 @@ pub enum Wish {
     Delete {
         agree: bool,
     },
+    /// A new folder.
+    Create {
+        folder: u64,
+        name: String,
+    },
+    /// A new name, or a new place, or both. Never replaces anything.
+    Move {
+        id: u64,
+        folder: u64,
+        name: String,
+    },
+    /// With everything in it.
+    Remove {
+        id: u64,
+    },
     /// Earlier versions that the server has.
     Versions {
         id: u64,
@@ -37,6 +59,8 @@ pub enum Wish {
         id: u64,
         version: String,
     },
+    /// Room on the server.
+    Space,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,8 +71,12 @@ pub enum Answer {
         way: Vec<Item>,
         items: Vec<Item>,
     },
+    /// Each with the path of the folder it is in. The newest first.
+    Found(Vec<(Item, String)>),
     /// The newest first.
     Versions(Vec<Version>),
+    /// Nothing if the server does not say it.
+    Space(Option<Space>),
     Done,
 }
 
@@ -78,8 +106,18 @@ impl Files {
                 }
                 return Ok(Answer::List { way, items });
             }
+            Wish::Find { text } => {
+                let found = self.named(&text, FOUND)?.into_iter();
+                // Without what is in a deleted folder.
+                let found = found.filter_map(|item| self.path(item.parent).ok().map(|folder| (item, folder)));
+                return Ok(Answer::Found(found.collect()));
+            }
             Wish::Versions { id } => return Ok(Answer::Versions(self.versions(id).await?)),
+            Wish::Space => return Ok(Answer::Space(self.space().await)),
             Wish::Restore { id, version } => self.restore(id, &version).await?,
+            Wish::Create { folder, name } => drop(self.create_folder(folder, &name)?),
+            Wish::Move { id, folder, name } => self.rename(id, folder, &name, false)?,
+            Wish::Remove { id } => self.remove(id, true)?,
             Wish::Keep { id, keep } => self.keep(id, keep)?,
             Wish::Free { id } => self.free(id)?,
             Wish::Decide { id, choice } => self.decide(id, choice)?,

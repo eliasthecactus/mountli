@@ -10,9 +10,10 @@ use opendal::{Buffer, EntryMode, ErrorKind, HttpTransporter, Metadata, Operator,
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Target, beside,
+    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
     http::{Extra, LATER, Transport, base64},
     oauth::{Access, Tokens},
+    properties::Properties,
     versions::{self, History, Version},
 };
 
@@ -58,6 +59,8 @@ pub struct Dal {
     beside: bool,
     /// There are only files with long names, and no real folders.
     flat: bool,
+    /// Only for WebDAV.
+    properties: Option<Properties>,
     /// Only for a Nextcloud.
     history: Option<History>,
 }
@@ -76,7 +79,7 @@ impl Dal {
         let mut by = By::Time;
         let mut beside = false;
         let mut flat = false;
-        let mut history = None;
+        let (mut properties, mut history) = (None, None);
         let operator = match target.provider {
             Provider::WebDav => {
                 let address = target.need("address")?.trim_end_matches('/');
@@ -88,7 +91,10 @@ impl Dal {
                 // Nextcloud and ownCloud never show half a file, and a file that is moved there would lose its
                 // history and everybody it is shared with.
                 beside = !address.contains("/remote.php/");
-                history = History::new(address, &folder, target.get("user"), secrets.get("password"))?;
+                let (user, password) = (target.get("user"), secrets.get("password"));
+                let about = Properties::new(address, &folder, user, password)?;
+                history = History::new(address, &about, user, password)?;
+                properties = Some(about);
                 Operator::new(service)?
             }
             Provider::S3 => {
@@ -202,13 +208,15 @@ impl Dal {
                 by = By::Etag;
                 Operator::new(services::Onedrive::default().access_token(LATER).root(&folder))?
             }
-            Provider::Sftp | Provider::Ftp => return Err(Error::Address("this does not speak HTTP".to_owned())),
+            Provider::Sftp | Provider::Ftp | Provider::Smb => {
+                return Err(Error::Address("this does not speak HTTP".to_owned()));
+            }
         };
         let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
         let transport = Transport::new(tokens)?;
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
-        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, history })
+        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, properties, history })
     }
 
     pub fn guard(&self) -> Guard {
@@ -308,6 +316,13 @@ impl Dal {
         Ok(pieces.map_err(|error: Error| error)?.map_err(Error::from).boxed())
     }
 
+    pub async fn space(&self) -> Result<Option<Space>> {
+        match &self.properties {
+            Some(properties) => properties.space().await,
+            None => Ok(None),
+        }
+    }
+
     pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
         let now = self.operator.stat(file).await?;
         if let Some(history) = &self.history {
@@ -338,6 +353,11 @@ impl Dal {
             Some(history) => history.stream(file, version).await,
             None => versions::pieces(self.operator.reader_with(file).version(&version.id).await?, version.size).await,
         }
+    }
+
+    /// A whole file, for somebody who does not know its size.
+    pub async fn whole(&self, file: &str) -> Result<Pieces> {
+        Ok(self.operator.reader(file).await?.into_bytes_stream(..).await?.map_err(Error::from).boxed())
     }
 
     /// Whether the file is still what the person saw who changed it.
@@ -479,9 +499,16 @@ impl Dal {
             Err(error) => return Err(error),
         };
         let mut inside = self.everything(&old).await?;
+        // Some storages keep the folders of files that are gone, and say nothing about them when they are asked what is
+        // in there. So an earlier attempt may have left some, and only these names still tell where.
+        let names =
+            begun.as_ref().map_or_else(|| inside.keys().collect(), |begun| begun.files.keys().collect::<Vec<_>>());
+        let known = folders(names.into_iter().map(String::as_str));
         if inside.is_empty() {
-            // Only the last answer was missing.
             if begun.is_some() {
+                for folder in known {
+                    self.operator.delete(&format!("{old}{folder}")).await?;
+                }
                 self.operator.delete(&sign).await?;
             }
             return Err(Error::Absent);
@@ -541,7 +568,7 @@ impl Dal {
                 continue;
             }
             self.keep_folder(from).await?;
-            self.delete_copied(&old, inside, &copied).await?;
+            self.delete_copied(&old, inside, &copied, &known).await?;
             inside = self.everything(&old).await?;
             if inside.keys().all(|name| stay.contains(name)) {
                 break;
@@ -556,8 +583,9 @@ impl Dal {
         old: &str,
         inside: HashMap<String, Entry>,
         copied: &HashMap<String, Option<Mark>>,
+        known: &[String],
     ) -> Result<()> {
-        let folders = folders(inside.keys().map(String::as_str));
+        let folders = folders(inside.keys().chain(known).map(String::as_str));
         let files = inside.into_iter().filter(|(_, entry)| !entry.folder);
         let (files, others): (Vec<_>, Vec<_>) = files.partition(|(name, entry)| copied.get(name) == Some(&entry.mark));
         let files: Vec<_> = files

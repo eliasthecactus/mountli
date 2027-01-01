@@ -15,6 +15,7 @@ The interface, the web client and the command line use the engine through one fu
 | `examples.show` | `{ "on": true }` | Shows made-up locations until Mountli ends |
 | `ready` | none | The interface says that it is on the screen. For tests. |
 | `location.test` | `{ "form": Form, "id": "…" }` | Asks the server whether it works, and changes nothing. `id` only for a location that exists. |
+| `vault.create` | `{ "form": Form, "id": "…" }` | Makes an [encrypted folder](#encrypted-folders) out of an empty one. `id` as above. |
 | `location.add` | `{ "form": Form }` | Adds a location |
 | `location.change` | `{ "id": "…", "form": Form }` | Changes a location. With another folder or bucket it starts from the beginning, and is refused with `waiting` as long as changes for the old one are on their way. |
 | `location.remove` | `{ "id": "…", "force": false }` | Removes a location. With changes that wait, only with `force`. |
@@ -23,15 +24,20 @@ The interface, the web client and the command line use the engine through one fu
 | `location.deletions` | `{ "id": "…", "agree": true }` | Decides about many deletions at once |
 | `conflict.decide` | `{ "id": "…", "file": 7, "choice": "both" }` | `both`, `mine` or `other` |
 | `files.list` | `{ "id": "…", "folder": 7 }` | What is in a folder. Without `folder`, the first one. |
+| `files.find` | `{ "id": "…", "text": "letter" }` | Everything that is known and has this text in its name, at most 200, the newest first. Each with the number and the path of its folder. |
 | `files.keep` | `{ "id": "…", "file": 7, "keep": true }` | Keeps a file on this device |
 | `files.free` | `{ "id": "…", "file": 7 }` | Frees the space of a file |
+| `files.create` | `{ "id": "…", "folder": 7, "name": "…" }` | A new folder. Without `folder`, in the first one. |
+| `files.move` | `{ "id": "…", "file": 7, "folder": 9, "name": "…" }` | A new place or a new name, or both. Never replaces anything. |
+| `files.remove` | `{ "id": "…", "file": 7 }` | Deletes a file, or a folder with everything in it |
 | `files.versions` | `{ "id": "…", "file": 7 }` | Earlier versions that the server has, the newest first. Each with `id`, `size` and `modified`. |
 | `files.restore` | `{ "id": "…", "file": 7, "version": "…" }` | Makes one of them the newest version. Answers when the server has it. |
+| `files.space` | `{ "id": "…" }` | How much room the server has, in bytes: `{ "free": 431000000000, "total": 1000000000000 }`, or `null` if it does not say it. An answer can be a minute old. |
 | `login.begin` | `{ "form": Form, "id": "…" }` | Starts a [login in the browser](#signing-in-with-the-browser) |
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |
 
-Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test` and `login.cancel` answer with `null`, `files.list` with the folder, and `files.versions` with a list.
+Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test`, `vault.create` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, `files.versions` with a list, and `files.space` with the room on the server.
 
 ## Overview
 
@@ -39,15 +45,15 @@ Every call that changes something answers with the new overview, so the interfac
 {
   "version": "0.1.0",
   "examples": true,
-  "can": { "keep": true, "pause": true, "limit": true },
-  "settings": { "theme": "system", "upload": 0, "download": 0 },
+  "can": { "keep": true, "pause": true, "limit": true, "manage": true },
+  "settings": { "theme": "system", "upload": 0, "download": 0, "quiet": false },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
 }
 ```
 
-- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies.
-- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. `settings.set` replaces all settings, and what is missing gets its usual value.
+- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies. `manage` is false in a browser that may not change locations and settings.
+- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. With `quiet`, the app on a computer shows no notices of the system. `settings.set` replaces all settings, and what is missing gets its usual value.
 - `signIn.here` says whether the browser can lead back to Mountli. Only then do Dropbox, Google Drive and OneDrive work.
 - `signIn.known` lists the services with which this build is registered. All others need a client ID from the person.
 
@@ -74,6 +80,7 @@ The stored login only belongs to the server it was entered for. If the address o
 | `webdav` | `address`, `user` | `password` |
 | `sftp` | `host`, `port`, `user`, `folder`, `fingerprint` | `password`, or `key` and `passphrase` |
 | `ftp` | `host`, `port`, `user`, `folder`, `encryption`: `asked`, `always` or `none` | `password` |
+| `smb` | `host`, `port`, `share`, `user`, `folder`, `encryption`: `offered` or `always` | `password` |
 | `s3` | `address`, `region`, `bucket`, `folder`, `style`, `user` | `password` |
 | `azure` | `account`, `container`, `folder`, `address` | `password` |
 | `gcs` | `bucket`, `folder`, `address` | `password` |
@@ -82,6 +89,18 @@ The stored login only belongs to the server it was entered for. If the address o
 | `koofr` | `address`, `user`, `folder` | `password` |
 | `pcloud` | `region`, `user`, `folder` | `password` |
 | `dropbox`, `googledrive`, `onedrive` | `client`, `folder` | `client`, only for Google. The lasting key comes from the login. |
+
+## Encrypted folders
+
+Every form can have the secret `vault`, the password of a folder that is encrypted with Cryptomator. The location then has the option `vault` with the value `cryptomator`, which says that it is one and nothing else. It stays when the password gets lost.
+
+| `code` | Means |
+|---|---|
+| `vault-password` | The password is wrong or missing. The login of the server was fine, otherwise it is `login`. |
+| `vault-empty` | The folder is empty. Ask the person, and then call `vault.create` with the same form. |
+| `vault-missing` | There is something else in this folder, and no vault |
+| `vault-unusable` | It is a vault that Mountli cannot open or may not create. The message says why. |
+| `damaged` | The content of a file or folder is not what somebody with the password has written |
 
 ## Signing in with the browser
 
@@ -121,7 +140,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 }
 ```
 
-- `provider` is `webdav`, `sftp`, `ftp`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
+- `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
 - `place` is where the files are: `both`, `sending`, `server`, `conflict` or `unreachable`. The interface draws it as [two dots](/guide/two-dots).
 - `folder` is where it is on this device, `null` if the system shows it in another way.
 - `problem` is what keeps the whole location from working, `refused` single changes that the server does not take.
@@ -177,7 +196,13 @@ The engine sends facts, never sentences. The words are in the interface, in one 
 
 | | |
 |---|---|
-| `POST /api/session` | Trades the secret from the address, `{ "secret": "…" }`, for a cookie |
+| `GET /api/session` | Whether this browser is signed in, and whether there is a password. The only answer without a session. |
+| `POST /api/session` | Trades `{ "secret": "…" }` from the address, or `{ "password": "…" }`, for a cookie |
+| `DELETE /api/session` | Signs out |
+| `GET /api/sessions` | Every browser that is signed in |
+| `DELETE /api/sessions/<id>` | Signs one of them out. Without `<id>`, all others. |
 | `POST /api/call/<name>` | A call, with the parameters as the body |
+| `GET /api/files/<location>/<file>` | The content of a file as a download. Takes one `Range`. With `?show=true`, in a form that the page can show, or `415`. |
+| `PUT /api/files/<location>/<folder>?name=…` | A new file with the body as its content. If there is one with this name, the answer is `409`, except with `&there=replace` or `&there=both`. `X-Modified` is its time in seconds since 1970. |
 
-A call without a session gets `401`, one from another page or to another name `403`, wrong parameters `400`, and an unknown name `404`. This is not a public interface: it can change with every version.
+A request without a session gets `401`, one from another page or to another name `403`, wrong parameters `400`, something unknown `404`, and too many wrong passwords `429`. An upload becomes a file when all of it has arrived, and goes to the server [like every other save](./saving). This is not a public interface: it can change with every version.

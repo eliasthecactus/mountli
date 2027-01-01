@@ -26,6 +26,26 @@ pub fn quick() -> Options {
 
 /// With `direct`, the server takes conditions, as Nextcloud does.
 pub fn storage(server: &TestServer, direct: bool) -> Storage {
+    storage_with(server, direct, Secrets::default())
+}
+
+/// The same, but everything on the server is encrypted. Somebody has to create the vault once.
+pub fn encrypted(server: &TestServer, direct: bool) -> Storage {
+    storage_with(server, direct, vault())
+}
+
+/// The same for somebody who only knows the address of the server.
+pub fn encrypted_at(address: &str) -> Storage {
+    Storage::new(&Target::new(Provider::WebDav, &[("address", address)]), &vault()).unwrap()
+}
+
+fn vault() -> Secrets {
+    let mut secrets = Secrets::default();
+    secrets.0.insert("vault".to_owned(), "a public password".to_owned());
+    secrets
+}
+
+fn storage_with(server: &TestServer, direct: bool, secrets: Secrets) -> Storage {
     let start = if direct { "remote.php/dav" } else { "" };
     if direct {
         for folder in ["/remote.php", "/remote.php/dav"] {
@@ -35,7 +55,7 @@ pub fn storage(server: &TestServer, direct: bool) -> Storage {
         }
     }
     let address = format!("{}/{start}", server.address().trim_end_matches('/'));
-    Storage::new(&Target::new(Provider::WebDav, &[("address", &address)]), &Secrets::default()).unwrap()
+    Storage::new(&Target::new(Provider::WebDav, &[("address", &address)]), &secrets).unwrap()
 }
 
 pub fn device(server: &TestServer) -> Device {
@@ -43,8 +63,11 @@ pub fn device(server: &TestServer) -> Device {
 }
 
 pub fn device_with(server: &TestServer, direct: bool, options: Options) -> Device {
+    device_on(server, storage(server, direct), options)
+}
+
+pub fn device_on(server: &TestServer, storage: Storage, options: Options) -> Device {
     let dir = tempfile::tempdir().unwrap();
-    let storage = storage(server, direct);
     let files = Files::open(dir.path(), storage.clone(), options.clone()).unwrap();
     Device { files, control: server.control.clone(), dir, options, storage }
 }
@@ -167,6 +190,25 @@ pub fn on_server(server: &TestServer) -> Vec<(String, String)> {
         }
     })
     .collect()
+}
+
+/// The same through a storage, for a server that only has encrypted names.
+pub async fn on_storage(storage: &Storage) -> Vec<(String, String)> {
+    let (mut all, mut folders) = (Vec::new(), vec!["/".to_owned()]);
+    while let Some(folder) = folders.pop() {
+        for entry in storage.list(&folder).await.unwrap() {
+            let path = format!("{folder}{}", entry.name);
+            if entry.folder {
+                folders.push(format!("{path}/"));
+                all.push((format!("{path}/"), String::new()));
+            } else {
+                let text = storage.open(&path, entry.size, entry.mark).read(0..entry.size).await.unwrap();
+                all.push((path, String::from_utf8(text.to_vec()).unwrap()));
+            }
+        }
+    }
+    all.sort();
+    all
 }
 
 pub fn texts(pairs: &[(&str, &str)]) -> Vec<(String, String)> {

@@ -16,7 +16,7 @@ use std::{
 
 use futures_util::FutureExt;
 use mountli_engine::{Engine, Provider};
-use mountli_files::{Change, Files, Handle, Link};
+use mountli_files::{Change, Files, Handle, Item, Link};
 use mountli_storage::Error;
 use mountli_system::documents::{DOCUMENTS, Documents, News, Place};
 use tokio::{
@@ -31,6 +31,8 @@ use tokio::{
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 /// If nothing moves for this long, there is no use in waiting any longer.
 const STILL: Duration = Duration::from_secs(60);
+/// Nobody reads a longer list of files that were found.
+const SOME: usize = 50;
 
 /// These texts end up in the log of other programs, so they say nothing about files and servers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -176,6 +178,12 @@ impl Device {
         };
         let items = answer.map_err(|_| Failure::Here)??;
         Ok(Listing { documents: items.into_iter().map(|item| describe(&place, item)).collect(), loading: false })
+    }
+
+    /// What has this text in its name, as far as this device knows. The server is not asked.
+    pub fn search(&self, location: String, text: String) -> Result<Vec<Document>> {
+        let place = self.place(&location)?;
+        Ok(present(&place, place.files.named(&text, SOME)?))
     }
 
     /// The way from the top of the location down to a file or folder, including both.
@@ -416,7 +424,13 @@ fn document(place: &Place, id: u64) -> Result<Document> {
     Ok(describe(place, place.files.about(id)?))
 }
 
-fn describe(place: &Place, item: mountli_files::Item) -> Document {
+/// Without what is in a deleted folder.
+fn present(place: &Place, mut items: Vec<Item>) -> Vec<Document> {
+    items.retain(|item| exists(&place.files, item.id).is_ok());
+    items.into_iter().map(|item| describe(place, item)).collect()
+}
+
+fn describe(place: &Place, item: Item) -> Document {
     Document {
         id: item.id,
         name: if item.id == Files::ROOT { place.name.clone() } else { item.name },
@@ -639,6 +653,31 @@ mod tests {
         assert_eq!(phone.device.about(phone.location.clone(), letter.id), Err(Failure::Absent));
         assert_eq!(phone.open(letter.id, false, false).map(drop), Err(Failure::Absent));
         assert!(phone.device.waiting());
+        server.control.come_back();
+    }
+
+    #[test]
+    fn a_search_finds_what_is_known_without_the_server() {
+        let server = TestServer::empty().unwrap();
+        for number in 0..60 {
+            server.control.write(&format!("/Übung {number}.txt"), "hello");
+        }
+        server.control.write("/Letter.txt", "hello");
+        server.control.create_folder("/Post");
+        server.control.write("/Post/Letters.txt", "hello");
+        let phone = phone(&server, false);
+        let post = phone.find("Post").id;
+        phone.device.list(phone.location.clone(), post).unwrap();
+        server.control.fall_silent();
+        let search = |text: &str| {
+            let found = phone.device.search(phone.location.clone(), text.to_owned()).unwrap();
+            found.into_iter().map(|document| document.name).collect::<BTreeSet<_>>()
+        };
+        assert_eq!(search("LETTER"), ["Letter.txt".to_owned(), "Letters.txt".to_owned()].into());
+        assert_eq!(search("übung").len(), SOME);
+        assert_eq!(search("%"), BTreeSet::new());
+        phone.device.remove(phone.location.clone(), post).unwrap();
+        assert_eq!(search("letter"), ["Letter.txt".to_owned()].into());
         server.control.come_back();
     }
 

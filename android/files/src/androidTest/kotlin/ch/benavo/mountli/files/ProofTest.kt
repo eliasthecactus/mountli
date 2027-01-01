@@ -5,6 +5,7 @@ import android.content.ContentProviderClient
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
@@ -238,6 +239,16 @@ class ProofTest {
         Log.i(TAG, "the server had it ${SystemClock.elapsedRealtime() - back} ms after it was back")
     }
 
+    @Test
+    fun aSearchFindsWhatIsKnownWithoutTheServer() {
+        val deep = mapOf("Deep.txt" to find(find(top, "Notes"), "Deep.txt"))
+        control("silent")
+        val search = DocumentsContract.buildSearchDocumentsUri(authority, top.substringBefore('/'), "DEEP")
+        // Android 8 and 9 take the text from the address, newer ones from the arguments.
+        val arguments = Bundle().apply { putString(DocumentsContract.QUERY_ARG_DISPLAY_NAME, "DEEP") }
+        assertEquals(deep, documents(search, arguments))
+    }
+
     /** Nobody asks for a file after the crash. Only the job starts Mountli again. */
     @Test
     fun aChangeIsSentEvenIfTheAppIsKilledFirst() {
@@ -325,10 +336,12 @@ class ProofTest {
     private fun uri(id: String): Uri = DocumentsContract.buildDocumentUri(authority, id)
 
     /** The name and the document id of everything in a folder. */
-    private fun list(folder: String): Map<String, String> = provider { provider ->
+    private fun list(folder: String): Map<String, String> =
+        documents(DocumentsContract.buildChildDocumentsUri(authority, folder))
+
+    private fun documents(uri: Uri, arguments: Bundle? = null): Map<String, String> = provider { provider ->
         val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_DOCUMENT_ID)
-        val children = DocumentsContract.buildChildDocumentsUri(authority, folder)
-        checkNotNull(provider.query(children, columns, null, null, null)).use {
+        checkNotNull(provider.query(uri, columns, arguments, null)).use {
             buildMap { while (it.moveToNext()) put(it.getString(0), it.getString(1)) }
         }
     }

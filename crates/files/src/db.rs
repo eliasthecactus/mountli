@@ -471,6 +471,23 @@ impl Db {
             .collect()
     }
 
+    /// Everything with this text in its name, the newest first. SQLite itself only knows that "a" and "A" are the same
+    /// letter, but not "ü" and "Ü".
+    pub fn named(&self, text: &str, count: usize) -> Result<Vec<Row>> {
+        let text = text.to_lowercase();
+        let fits = |row: &Found<'_>| {
+            let name: String = row.get("name")?;
+            if name.to_lowercase().contains(&text) { Row::read(row).map(Some) } else { Ok(None) }
+        };
+        let all = format!("SELECT {COLUMNS} FROM item WHERE parent IS NOT NULL ORDER BY modified DESC");
+        let read = || {
+            let mut query = self.0.prepare_cached(&all)?;
+            let found = query.query_map([], fits)?.filter_map(rusqlite::Result::transpose);
+            found.take(count).collect::<rusqlite::Result<Vec<_>>>()
+        };
+        read().map_err(here)
+    }
+
     /// Content that could be fetched again, the longest unused first.
     pub fn spare(&self) -> Result<Vec<Row>> {
         self.rows("WHERE here > 0 AND version = sent AND above IS NOT NULL AND parent IS NOT NULL ORDER BY used", [])

@@ -652,8 +652,14 @@ impl Shared {
         if last {
             core.open.remove(&id);
         }
-        if !last_writer || !core.ready.contains_key(&id) {
+        if !last_writer {
             return;
+        }
+        if !core.ready.contains_key(&id) {
+            // Nothing was written, but the file may be new.
+            core.wait(id, self.options.quiet);
+            drop(core);
+            return self.wake.notify_one();
         }
         if let Err(error) = core.note(id) {
             tracing::error!("a change cannot be noted: {error}");

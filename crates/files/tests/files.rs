@@ -46,6 +46,26 @@ async fn everything_that_is_done_here_happens_on_the_server() {
 }
 
 #[tokio::test]
+async fn a_folder_is_there_while_it_moves_on_the_server() {
+    let server = TestServer::empty().unwrap();
+    let device = device(&server);
+    device.files.create_folder(Files::ROOT, "Plans").unwrap();
+    device.write("/Plans/Letter.txt", "one").await.unwrap();
+    device.write("/Plans/Note.txt", "two").await.unwrap();
+    device.finish().await;
+    server.control.fail([Fault::SlowMove]);
+    device.rename("/Plans", "/Old plans").await.unwrap();
+    while !server.control.all().contains_key("/Old plans") {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Nobody here knows yet that the server has done it, and the old folder looks empty.
+    assert_eq!(device.names("/Old plans").await, ["Letter.txt", "Note.txt"]);
+    device.remove("/Old plans/Note.txt").await.unwrap();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Old plans/", ""), ("/Old plans/Letter.txt", "one")]));
+}
+
+#[tokio::test]
 async fn what_others_do_shows_up_here() {
     let server = TestServer::empty().unwrap();
     server.control.write("/Letter.txt", "one");

@@ -58,6 +58,8 @@ struct ProofApp: App {
         }
         try? await NSFileProviderManager.remove(domain)
         try? Shared.set(nil, of: domain.identifier.rawValue)
+        // What an app says right before its end can get lost on the way to the script.
+        try? await Task.sleep(nanoseconds: 10_000_000_000)
         exit(0)
     }
 }

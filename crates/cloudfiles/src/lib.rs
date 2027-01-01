@@ -25,7 +25,6 @@ use std::{
 
 use cloud_filter::root::{
     Connection, HydrationType, PopulationType, SecurityId, Session, SyncRootId, SyncRootIdBuilder, SyncRootInfo,
-    active_roots,
 };
 use mountli_files::{Change, Files};
 use tokio::{runtime::Handle, sync::broadcast::error::RecvError, task::AbortHandle};
@@ -80,7 +79,7 @@ impl Mount {
         fs::create_dir_all(&folder)?;
         // Windows always uses this path, also if the folder was opened with a short name.
         let root = real(&folder)?;
-        let memory = match registered(&folder) {
+        let memory = match registered(&folder)? {
             // What is written in the folder only makes sense together with its data.
             Some(true) => Memory::read(files.dir(), &root)
                 .ok_or_else(|| io::Error::other("This folder belongs to another location. Choose an empty one."))?,
@@ -148,7 +147,7 @@ async fn listen(files: Files, events: Sender<Event>) {
 /// behind as ordinary files.
 pub fn remove(folder: &Path) -> io::Result<()> {
     let folder = absolute(folder)?;
-    if registered(&folder) == Some(true) {
+    if registered(&folder)? == Some(true) {
         let root = real(&folder)?;
         if let Err(error) = keeper::sweep_inside(&root, &|_| true) {
             tracing::warn!("something stays in the folder: {error}");
@@ -160,18 +159,19 @@ pub fn remove(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// All folders of Mountli that Windows knows, each with the folder that has the data of its location.
-pub fn all() -> Vec<(PathBuf, PathBuf)> {
-    let roots = active_roots().unwrap_or_default().into_iter();
-    roots
-        .filter(|root| root.id().to_components().0.to_string_lossy() == PROVIDER)
-        .map(|root| (root.path(), PathBuf::from(String::from_utf8_lossy(&root.blob()).into_owned())))
-        .collect()
+/// All folders of Mountli in this one, each with the folder that has the data of its location.
+pub fn all(above: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let folders = fs::read_dir(above).into_iter().flatten().flatten().map(|folder| folder.path());
+    let data = |folder: &Path| {
+        let root = disk::root(folder).ok()??;
+        (root.provider == PROVIDER).then(|| PathBuf::from(String::from_utf8_lossy(&root.blob).into_owned()))
+    };
+    folders.filter_map(|folder| data(&folder).map(|data| (folder, data))).collect()
 }
 
 /// Whether Windows knows this folder, and whether it is one of Mountli's.
-fn registered(folder: &Path) -> Option<bool> {
-    native::provider(folder).map(|provider| provider == PROVIDER)
+fn registered(folder: &Path) -> io::Result<Option<bool>> {
+    Ok(disk::root(folder)?.map(|root| root.provider == PROVIDER))
 }
 
 /// The path without short names, in the form that programs use.
@@ -199,7 +199,7 @@ fn register(folder: &Path, name: &str, data: &Path) -> io::Result<()> {
         .with_icon(r"%SystemRoot%\system32\imageres.dll,-1043")
         .with_version(env!("CARGO_PKG_VERSION"))
         // To find out later which location it belongs to.
-        .with_blob(data.to_string_lossy().as_bytes())
+        .with_blob(fs::canonicalize(data)?.to_string_lossy().as_bytes())
         .with_allow_pinning(true)
         // A program gets the first byte of a file when all of it is here. `Progressive` would hand over each part at
         // once, but then most programs cannot copy a file (error 379), and the process of a Mountli that is ended

@@ -29,11 +29,11 @@ impl Memory {
     pub fn read(data: &Path, root: &Path) -> Option<Self> {
         let text = fs::read_to_string(place(data)).ok()?;
         let (folder, rest) = text.split_once('\n')?;
-        (folder.parse() == Ok(disk::number(root).ok()??)).then(|| Self::parse(rest))?
+        (folder.parse() == Ok(disk::root(root).ok()??.number)).then(|| Self::parse(rest))?
     }
 
     pub fn write(&self, data: &Path, root: &Path) -> io::Result<()> {
-        let folder = disk::number(root)?.ok_or_else(|| io::Error::other("Windows does not know the folder"))?;
+        let folder = disk::root(root)?.ok_or_else(|| io::Error::other("Windows does not know the folder"))?.number;
         let (path, new) = (place(data), place(data).with_extension("new"));
         fs::write(&new, format!("{folder}\n{}", self.text()))?;
         fs::rename(&new, &path)

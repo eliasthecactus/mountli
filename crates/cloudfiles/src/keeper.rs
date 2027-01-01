@@ -13,7 +13,7 @@ use std::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use cloud_filter::placeholder::PinState;
@@ -23,7 +23,7 @@ use tokio::{runtime::Handle, sync::Semaphore};
 
 use crate::{
     Shared,
-    disk::{self, Found, Note},
+    disk::{self, Found, Note, millis},
     index::Seen,
     memory::Memory,
     native,
@@ -118,10 +118,6 @@ pub struct Keeper {
     taken: HashMap<u64, (Instant, Duration)>,
     fetches: Arc<Semaphore>,
     blind: bool,
-}
-
-fn millis(time: SystemTime) -> u128 {
-    time.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
 }
 
 fn same_content(found: &Found, item: &Item) -> bool {
@@ -256,7 +252,8 @@ impl Keeper {
         found.note.filter(|_| found.folder).map(|note| note.id)
     }
 
-    fn go_through(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+    fn go_through(&mut self, paths: Vec<PathBuf>) {
+        tracing::debug!("looking at {} places", paths.len());
         // Each one once, and folders before what is in them.
         let paths: BTreeMap<_, _> =
             paths.into_iter().map(|path| (path.to_string_lossy().to_lowercase(), path)).collect();
@@ -346,7 +343,8 @@ impl Keeper {
             return Ok(());
         }
         let kept = self.pin(&entry, &base, &item)?;
-        let note = Note { kept, ..Note::of(&item) };
+        // The size and the time of a file are those on this disk, as others may say the same with another time.
+        let note = Note { kept, size: base.size, modified: base.modified, ..Note::of(&item) };
         self.shared.index().set(note.clone(), folder);
         if folder && entry.found.whole {
             self.shared.index().fill(id);
@@ -365,10 +363,17 @@ impl Keeper {
     fn content(&mut self, entry: &mut Entry, base: &Note, item: Item) -> Result<(Item, Option<Note>)> {
         let (path, found) = (self.shared.at(&entry.path), &mut entry.found);
         let (newer, read_only) = (item.edition != base.edition, self.files.read_only());
-        let note = Note { edition: item.edition, ..base.clone() };
-        // Otherwise only something like a time was changed.
-        let other = found.whole || found.written || (!newer && found.size != item.size);
-        let changed = !found.in_sync && other && !same_content(found, &item);
+        let note = Note { edition: item.edition, size: found.size, modified: millis(found.modified), ..base.clone() };
+        // Mountli has it already, and was ended before it could say so in the entry.
+        let taken = newer && found.whole && same_content(found, &item);
+        let other_time = base.modified != 0 && note.modified != base.modified;
+        let touched = other_time || note.size != base.size || (found.written && !found.in_sync);
+        // Without content, only something like the time was changed.
+        let content = found.whole || found.written || note.size != base.size;
+        let changed = touched && content && !taken;
+        if changed && found.in_sync {
+            tracing::debug!("Windows has not noticed that a file was changed");
+        }
         if changed && read_only {
             return Ok((item, None));
         }
@@ -382,32 +387,37 @@ impl Keeper {
             let item = self.runtime.block_on(work)?;
             self.taken.insert(note.id, (Instant::now(), start.elapsed()));
             // From here on, Mountli has it, whatever happens to the file.
-            let note = Note { edition: item.edition, ..note };
+            let (size, modified) = (item.size, millis(item.modified));
+            let note = Note { edition: item.edition, size, modified, ..note };
             self.shared.index().set(note.clone(), false);
             tracing::debug!("a changed file is taken over");
             return if disk::agree(&path, false, &note, usn)? { Ok((item, Some(note))) } else { Err(Trouble::Busy) };
         }
         if !found.in_sync {
-            if !disk::agree(&path, false, base, found.usn)? {
+            let note = Note { edition: base.edition, ..note.clone() };
+            if !disk::agree(&path, false, &note, found.usn)? {
                 return Err(Trouble::Busy);
             }
             if !newer {
-                return Ok((item, Some(base.clone())));
+                return Ok((item, Some(note)));
             }
         }
         if !newer {
             return Ok((item, None));
         }
-        if found.whole && same_content(found, &item) {
+        let note = if taken {
             disk::remember(&path, false, &note)?;
+            note
         } else {
+            let note = Note { size: item.size, modified: millis(item.modified), ..note };
             disk::renew(&path, &note, &item, read_only)?;
             found.whole = false;
             tracing::debug!("a file has a newer version");
             if matches!(found.pin, PinState::Pinned) {
                 disk::pin(&path, false, PinState::Pinned)?;
             }
-        }
+            note
+        };
         self.shared.index().set(note.clone(), false);
         Ok((item, Some(note)))
     }
@@ -557,7 +567,7 @@ impl Keeper {
         if (item.parent, &item.name) != (parent, &entry.name) {
             // Somebody else was faster with this name. Both stay.
             let name = entry.name.clone();
-            self.go_through([entry.path]);
+            self.go_through(vec![entry.path]);
             self.names_like(parent, &name)?;
         }
         Ok(())

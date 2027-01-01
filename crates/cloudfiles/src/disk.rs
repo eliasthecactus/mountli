@@ -60,6 +60,9 @@ pub struct Note {
     pub edition: u64,
     pub parent: u64,
     pub kept: bool,
+    /// Only for files. The time is in milliseconds since 1970, or 0 if the server does not say it.
+    pub size: u64,
+    pub modified: u64,
     pub name: String,
 }
 
@@ -67,23 +70,37 @@ const MARK: &str = "mountli 1";
 
 impl Note {
     pub fn of(item: &Item) -> Self {
-        Self { id: item.id, edition: item.edition, parent: item.parent, kept: item.kept, name: item.name.clone() }
+        Self {
+            id: item.id,
+            edition: item.edition,
+            parent: item.parent,
+            kept: item.kept,
+            size: item.size,
+            modified: if item.folder { 0 } else { millis(item.modified) },
+            name: item.name.clone(),
+        }
     }
 
     pub fn write(&self) -> Vec<u8> {
-        let Self { id, edition, parent, kept, name } = self;
-        format!("{MARK}\n{id}\n{edition}\n{parent}\n{}\n{name}", u8::from(*kept)).into_bytes()
+        let Self { id, edition, parent, kept, size, modified, name } = self;
+        let kept = u8::from(*kept);
+        format!("{MARK}\n{id}\n{edition}\n{parent}\n{kept}\n{size}\n{modified}\n{name}").into_bytes()
     }
 
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let mut parts = std::str::from_utf8(bytes).ok()?.splitn(6, '\n');
+        let mut parts = std::str::from_utf8(bytes).ok()?.splitn(8, '\n');
         if parts.next()? != MARK {
             return None;
         }
         let mut number = || parts.next()?.parse::<u64>().ok();
         let (id, edition, parent, kept) = (number()?, number()?, number()?, number()? == 1);
-        Some(Self { id, edition, parent, kept, name: parts.next()?.to_owned() })
+        let (size, modified) = (number()?, number()?);
+        Some(Self { id, edition, parent, kept, size, modified, name: parts.next()?.to_owned() })
     }
+}
+
+pub fn millis(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
 #[derive(Debug)]
@@ -121,9 +138,6 @@ pub fn look(path: &Path) -> io::Result<Option<Found>> {
         return Ok(None);
     }
     let state = placeholder.state().map_err(plain)?;
-    if info.as_ref().is_some_and(|info| !info.is_in_sync()) {
-        tracing::debug!("not in sync: {info:?}, {state:?}, size {}", about.file_size());
-    }
     Ok(Some(Found {
         name,
         folder: about.file_attributes() & DIRECTORY != 0,
@@ -143,10 +157,23 @@ pub fn usn(path: &Path) -> io::Result<i64> {
     open(path, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?.usn().map_err(plain)
 }
 
-/// The number of the folder itself. Another folder with the same name has another one.
-pub fn number(root: &Path) -> io::Result<Option<u64>> {
-    let root = open(root, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?;
-    Ok(root.sync_root_info().map_err(plain)?.map(|info| info.file_id()))
+/// What Windows knows about the folder of a cloud program.
+pub struct Root {
+    /// The name of the program.
+    pub provider: String,
+    /// The number of the folder itself. Another folder with the same name has another one.
+    pub number: u64,
+    /// What the program has left there.
+    pub blob: Vec<u8>,
+}
+
+pub fn root(folder: &Path) -> io::Result<Option<Root>> {
+    let folder = open(folder, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?;
+    Ok(folder.sync_root_info().map_err(plain)?.map(|info| Root {
+        provider: info.provider_name().to_string_lossy(),
+        number: info.file_id(),
+        blob: info.blob().to_vec(),
+    }))
 }
 
 pub fn is_absent(error: &io::Error) -> bool {
@@ -357,7 +384,8 @@ mod tests {
 
     #[test]
     fn a_note_says_the_same_later() {
-        let note = Note { id: 7, edition: 3, parent: 1, kept: true, name: "Grüsse, 1\n2.txt".to_owned() };
+        let name = "Grüsse, 1\n2.txt".to_owned();
+        let note = Note { id: 7, edition: 3, parent: 1, kept: true, size: 5, modified: 1_700_000_000_000, name };
         assert_eq!(Note::read(&note.write()), Some(note));
         assert_eq!(Note::read(b"/Letter.txt"), None);
         assert_eq!(Note::read(b""), None);

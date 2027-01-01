@@ -131,7 +131,13 @@ impl Files {
         self.nodes.insert(format!("{folder}/{}", file.modified), Some(file.clone()));
     }
 
+    /// Another number after everything that happens.
+    pub fn changes(&self) -> u64 {
+        self.version
+    }
+
     pub fn create_folder(&mut self, path: &str) {
+        self.version += 1;
         self.nodes.insert(path.to_owned(), None);
     }
 
@@ -144,6 +150,7 @@ impl Files {
     }
 
     pub fn remove(&mut self, path: &str) {
+        self.version += 1;
         self.take(path);
     }
 

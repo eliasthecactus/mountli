@@ -95,7 +95,7 @@ impl Shared {
             (core.storage.clone(), path, core.clock, core.vanished)
         };
         let _listing = Listing(self.clone());
-        let mut answer = storage.list(&path).await;
+        let (mut answer, taken) = futures_util::join!(storage.list(&path), storage.taken(&path));
         if answer.as_ref().is_ok_and(Vec::is_empty) && self.core().db.children_on_server(folder)?.len() > SUSPICIOUS {
             // A disk that is not mounted looks exactly like this.
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -121,12 +121,22 @@ impl Shared {
             }
             Err(error) => return Err(error),
         };
+        let changes = self.merge_all(folder, &entries, clock, vanished)?;
+        if changes.is_some()
+            && let Ok(taken) = taken
+        {
+            self.note_taken(folder, &taken)?;
+        }
+        Ok(changes)
+    }
+
+    fn merge_all(&self, folder: i64, entries: &[Entry], clock: u64, vanished: u64) -> Result<Option<Vec<Change>>> {
         let mut core = self.core();
         // While a folder gets another place, the old one can look empty without anything being gone.
         if core.vanished != vanished || core.moves(folder, clock)? {
             return Ok(None);
         }
-        core.merge(self, folder, &entries, clock).map(Some)
+        core.merge(self, folder, entries, clock).map(Some)
     }
 }
 

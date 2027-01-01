@@ -13,6 +13,7 @@ mod ftp;
 mod google;
 mod http;
 mod items;
+mod locks;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;
@@ -26,8 +27,10 @@ mod target;
 mod upload;
 mod vault;
 mod versions;
+mod watch;
 
 use std::{
+    collections::HashMap,
     ops::Range,
     pin::Pin,
     sync::{
@@ -42,6 +45,7 @@ use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
+pub use locks::LASTS as LOCK_LASTS;
 pub use mark::Mark;
 pub use oauth::Access;
 pub use reader::Reader;
@@ -49,6 +53,7 @@ pub use speed::Speed;
 pub use target::{Provider, Secrets, Target};
 pub use upload::{Progress, Source};
 pub use versions::Version;
+pub use watch::{Heard, Watch};
 
 /// No answer for this long means that the server is gone. A program that waits for a file gets its error after twice
 /// this time at the latest, because everything is tried once more.
@@ -298,6 +303,64 @@ impl Storage {
             Service::Vault(vault) => vault.space().await,
             Service::Ftp(_) => Ok(None),
         })
+    }
+
+    fn locks(&self) -> Option<&locks::Locks> {
+        match self.service.as_ref() {
+            Service::Dal(service) => service.locks(),
+            _ => None,
+        }
+    }
+
+    /// Tells everybody else that this file is open here, or renews that. It ends after [`LOCK_LASTS`]. The answer is the
+    /// secret that belongs to the lock, or nothing if the server knows no locks.
+    pub async fn lock(&self, file: &str) -> Result<Option<String>> {
+        self.rested()?;
+        match self.locks() {
+            Some(locks) => self.remember(locks.lock(file).await),
+            None => Ok(None),
+        }
+    }
+
+    /// The secret of the lock that this device has now. A save can bring a new one.
+    pub fn lock_of(&self, file: &str) -> Option<String> {
+        self.locks()?.token(file)
+    }
+
+    /// A lock from an earlier start of this program.
+    pub fn remember_lock(&self, file: &str, token: &str) {
+        if let Some(locks) = self.locks() {
+            locks.remember(file, token);
+        }
+    }
+
+    pub async fn unlock(&self, file: &str) -> Result<()> {
+        self.rested()?;
+        match self.locks() {
+            Some(locks) => self.remember(locks.unlock(file).await),
+            None => Ok(()),
+        }
+    }
+
+    /// The files in a folder that somebody else has open, and who that is, as far as the server knows it.
+    pub async fn taken(&self, folder: &str) -> Result<HashMap<String, String>> {
+        self.rested()?;
+        match self.locks() {
+            Some(locks) => self.remember(locks.taken(folder).await),
+            None => Ok(HashMap::new()),
+        }
+    }
+
+    /// Somebody who says from now on when something changes on the server, or nothing if this kind of server has none.
+    pub async fn watch(&self) -> Result<Option<Watch>> {
+        self.rested()?;
+        let found = match self.service.as_ref() {
+            Service::Dal(service) => service.watch().await,
+            Service::Smb(service) => service.watch().await.map(|ear| Some(ear.into())),
+            Service::Vault(vault) => Box::pin(vault.watch()).await,
+            Service::Sftp(_) | Service::Ftp(_) => Ok(None),
+        };
+        self.remember(found)
     }
 
     /// Removes unfinished files that were seen while listing and that nobody works on any more.

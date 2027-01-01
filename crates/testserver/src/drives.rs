@@ -32,6 +32,11 @@ pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
         .route("/v1.0/me/drive/items/letter/versions", get(onedrive_versions))
         .route("/v1.0/me/drive/items/letter/versions/{version}/content", get(onedrive_version))
         .route("/2/files/list_folder", post(dropbox_list))
+        .route("/2/files/list_folder/get_latest_cursor", post(dropbox_latest))
+        .route("/2/files/list_folder/continue", post(dropbox_news))
+        .route("/v1.0/me/drive/root/delta", get(onedrive_news))
+        .route("/drive/v3/changes/startPageToken", get(google_latest))
+        .route("/drive/v3/changes", get(google_news))
         .route("/2/files/get_metadata", post(dropbox_look))
         .route("/2/files/list_revisions", post(dropbox_versions))
         .route("/2/files/download", post(dropbox_read))
@@ -49,6 +54,7 @@ pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
 pub(crate) fn open() -> Router<Arc<Mutex<Book>>> {
     Router::new()
         .route("/given/{version}", get(onedrive_given))
+        .route("/2/files/list_folder/longpoll", post(dropbox_wait))
         .route("/session", put(onedrive_piece).delete(onedrive_cancel))
         .layer(DefaultBodyLimit::disable())
 }
@@ -258,6 +264,42 @@ async fn dropbox_list(State(book): Shared) -> Json<Value> {
     Json(json!({ "entries": [paper, letter], "cursor": "", "has_more": false }))
 }
 
+/// The place in the list of what has happened is the number of versions.
+fn place(text: &str) -> Option<usize> {
+    text.strip_prefix("place-")?.parse().ok()
+}
+
+async fn dropbox_latest(State(book): Shared, Json(question): Json<Value>) -> Response {
+    // The top is an empty text for Dropbox.
+    if question["recursive"] != true || question["path"] == "/" {
+        return bad("this is not a question for everything");
+    }
+    Json(json!({ "cursor": format!("place-{}", lock(&book).now()) })).into_response()
+}
+
+async fn dropbox_wait(State(book): Shared, headers: HeaderMap, Json(question): Json<Value>) -> Response {
+    let Some(place) = question["cursor"].as_str().and_then(place) else { return bad("no cursor") };
+    if headers.contains_key(header::AUTHORIZATION) || question["timeout"].as_u64().is_none_or(|time| time < 30) {
+        return bad("no key, and at least half a minute");
+    }
+    while lock(&book).now() == place {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    Json(json!({ "changes": true })).into_response()
+}
+
+async fn dropbox_news(State(book): Shared, Json(question): Json<Value>) -> Response {
+    let Some(place) = question["cursor"].as_str().and_then(place) else { return bad("no cursor") };
+    let book = lock(&book);
+    // One after the other, to see whether somebody asks for the rest.
+    let next = (place + 1).min(book.now());
+    let mut deep = dropbox_letter(&book, next);
+    deep["path_display"] = json!(format!("/{FOLDER}/{DEEP}"));
+    let entries = if next == place { Vec::new() } else { vec![dropbox_letter(&book, next), deep] };
+    Json(json!({ "entries": entries, "cursor": format!("place-{next}"), "has_more": next < book.now() }))
+        .into_response()
+}
+
 async fn dropbox_look(State(book): Shared, Json(question): Json<Value>) -> Response {
     if !asked_for(&question) {
         return dropbox_absent();
@@ -371,6 +413,40 @@ async fn google_list(State(book): Shared, RawQuery(query): RawQuery) -> Json<Val
         question.starts_with(&format!("name = '{name}' and '{parent}' in parents and trashed = false"))
     });
     Json(json!({ "files": found.map(|(_, _, item)| item).into_iter().collect::<Vec<_>>() }))
+}
+
+async fn google_latest(State(book): Shared) -> Json<Value> {
+    Json(json!({ "startPageToken": format!("place-{}", lock(&book).now()) }))
+}
+
+async fn google_news(State(book): Shared, RawQuery(query): RawQuery) -> Response {
+    let query = query.unwrap_or_default();
+    let place = query.split('&').find_map(|part| place(part.strip_prefix("pageToken=")?));
+    let Some(place) = place else { return bad("no page") };
+    let now = lock(&book).now();
+    if place == now {
+        return Json(json!({ "changes": [], "newStartPageToken": format!("place-{now}") })).into_response();
+    }
+    Json(json!({ "changes": [{ "fileId": "letter" }], "nextPageToken": format!("place-{}", place + 1) }))
+        .into_response()
+}
+
+async fn onedrive_news(State(book): Shared, RawQuery(query): RawQuery) -> Response {
+    let query = query.unwrap_or_default();
+    let (now, token) = (lock(&book).now(), query.split('&').find_map(|part| part.strip_prefix("token=")));
+    let place = match token {
+        Some("latest") => now,
+        Some(text) => match place(text) {
+            Some(place) => place,
+            None => return StatusCode::GONE.into_response(),
+        },
+        None => return bad("everything would be too much"),
+    };
+    let link = |place| format!("https://graph.microsoft.com/v1.0/me/drive/root/delta?token=place-{place}");
+    if place == now {
+        return Json(json!({ "value": [], "@odata.deltaLink": link(now) })).into_response();
+    }
+    Json(json!({ "value": [{ "id": "letter" }], "@odata.nextLink": link(place + 1) })).into_response()
 }
 
 async fn google_look(State(book): Shared) -> Json<Value> {

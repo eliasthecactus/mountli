@@ -26,7 +26,7 @@ Each system has an official way for programs to bring files into it. Mountli use
 
 ## Where systems differ
 
-- **Changes made elsewhere** appear when you open a folder. On a computer, Mountli also looks every 20 seconds at the folders you used last. A phone looks when you open the folder.
+- **Changes made elsewhere** appear when you open a folder. On a computer, they also appear by themselves: [within seconds](/guide/changes), if the server can tell, and otherwise because Mountli looks every 20 seconds at the folders you used last. A phone looks when you open the folder.
 - **Upper and lower case:** Mac and Windows treat `Photo.jpg` and `photo.jpg` as the same file, most servers do not. If a folder on the server contains both, only one of them appears on Windows. Both stay on the server.
 - **Forbidden characters:** Windows does not allow names such as `a:b.txt`. Such files are left out there.
 - **Files that programs write for themselves**, such as `.DS_Store`, `Thumbs.db` or `~$Letter.docx`, stay on your device and never reach the server.

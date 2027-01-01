@@ -132,6 +132,7 @@ impl System for Finder {
         let identifier = self.identifier(setup.id);
         lock(&self.known).insert(identifier.clone(), setup.files.clone());
         let (own, name, files) = (identifier.clone(), setup.name.to_owned(), setup.files);
+        let shown = files.clone();
         let folder = Folder {
             identifier: identifier.clone(),
             name: name.clone(),
@@ -153,7 +154,7 @@ impl System for Finder {
         }
         resolved(&manager);
         signal(&manager);
-        find(&identifier, setup.name, folder.path.clone());
+        find(&identifier, setup.name, folder.path.clone(), shown);
         wait_for_permission(identifier, folder.allowed.clone());
         Ok(Box::new(folder))
     }
@@ -537,7 +538,7 @@ fn wait_for_permission(identifier: String, allowed: Arc<AtomicBool>) {
 }
 
 /// Where the folder is. The system may need a moment for that.
-fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>) {
+fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>, files: Files) {
     let (identifier, name) = (identifier.to_owned(), name.to_owned());
     thread::spawn(move || {
         for _ in 0..40 {
@@ -556,6 +557,7 @@ fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>) {
                 }
             });
             if let Some(Some(found)) = found {
+                files.shown_at(PathBuf::from(&found));
                 let _ = path.set(PathBuf::from(found));
                 return;
             }

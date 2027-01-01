@@ -27,7 +27,9 @@ use self::{
     keys::{Config, Key},
     names::{NORMAL, Names, SHORT},
 };
-use crate::{Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, Version, away};
+use crate::{
+    Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, Version, Watch, away,
+};
 
 const CONFIG: &str = "/vault.cryptomator";
 const LOCKED: &str = "/masterkey.cryptomator";
@@ -346,6 +348,11 @@ impl Vault {
 
     pub fn space(&self) -> BoxFuture<'_, Result<Option<Space>>> {
         self.inner.space().boxed()
+    }
+
+    /// The names that the server would say are encrypted.
+    pub async fn watch(&self) -> Result<Option<Watch>> {
+        Ok(self.inner.watch().await?.map(Watch::hidden))
     }
 
     pub fn sweep(&self) -> BoxFuture<'_, ()> {

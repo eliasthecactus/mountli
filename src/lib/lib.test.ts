@@ -133,6 +133,7 @@ describe("sentences", () => {
     waiting: { changes: 1, bytes: 5000 },
     conflicts: [{ id: 1, mine: "/a (from this device, 1 Jan)", other: "/a", at: 0 }],
     refused: [],
+    shared: [],
     deletions: 0,
     unreachableSince: null,
     space: { used: 0, limit: 1 },

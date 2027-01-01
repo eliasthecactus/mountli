@@ -42,7 +42,7 @@ fn number(error: &Error) -> Errno {
         Error::Absent => Errno::ENOENT,
         Error::Exists => Errno::EEXIST,
         Error::Full => Errno::ENOSPC,
-        Error::Login | Error::Password | Error::Refused(_) => Errno::EACCES,
+        Error::Login | Error::Password | Error::Refused(_) | Error::Locked(_) => Errno::EACCES,
         Error::Changed => Errno::ESTALE,
         _ => {
             tracing::warn!("a program got an error: {}", error.kind());
@@ -61,7 +61,13 @@ fn about(item: &Item) -> FileAttr {
         ctime: item.modified,
         crtime: UNIX_EPOCH,
         kind: if item.folder { FileType::Directory } else { FileType::RegularFile },
-        perm: if item.folder { 0o700 } else { 0o600 },
+        perm: if item.folder {
+            0o700
+        } else if item.taken.is_some() {
+            0o400
+        } else {
+            0o600
+        },
         nlink: 1,
         uid: rustix::process::getuid().as_raw(),
         gid: rustix::process::getgid().as_raw(),

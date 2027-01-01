@@ -22,6 +22,8 @@ const PIECE: usize = 128 * 1024;
 const DIGESTION: Duration = Duration::from_secs(180);
 /// A small server at home that is busy. Whoever gives up too early says that it is gone, and sends everything again.
 const BUSY: Duration = Duration::from_secs(60);
+/// Half a minute, and up to one and a half more, because Dropbox spreads its answers.
+const LISTENING: Duration = Duration::from_secs(150);
 /// OpenDAL signs with this where the real key changes every hour, and it is replaced right before a request leaves.
 pub const LATER: &str = "mountli";
 /// Answers that only matter for a login are short.
@@ -44,6 +46,8 @@ pub struct Extra {
     pub only_if: Option<String>,
     /// For WebDAV: a folder moves, and some servers only know one by the slash at the end of its address.
     pub folder: bool,
+    /// For WebDAV: this device has locked the file that changes, and this proves it.
+    pub token: Option<String>,
 }
 
 fn client() -> reqwest::ClientBuilder {
@@ -70,11 +74,15 @@ pub async fn small(request: reqwest::RequestBuilder) -> crate::Result<(http::Sta
     Ok((answer.status(), read(answer).await?))
 }
 
-pub async fn read(mut answer: reqwest::Response) -> crate::Result<Vec<u8>> {
+pub async fn read(answer: reqwest::Response) -> crate::Result<Vec<u8>> {
+    read_up_to(answer, SMALL).await
+}
+
+pub async fn read_up_to(mut answer: reqwest::Response, most: usize) -> crate::Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(piece) = answer.chunk().await.map_err(lost)? {
         body.extend_from_slice(&piece);
-        if body.len() > SMALL {
+        if body.len() > most {
             return Err(crate::Error::Unreachable("the answer is far too long".to_owned()));
         }
     }
@@ -130,7 +138,22 @@ impl Transport {
         {
             request.headers.insert(HeaderName::from_static("if"), value);
         }
+        if let Some(token) = extra.token.as_ref().filter(|_| matches!(request.method.as_str(), "PUT" | "MOVE"))
+            && let Some(value) = proven(&request.headers, &request.uri, token)
+        {
+            request.headers.insert(HeaderName::from_static("if"), value);
+        }
     }
+}
+
+/// A condition for the file that is about to change, with the proof that it is locked by this device.
+fn proven(headers: &http::HeaderMap, uri: &http::Uri, token: &str) -> Option<HeaderValue> {
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let proof = match text("if") {
+        Some(condition) => condition.replacen('(', &format!("(<{token}> "), 1),
+        None => format!("<{}> (<{token}>)", text("destination").map_or_else(|| uri.to_string(), str::to_owned)),
+    };
+    HeaderValue::from_str(&proof).ok()
 }
 
 /// When something last moved.
@@ -242,6 +265,8 @@ impl Transport {
         let patience = match parts.method.as_str() {
             "MOVE" | "COPY" | "DELETE" => DIGESTION,
             "PUT" | "MKCOL" => BUSY,
+            // This one only answers when something happens.
+            _ if url.path().ends_with("/longpoll") => LISTENING,
             _ => PATIENCE,
         };
         let pulse = Pulse::new(patience);

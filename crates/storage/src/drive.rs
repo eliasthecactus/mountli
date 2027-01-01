@@ -3,7 +3,7 @@
 //! OpenDAL lists them for OneDrive but cannot read them there, reads them for Google but has no list, and knows none at
 //! Dropbox. So all three are asked here, in the way that their documentation describes.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures_util::{StreamExt, stream};
 use http::{Request, Response, StatusCode, header, request::Builder};
@@ -18,10 +18,12 @@ use crate::{
     Error, Pieces, Provider, Result, dropbox,
     http::{Extra, LATER, Transport},
     versions::{Version, sorted},
+    watch::Heard,
 };
 
 pub const ONEDRIVE: &str = "https://graph.microsoft.com/v1.0/me/drive";
 const GOOGLE: &str = "https://www.googleapis.com/drive/v3/files";
+const GOOGLE_NEWS: &str = "https://www.googleapis.com/drive/v3/changes";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 /// Google starts with the oldest one, so the end of the list matters. It has at most 200 that stay forever, and those
 /// of the last 30 days.
@@ -142,6 +144,62 @@ impl Drive {
         Ok(found)
     }
 
+    /// The place at the end of the list of everything that has happened.
+    pub async fn latest(&self) -> Result<String> {
+        let answer = match self.provider {
+            Provider::Dropbox => return self.dropbox_cursor().await,
+            Provider::GoogleDrive => {
+                let url = address(GOOGLE_NEWS, &["startPageToken"], &[("supportsAllDrives", "true")])?;
+                self.ask(Request::get(url.as_str()), Buffer::new()).await?["startPageToken"].take()
+            }
+            _ => {
+                let url = address(ONEDRIVE, &["root", "delta"], &[("token", "latest"), ("$select", "id")])?;
+                self.ask(Request::get(url.as_str()), Buffer::new()).await?["@odata.deltaLink"].take()
+            }
+        };
+        answer.as_str().map(str::to_owned).ok_or_else(nonsense)
+    }
+
+    /// What has happened since then, or nothing. Afterwards, `place` is at the end again.
+    pub async fn since(&self, place: &mut String, pause: Duration) -> Result<Option<Heard>> {
+        if self.provider == Provider::Dropbox {
+            return self.dropbox_news(place).await;
+        }
+        tokio::time::sleep(pause).await;
+        let (google, mut something) = (self.provider == Provider::GoogleDrive, false);
+        loop {
+            let url = if google {
+                let fields = "nextPageToken,newStartPageToken,changes(fileId)";
+                let query = [
+                    ("pageToken", place.as_str()),
+                    ("pageSize", "1000"),
+                    ("fields", fields),
+                    ("supportsAllDrives", "true"),
+                    ("includeItemsFromAllDrives", "true"),
+                ];
+                address(GOOGLE_NEWS, &[], &query)?.to_string()
+            } else {
+                // The key goes there.
+                if !place.starts_with("https://graph.microsoft.com/") {
+                    return Err(nonsense());
+                }
+                place.clone()
+            };
+            let answer = self.ask(Request::get(url), Buffer::new()).await?;
+            let (news, more, end) = if google {
+                ("changes", "nextPageToken", "newStartPageToken")
+            } else {
+                ("value", "@odata.nextLink", "@odata.deltaLink")
+            };
+            something |= answer[news].as_array().is_some_and(|news| !news.is_empty());
+            let next = answer[more].as_str();
+            *place = next.or_else(|| answer[end].as_str()).ok_or_else(nonsense)?.to_owned();
+            if next.is_none() {
+                return Ok(something.then_some(Heard::Somewhere));
+            }
+        }
+    }
+
     pub fn names<'a>(&'a self, file: &'a str) -> Vec<&'a str> {
         self.folder.split('/').chain(file.split('/')).filter(|name| !name.is_empty()).collect()
     }
@@ -176,6 +234,7 @@ impl Drive {
             StatusCode::RANGE_NOT_SATISFIABLE if self.provider == Provider::Dropbox => Error::Changed,
             StatusCode::RANGE_NOT_SATISFIABLE => interrupted(),
             StatusCode::PRECONDITION_FAILED => Error::Changed,
+            StatusCode::LOCKED => Error::Locked(String::new()),
             StatusCode::INSUFFICIENT_STORAGE => Error::Full,
             StatusCode::CONFLICT if self.provider != Provider::Dropbox => Error::Changed,
             StatusCode::CONFLICT => dropbox::problem(&answer.into_body().to_buffer().await?.to_bytes()),

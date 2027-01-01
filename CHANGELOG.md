@@ -11,6 +11,8 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **Files come when you open them** and stay as local copies, within a limit that you set. **Keep on this device** is for files and folders that you always need.
 - **Changes never get lost in silence.** They wait on your device until the server has confirmed them, also without a network, through a crash and through a restart. If a file was changed in two places, both versions stay.
 - **Encrypted folders** in the format of Cryptomator can be opened, changed and created, over every kind of storage.
+- **Locks for open documents** of Office and LibreOffice, for WebDAV and Nextcloud: others see who has a document open, and you see it from them.
+- **Changes of others within seconds** in Finder and Explorer: Nextcloud, network shares and Dropbox say at once that something has changed, and Google Drive and OneDrive get one short question instead of many.
 - **Earlier versions** of a file come back with one click, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox.
 - **A search** for the names of files and folders, in the app, in a browser and on Android.
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive and OneDrive.

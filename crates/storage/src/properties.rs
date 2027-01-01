@@ -29,24 +29,55 @@ impl Properties {
         Ok(Self { http: way::careful()?, files, user: user.to_owned(), password: password.to_owned() })
     }
 
-    /// `wanted` are the names of the properties, as XML.
-    async fn ask(&self, file: &str, wanted: &str) -> Result<String> {
-        let question = format!(
-            r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop>{wanted}</d:prop></d:propfind>"#
-        );
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    pub fn password(&self) -> &str {
+        &self.password
+    }
+
+    /// The start of a Nextcloud, with a `/` at the end.
+    pub fn top(&self) -> Option<Url> {
+        let (top, _) = self.files.path().split_once("/remote.php")?;
+        let mut url = self.files.clone();
+        url.set_path(&format!("{top}/"));
+        Some(url)
+    }
+
+    /// A question or a wish about a file, with the login.
+    pub fn request(&self, method: Method, file: &str) -> Result<reqwest::RequestBuilder> {
         let mut url = self.files.clone();
         extend(&mut url, file)?;
-        if file.is_empty() {
+        if file.trim_matches('/').is_empty() {
             // Without the slash at the end of a folder, some servers only answer with the address that has it.
             url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
         }
+        Ok(self.to(method, url))
+    }
+
+    /// Only for addresses of this server.
+    pub fn to(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
+        let request = self.without_login(method, url);
+        if self.user.is_empty() { request } else { request.basic_auth(&self.user, Some(&self.password)) }
+    }
+
+    pub fn without_login(&self, method: Method, url: Url) -> reqwest::RequestBuilder {
+        self.http.request(method, url)
+    }
+
+    /// `wanted` are the names of the properties, as XML.
+    pub fn question(&self, file: &str, wanted: &str, depth: &str) -> Result<reqwest::RequestBuilder> {
+        let question = format!(
+            r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns"><d:prop>{wanted}</d:prop></d:propfind>"#
+        );
         let method = Method::from_bytes(b"PROPFIND").map_err(|error| Error::Here(error.to_string()))?;
-        let mut request = self.http.request(method, url).timeout(PATIENCE);
-        if !self.user.is_empty() {
-            request = request.basic_auth(&self.user, Some(&self.password));
-        }
-        let request = request.header("Depth", "0").header(header::CONTENT_TYPE, "application/xml").body(question);
-        let (status, body) = way::small(request).await?;
+        let request = self.request(method, file)?.timeout(PATIENCE).header("Depth", depth);
+        Ok(request.header(header::CONTENT_TYPE, "application/xml").body(question))
+    }
+
+    async fn ask(&self, file: &str, wanted: &str) -> Result<String> {
+        let (status, body) = way::small(self.question(file, wanted, "0")?).await?;
         match status {
             StatusCode::MULTI_STATUS => Ok(String::from_utf8_lossy(&body).into_owned()),
             StatusCode::NOT_FOUND => Err(Error::Absent),
@@ -59,6 +90,13 @@ impl Properties {
     pub async fn number(&self, file: &str) -> Result<Option<String>> {
         let answer = self.ask(file, "<oc:fileid/>").await?;
         Ok(digits(&answer, "fileid").map(str::to_owned))
+    }
+
+    /// The mark of the folder of the location.
+    pub async fn mark(&self) -> Result<String> {
+        let answer = self.ask("", "<d:getetag/>").await?;
+        let mark = answer.split_once("getetag>").and_then(|(_, rest)| Some(rest.split_once('<')?.0.to_owned()));
+        mark.ok_or_else(|| Error::Refused("the folder has no mark".to_owned()))
     }
 
     pub async fn space(&self) -> Result<Option<Space>> {

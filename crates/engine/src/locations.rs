@@ -13,8 +13,8 @@ use mountli_storage::{Access, Secrets, Storage};
 use tokio::runtime::Handle;
 
 use crate::{
-    Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Space, Version,
-    Waiting,
+    Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Shared, Space,
+    Version, Waiting,
     store::Saved,
     system::{Desk, HandedOver, Order, Setup, Shown, System},
 };
@@ -215,6 +215,7 @@ pub fn entry(item: Item) -> Entry {
         modified: seconds(item.modified),
         place: place(item.state, true),
         kept: item.kept,
+        taken: item.taken,
     }
 }
 
@@ -237,6 +238,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         waiting: Waiting::default(),
         conflicts: Vec::new(),
         refused: Vec::new(),
+        shared: Vec::new(),
         deletions: 0,
         unreachable_since: None,
         space: Space { used: 0, limit: saved.limit },
@@ -293,6 +295,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         })
         .collect();
     location.refused = status.problems.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
+    location.shared = status.shared.into_iter().map(|(name, who)| Shared { name, who }).collect();
     location.kept = kept
         .into_iter()
         .filter(|(id, ..)| *id != Files::ROOT)

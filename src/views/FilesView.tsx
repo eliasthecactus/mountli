@@ -292,7 +292,11 @@ type RowProps = {
 function Row({ location, entry, open, onOpen, onMore, onKeep, onFree }: RowProps) {
   const Icon = icons[entry.kind];
   const folder = entry.kind === "folder";
-  const facts = [folder ? null : bytes(entry.size), entry.modified ? ago(entry.modified) : null];
+  const facts = [
+    folder ? null : bytes(entry.size),
+    entry.modified ? ago(entry.modified) : null,
+    entry.taken === null ? null : text.taken(entry.taken),
+  ];
   const more = inApp ? text.files.earlier : text.files.more;
   const MoreIcon = inApp ? History : Ellipsis;
   return (
@@ -310,7 +314,7 @@ function Row({ location, entry, open, onOpen, onMore, onKeep, onFree }: RowProps
             {entry.name}
           </a>
         )}
-        <small>{entry.kept ? text.files.keeping : facts.filter(Boolean).join(", ")}</small>
+        <small>{entry.kept && entry.taken === null ? text.files.keeping : facts.filter(Boolean).join(", ")}</small>
       </span>
       <span className="tools">
         {onFree && !folder && !entry.kept && entry.place === "both" && entry.size > 0 && (

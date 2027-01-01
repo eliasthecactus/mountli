@@ -56,6 +56,8 @@ export type Location = {
   waiting: { changes: number; bytes: number };
   conflicts: Conflict[];
   refused: { name: string; reason: string }[];
+  /** Documents that are open here and somewhere else as well. */
+  shared: { name: string; who: string }[];
   deletions: number;
   unreachableSince: number | null;
   space: { used: number; limit: number };
@@ -88,6 +90,8 @@ export type Entry = {
   modified: number;
   place: Place;
   kept: boolean;
+  /** Who has it open somewhere else, so that it can only be read. Empty if the server does not say who it is. */
+  taken: string | null;
 };
 
 /** On the server, in bytes. */

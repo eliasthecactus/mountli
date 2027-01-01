@@ -17,6 +17,9 @@ pub enum Error {
     Login,
     #[error("The server refuses this: {0}")]
     Refused(String),
+    /// On the server, somebody has locked the file. The name is empty if the server does not say who it is.
+    #[error("{} has this file open.", if .0.is_empty() { "Somebody else" } else { .0 })]
+    Locked(String),
     #[error("The storage is full.")]
     Full,
     #[error("The server is not reachable: {0}")]
@@ -50,6 +53,7 @@ impl Error {
             Self::Exists => "exists",
             Self::Login => "login",
             Self::Refused(_) => "refused",
+            Self::Locked(_) => "locked",
             Self::Full => "full",
             Self::Unreachable(_) => "unreachable",
             Self::Address(_) => "address",
@@ -92,6 +96,7 @@ impl From<opendal::Error> for Error {
                 Self::Refused(error.message().to_owned())
             }
             ErrorKind::ConfigInvalid => Self::Address(error.message().to_owned()),
+            _ if text.contains("status: 423") => Self::Locked(String::new()),
             _ if text.contains("status: 507") || text.contains("QuotaExceeded") => Self::Full,
             // Everything unknown counts as a server that is gone, never as a file that is gone.
             _ => Self::Unreachable(shorten(&text)),

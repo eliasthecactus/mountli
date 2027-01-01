@@ -150,7 +150,7 @@ fn number(text: &str) -> u64 {
 
 fn item(files: &Files, item: mountli_files::Item) -> Item {
     let uploaded = !matches!(item.state, State::Waiting | State::Sending | State::Here);
-    let (modified, writable) = (millis(item.modified), !files.read_only());
+    let (modified, writable) = (millis(item.modified), !files.read_only() && item.taken.is_none());
     let about = format!("{} {} {modified} {} {uploaded} {writable}", item.parent, item.name, item.kept);
     Item {
         about: number(&about),
@@ -195,7 +195,10 @@ pub async fn answer(files: &Files, ask: Ask, arrived: impl Fn(u64)) -> Result<Re
                 .and_then(|found| if found.folder { Ok(found) } else { Err(Error::Exists) })?),
             created => one(created?),
         },
-        Ask::Create { folder, name, .. } if excluded(files, folder, &name).await? => return Err(stays()),
+        Ask::Create { folder, name, .. } if excluded(files, folder, &name).await? => {
+            files.sign(folder, &name);
+            return Err(stays());
+        }
         Ask::Create { folder, name, from, modified } => one(files.add(folder, &name, &from, moment(modified)).await?),
         // For the system, this means that the item leaves the server. What a person has excluded only stays away from it
         // when it is new, so these names are not meant here.

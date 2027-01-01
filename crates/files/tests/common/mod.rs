@@ -21,7 +21,12 @@ pub struct Device {
 
 /// Everything happens faster than in real life.
 pub fn quick() -> Options {
-    Options { quiet: Duration::from_millis(40), fresh: Duration::ZERO, ..Options::default() }
+    Options {
+        quiet: Duration::from_millis(40),
+        fresh: Duration::ZERO,
+        ask: Duration::from_millis(50),
+        ..Options::default()
+    }
 }
 
 /// With `direct`, the server takes conditions, as Nextcloud does.
@@ -75,7 +80,12 @@ pub fn device_on(server: &TestServer, storage: Storage, options: Options) -> Dev
 impl Device {
     /// As if the program had ended and was started again.
     pub async fn restart(self) -> Self {
-        let Self { files, control, dir, options, storage } = self;
+        let storage = self.storage.clone();
+        self.restart_with(storage).await
+    }
+
+    pub async fn restart_with(self, storage: Storage) -> Self {
+        let Self { files, control, dir, options, .. } = self;
         drop(files);
         for _ in 0..200 {
             if let Ok(files) = Files::open(dir.path(), storage.clone(), options.clone()) {

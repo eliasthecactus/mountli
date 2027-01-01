@@ -5,6 +5,8 @@
 
 mod content;
 mod db;
+mod hold;
+mod listen;
 mod merge;
 mod names;
 mod sync;
@@ -46,6 +48,8 @@ pub struct Options {
     pub quiet: Duration,
     /// How long a folder counts as current.
     pub fresh: Duration,
+    /// The time between two short questions whether anything has changed, for servers that do not say it by themselves.
+    pub ask: Duration,
     /// Nothing here ever changes anything on the server.
     pub read_only: bool,
     /// New files and folders with these names stay on this device. What the server has already is not affected.
@@ -62,6 +66,7 @@ impl Default for Options {
             ask_above: 50,
             quiet: Duration::from_millis(1_500),
             fresh: Duration::from_secs(5),
+            ask: Duration::from_secs(15),
             read_only: false,
             never: Never::default(),
             system_keeps: false,
@@ -98,6 +103,8 @@ pub struct Item {
     pub kept: bool,
     /// Another number means other content.
     pub edition: u64,
+    /// Somebody else has it open, so it can only be read for the moment. The name is empty if nobody says who it is.
+    pub taken: Option<String>,
 }
 
 /// What happened since a system asked the last time.
@@ -176,6 +183,8 @@ pub struct Status {
     pub conflicts: Vec<Conflict>,
     /// Path and reason of everything that the server does not take.
     pub problems: Vec<(String, String)>,
+    /// Path of every document that is open here and somewhere else as well, and who has it open there.
+    pub shared: Vec<(String, String)>,
     /// Space on this device.
     pub here: u64,
     /// The next ones that wait, with their sizes.
@@ -220,6 +229,8 @@ struct Shared {
     wake: Notify,
     /// Something is to be kept here.
     keep: Notify,
+    /// From now on, there is another connection.
+    another: Notify,
     changes: broadcast::Sender<Change>,
     tasks: Mutex<Vec<AbortHandle>>,
     _lock: File,
@@ -268,6 +279,14 @@ struct Core {
     agreed: usize,
     asked: usize,
     space: Option<(Instant, Option<Space>)>,
+    /// Documents that are open here: the folder, and the sign that a program has put into it.
+    holds: HashMap<(i64, String), hold::Hold>,
+    /// Files that others have open, and who that is.
+    taken: HashMap<i64, String>,
+    /// Where the system shows this location, if it keeps the files itself.
+    top: Option<PathBuf>,
+    /// The server says it when anything changes, and whether it says where.
+    told: Option<bool>,
     /// Something has happened that may allow local copies to go, although nobody has a file open.
     untidy: bool,
 }
@@ -328,6 +347,10 @@ impl Files {
             agreed: 0,
             asked: 0,
             space: None,
+            holds: HashMap::new(),
+            taken: HashMap::new(),
+            top: None,
+            told: None,
             untidy: true,
         };
         core.recover(dir)?;
@@ -337,6 +360,7 @@ impl Files {
             core: Mutex::new(core),
             wake: Notify::new(),
             keep: Notify::new(),
+            another: Notify::new(),
             changes: broadcast::channel(1_024).0,
             tasks: Mutex::default(),
             _lock: lock,
@@ -344,10 +368,12 @@ impl Files {
         shared.spawn(sync::run(shared.clone()));
         if shared.options.system_keeps {
             shared.spawn(sync::watch(shared.clone()));
+            shared.spawn(listen::listen(shared.clone()));
         } else {
             shared.spawn(sync::keep(shared.clone()));
         }
         shared.spawn(sync::tidy(shared.clone()));
+        shared.hold_again();
         Ok(Self { shared: shared.clone(), _tasks: Arc::new(Tasks(shared)) })
     }
 
@@ -449,6 +475,7 @@ impl Files {
             core.db.insert_new(folder as i64, name, false, store)?
         };
         self.shared.announce_name(folder as i64, name);
+        self.shared.sign(folder as i64, name);
         self.shared.open(id, true)
     }
 
@@ -893,9 +920,11 @@ impl Files {
     pub fn set_storage(&self, storage: Storage) {
         {
             let mut core = self.shared.core();
+            core.keep_locks(&storage);
             core.storage = storage;
             core.link = Link::Unknown;
         }
+        self.shared.another.notify_waiters();
         self.wake();
     }
 
@@ -1041,6 +1070,9 @@ impl Shared {
         let row = core.db.get(id)?;
         if row.folder {
             return Err(Error::Refused("this is a folder".to_owned()));
+        }
+        if let Some(who) = core.taken_by(&row).filter(|_| write) {
+            return Err(Error::Locked(who.clone()));
         }
         let content = core.content(self, &row)?;
         core.db.use_now(id)?;
@@ -1414,6 +1446,7 @@ impl Core {
             id: row.id as u64,
             parent: row.parent.unwrap_or(ROOT) as u64,
             state: self.state(&row),
+            taken: self.taken_by(&row).cloned(),
             name: row.name,
             folder: row.folder,
             size: row.size,
@@ -1485,6 +1518,7 @@ impl Core {
             transfers,
             conflicts: self.db.conflicts()?.into_iter().map(conflict).collect(),
             problems: problems.collect(),
+            shared: self.shared(),
             here: self.db.space()?,
             since: self.since,
             next: next.map(|row| (path(row.id), row.size)).collect(),

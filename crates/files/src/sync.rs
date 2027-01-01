@@ -23,6 +23,8 @@ const UPLOADS: usize = 4;
 const PAUSES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)];
 /// Until something that the server refuses is tried again.
 const REFUSED: Duration = Duration::from_secs(300);
+/// Until a file that somebody else has open is tried again.
+const TAKEN: Duration = Duration::from_secs(20);
 const IDLE: Duration = Duration::from_secs(3_600);
 
 enum Step {
@@ -125,7 +127,8 @@ impl Shared {
                 Step::Create { id, place, path } => (id, self.create(&storage, id, place, &path).await),
                 Step::Move { row, place, from, to } => {
                     let answer = self.shift(&storage, &row, place, &from, &to).await;
-                    let only_to_delete = row.parent.is_none() && matches!(answer, Err(Error::Refused(_)));
+                    let only_to_delete =
+                        row.parent.is_none() && matches!(answer, Err(Error::Refused(_) | Error::Locked(_)));
                     if only_to_delete {
                         let mut core = self.core();
                         core.rooted.insert(row.id);
@@ -153,6 +156,10 @@ impl Shared {
             error if stops(error) => {}
             // Something is different than expected. The next round looks again.
             Error::Absent | Error::Changed | Error::Exists => core.wait(id, PAUSES[0]),
+            Error::Locked(_) => {
+                core.db.set_problem(id, Some(&error.to_string()))?;
+                core.wait(id, TAKEN);
+            }
             error => {
                 tracing::warn!("a change is not accepted: {}", error.kind());
                 core.db.set_problem(id, Some(&error.to_string()))?;
@@ -948,10 +955,17 @@ pub async fn watch(shared: Arc<Shared>) {
     let mut turn = 0;
     loop {
         tokio::time::sleep(PAUSE).await;
+        let told = shared.core().told;
+        if told == Some(true) {
+            // The server names every folder in which something changes.
+            continue;
+        }
         let all = shared.core().db.visited(2_000).unwrap_or_default();
         let (now, others) = all.split_at(all.len().min(EACH));
         let later = others.iter().cycle().skip(turn).take(EACH.min(others.len()));
         turn = if others.is_empty() { 0 } else { (turn + EACH) % others.len() };
+        // Whoever says that something has changed gets the question about the folders in use right then.
+        let now = if told.is_some() { &[] } else { now };
         for folder in now.iter().chain(later) {
             if shared.refresh(*folder, PAUSE, PAUSE).await.is_err() {
                 break;

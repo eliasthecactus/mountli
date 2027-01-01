@@ -61,7 +61,7 @@ impl From<Error> for Failure {
             Error::Absent => Self::Absent,
             Error::Exists => Self::Exists,
             Error::Full => Self::Full,
-            Error::Refused(_) => Self::Denied,
+            Error::Refused(_) | Error::Locked(_) => Self::Denied,
             // Only the app can ask for another password.
             Error::Login | Error::Fingerprint(_) => Self::Login,
             Error::Password | Error::NoVault { .. } | Error::Vault(_) => Self::Login,
@@ -449,7 +449,7 @@ fn describe(place: &Place, item: Item) -> Document {
         folder: item.folder,
         size: item.size,
         modified: item.modified,
-        read_only: place.read_only,
+        read_only: place.read_only || item.taken.is_some(),
     }
 }
 

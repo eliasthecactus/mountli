@@ -99,6 +99,8 @@ pub struct Entry {
     pub place: Place,
     /// A person wants to have it on this device.
     pub kept: bool,
+    /// Who has it open somewhere else, so that it can only be read. Empty if the server does not say who it is.
+    pub taken: Option<String>,
 }
 
 /// What is in a folder, and the way to it from the top.
@@ -163,6 +165,8 @@ pub struct Location {
     /// Files that were changed here and on the server.
     pub conflicts: Vec<Conflict>,
     pub refused: Vec<Refused>,
+    /// Documents that are open here and somewhere else as well.
+    pub shared: Vec<Shared>,
     /// So many deletions at once that somebody should have a look first.
     pub deletions: u32,
     /// Since when the server cannot be reached, in seconds since 1970.
@@ -172,6 +176,13 @@ pub struct Location {
     pub activity: Vec<Activity>,
     /// Files and folders that always stay on this device.
     pub kept: Vec<Kept>,
+}
+
+/// `who` is empty if the server does not say it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    pub name: String,
+    pub who: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

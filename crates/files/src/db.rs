@@ -473,6 +473,11 @@ impl Db {
         Ok(self.0.last_insert_rowid())
     }
 
+    /// Something about it is different that is not written down here.
+    pub fn tell(&self, id: i64) -> Result<()> {
+        self.run("INSERT OR REPLACE INTO news (item, gone) VALUES (?1, 0)", [id]).map(drop)
+    }
+
     /// The number of the last news.
     pub fn latest(&self) -> Result<u64> {
         Ok(self.one("SELECT coalesce(max(number), 0) FROM news", [])?.unwrap_or(0))

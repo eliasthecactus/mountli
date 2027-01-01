@@ -6,13 +6,16 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use smb2::{
     ClientConfig, DirectoryEntry, ErrorKind, FileTimes, RenameOptions, SmbClient, Tree,
-    client::{Connection, stream::FileReader},
+    client::{Connection, Watcher, stream::FileReader},
     pack::FileTime,
     types::{flags::FileAttributes, status::NtStatus},
 };
 use tokio::sync::Mutex;
 
-use crate::{Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside};
+use crate::{
+    Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside,
+    watch::{Heard, folders},
+};
 
 /// Every server answers questions of this size completely.
 const PIECE: u64 = 256 * 1024;
@@ -60,7 +63,7 @@ impl From<smb2::Error> for Error {
             ErrorKind::AuthRequired | ErrorKind::GuestSessionRefused => Self::Login,
             ErrorKind::DiskFull => Self::Full,
             ErrorKind::AccessDenied | ErrorKind::SigningRequired => refused("no permission"),
-            ErrorKind::SharingViolation => refused("somebody else has this file open"),
+            ErrorKind::SharingViolation => Self::Locked(String::new()),
             ErrorKind::InvalidName => refused("the server does not allow this name"),
             ErrorKind::DfsReferral | ErrorKind::DfsTargetNotAllowed => refused("this folder is on another server"),
             ErrorKind::NegotiateValidationFailed => refused("somebody changed the connection on its way"),
@@ -225,11 +228,40 @@ impl Smb {
         self.after(&share, answer).await
     }
 
+    pub async fn watch(&self) -> Result<Ear> {
+        let share = self.share().await?;
+        let answer = share.tree.watch(&mut share.connection(), &share.base, true).await.map_err(Error::from);
+        Ok(Ear { watcher: self.after(&share, answer).await? })
+    }
+
     pub async fn space(&self) -> Result<Option<Space>> {
         let share = self.share().await?;
         let answer = share.tree.fs_info(&mut share.connection()).await.map_err(Error::from);
         let found = self.after(&share, answer).await?;
         Ok(Some(Space { free: found.free_bytes, total: found.total_bytes }))
+    }
+}
+
+/// Hears what happens in the folder of a location.
+pub struct Ear {
+    watcher: Watcher,
+}
+
+impl Ear {
+    pub async fn next(&mut self) -> Result<Heard> {
+        loop {
+            let events = match self.watcher.next_events().await {
+                Ok(events) => events,
+                // So much has happened that it does not fit into an answer.
+                Err(error) if error.status() == Some(NtStatus::NOTIFY_ENUM_DIR) => return Ok(Heard::Somewhere),
+                Err(error) => return Err(error.into()),
+            };
+            let paths: Vec<_> = events.iter().map(|event| event.filename.replace('\\', "/")).collect();
+            let found = folders(paths.iter().map(String::as_str));
+            if !found.is_empty() {
+                return Ok(Heard::Folders(found));
+            }
+        }
     }
 }
 

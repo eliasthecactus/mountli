@@ -108,6 +108,17 @@ export function LocationView({ location, can, narrow }: Props) {
           ))}
         </section>
       )}
+      {location.shared.length > 0 && (
+        <section className="notice">
+          <b>{text.shared.title}</b>
+          <p>{text.shared.hint}</p>
+          <ul>
+            {location.shared.map(({ name, who }) => (
+              <li key={name}>{text.shared.who(name, who)}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       {location.refused.length > 0 && (
         <section className="notice">
           <b>{text.refused}</b>
@@ -222,6 +233,15 @@ function Kept({ location, can }: { location: Location; can: Abilities }) {
           </span>
         </li>
       )}
+      {location.everything && (
+        <li>
+          <Check aria-hidden />
+          <span className="names">
+            <b>{text.keptAll}</b>
+            <small>{text.keptAllHint}</small>
+          </span>
+        </li>
+      )}
       {location.kept.map(({ id, name }) => (
         <li key={id}>
           <Check aria-hidden />
@@ -231,7 +251,7 @@ function Kept({ location, can }: { location: Location; can: Abilities }) {
           </span>
         </li>
       ))}
-      {location.kept.length === 0 && (
+      {location.kept.length === 0 && !location.everything && (
         <li>
           <Cloud aria-hidden />
           <span className="names">

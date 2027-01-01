@@ -101,6 +101,7 @@ impl Mount {
                 memory
             }
         };
+        files.shown_at(root.clone());
         let shared = Shared { root: root.clone().into(), index: Arc::default(), end: watch::Sender::new(false) };
         let (events, arrived) = mpsc::channel();
         let keeper = Keeper::new(files.clone(), runtime.clone(), shared.clone(), arrived, memory);

@@ -10,7 +10,7 @@ use std::{
 
 use futures_util::{StreamExt, stream};
 use mountli_storage::{
-    Entry, Error, Expect, Guard, Progress, Provider, Secrets, Source, Storage, Target, nextcloud::Visit,
+    Entry, Error, Expect, Guard, Heard, Progress, Provider, Secrets, Source, Storage, Target, nextcloud::Visit,
 };
 use serde::Deserialize;
 
@@ -226,6 +226,16 @@ async fn check(server: Server) {
     }
     storage.delete_file(&history, None).await.unwrap();
 
+    locks_keep_others_out(
+        &storage,
+        &Storage::new(&target, &secrets).unwrap(),
+        &format!("{top}/Lock & key.docx"),
+        &name,
+    )
+    .await;
+
+    others_are_heard(&storage, &Storage::new(&target, &secrets).unwrap(), &top, &name).await;
+
     // New names.
     let other = format!("{top}/Small ä file.bin");
     storage.rename(&path, &other, false).await.unwrap();
@@ -277,6 +287,60 @@ async fn check(server: Server) {
     let space = storage.space().await.unwrap().is_some();
     assert!(space || !name.contains("Nextcloud"), "the account there has a limit");
     println!("{name}: fine after {:.1?}. Guard: {guard}. Times: {time}. Space: {space}", start.elapsed());
+}
+
+/// Something changes, and a server that can tell says it.
+async fn others_are_heard(storage: &Storage, other: &Storage, top: &str, name: &str) {
+    let Some(mut watch) = storage.watch().await.unwrap() else {
+        assert!(!name.contains("Nextcloud") && !name.contains("Samba"), "{name}");
+        return;
+    };
+    let path = format!("{top}/Heard ä.txt");
+    let mark = put(other, &path, Expect::Absent, content(1, 5)).await.unwrap().mark;
+    let heard = async {
+        loop {
+            match watch.next(Duration::from_millis(200)).await.unwrap() {
+                // Other tests are busy on the same server.
+                Heard::Folders(folders) if !folders.contains(top) => {}
+                heard => return heard,
+            }
+        }
+    };
+    let heard = tokio::time::timeout(Duration::from_secs(20), heard).await.unwrap_or_else(|_| panic!("{name}"));
+    if !name.contains("encrypted") && name.contains("Samba") {
+        assert!(matches!(heard, Heard::Folders(_)), "{name}");
+    }
+    other.delete_file(&path, mark.as_ref()).await.unwrap();
+}
+
+/// A document that is open on one device, and another one that wants it.
+async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, name: &str) {
+    let (folder, file) = path.rsplit_once('/').unwrap();
+    let mut mark = put(storage, path, Expect::Absent, content(6, 10)).await.unwrap().mark.unwrap();
+    let locked = storage.lock(path).await.unwrap().is_some();
+    assert_eq!(locked, name == "WebDAV of Apache", "{name}");
+    if locked {
+        let who = Error::Locked("anna".to_owned());
+        assert_eq!(other.taken(folder).await.unwrap().get(file).map(String::as_str), Some("anna"), "{name}");
+        assert!(storage.taken(folder).await.unwrap().is_empty());
+        assert_eq!(other.lock(path).await, Err(who.clone()));
+        assert_eq!(put(other, path, Expect::Same(mark.clone()), content(7, 11)).await, Err(who.clone()));
+        assert_eq!(other.rename(path, &format!("{folder}/New.docx"), false).await, Err(who.clone()));
+        assert_eq!(other.delete_file(path, None).await, Err(who));
+        // Every save keeps it locked, also if the server drops a lock together with the old file.
+        for number in 0..2 {
+            mark = put(storage, path, Expect::Same(mark), content(8 + number, 12)).await.unwrap().mark.unwrap();
+            assert_eq!(other.taken(folder).await.unwrap().len(), 1, "{name}");
+        }
+        // Without a lock that is still there, a save goes on as usual.
+        let token = storage.lock_of(path).unwrap();
+        other.remember_lock(path, &token);
+        other.unlock(path).await.unwrap();
+        mark = put(storage, path, Expect::Same(mark), content(9, 13)).await.unwrap().mark.unwrap();
+        storage.lock(path).await.unwrap();
+    }
+    storage.delete_file(path, Some(&mark)).await.unwrap();
+    assert!(storage.taken(folder).await.unwrap().is_empty(), "{name}");
 }
 
 /// Some storages have no real folders. Then every file moves by itself, which takes a while and can stop halfway.

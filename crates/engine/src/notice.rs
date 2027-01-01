@@ -28,6 +28,7 @@ enum Subject {
     Problem(String),
     Conflict(u64),
     Refused(String),
+    Shared(String),
     Deletions,
 }
 
@@ -81,6 +82,13 @@ fn about(location: &Location, new: &mut impl FnMut(Subject) -> bool) -> Vec<Noti
             format!("{name} does not take {} files", refused.len()),
             "They are safe on this device. Open Mountli to see why.".to_owned(),
         ),
+    }
+    for found in location.shared.iter().filter(|found| new(Subject::Shared(found.name.clone()))).take(1) {
+        let who = if found.who.is_empty() { "Somebody else" } else { &found.who };
+        say(
+            format!("{who} has {} open as well", last(&found.name)),
+            "If both of you save it, both versions stay.".to_owned(),
+        );
     }
     if location.deletions > 0 && new(Subject::Deletions) {
         say(
@@ -160,6 +168,16 @@ mod tests {
         assert_eq!(titles(notices.look_at(&overview, start)), ["Work needs you", "Delete 400 files in Work?"]);
         // No network is no news: it says so in the window, and everything goes on by itself.
         overview.locations[0].unreachable_since = Some(1);
+        assert_eq!(notices.look_at(&overview, start), []);
+    }
+
+    #[test]
+    fn a_document_that_others_have_open_is_named() {
+        let (mut notices, mut overview, start) = (Notices::default(), overview(), Instant::now());
+        notices.look_at(&overview, start);
+        let shared = crate::Shared { name: "/Offers/Plan.docx".to_owned(), who: "Anna".to_owned() };
+        overview.locations[0].shared = vec![shared];
+        assert_eq!(titles(notices.look_at(&overview, start)), ["Anna has Plan.docx open as well"]);
         assert_eq!(notices.look_at(&overview, start), []);
     }
 }

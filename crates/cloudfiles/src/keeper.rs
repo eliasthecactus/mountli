@@ -546,7 +546,7 @@ impl Keeper {
         };
         match answer {
             // Then it goes back to where it was.
-            Err(Error::Refused(_)) => return Ok(item),
+            Err(Error::Refused(_) | Error::Locked(_)) => return Ok(item),
             answer => answer?,
         }
         if let Some(other) = replaced {
@@ -636,6 +636,7 @@ impl Keeper {
     /// Something that programs have put into the folder.
     fn newcomer(&mut self, entry: Entry) -> Result<()> {
         if self.files.stays_here(&entry.name) || self.files.read_only() {
+            self.files.sign(entry.parent, &entry.name);
             return Ok(());
         }
         let (path, found, parent) = (self.shared.at(&entry.path), &entry.found, entry.parent);

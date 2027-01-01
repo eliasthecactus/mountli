@@ -11,6 +11,10 @@ const GOOGLE: &str = "application/vnd.google-apps.";
 /// Whether the answer to this question is a list, or says something about one item.
 pub fn concerns(url: &Url) -> bool {
     let path = url.path();
+    if path.ends_with("/root/delta") {
+        // The news are only counted, and a deleted file is neither a file nor a folder.
+        return false;
+    }
     path.ends_with("/v3/files")
         || path.contains("/files/list_folder")
         // Content and versions are behind the number of an item, or behind a colon, which no name can have.

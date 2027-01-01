@@ -238,9 +238,17 @@ export const text = {
     no: "Bring them back",
   },
   refused: "The server does not take these",
+  taken: (who: string) => `${who || "Somebody else"} has it open, so it can only be read`,
+  shared: {
+    title: "Open in two places",
+    hint: "If both of you save it, both versions stay. Talk to each other first, and you save yourselves the comparison.",
+    who: (name: string, who: string) => `${name}: ${who || "somebody else"} has it open as well`,
+  },
   noActivity: "Nothing has happened yet",
   noActivityHint: "Files that you open or change appear here",
   kept: "Always kept on this device",
+  keptAll: "Everything is kept on this device",
+  keptAllHint: "What is missing comes by itself, also when others add it",
   nothingKept: "Nothing is kept permanently",
   nothingKeptHint: "Files come and go with the space you allow",
   empty: {

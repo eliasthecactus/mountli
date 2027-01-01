@@ -81,6 +81,8 @@ pub struct Control {
     history: Mutex<Vec<String>>,
     sent: AtomicU64,
     listed: AtomicUsize,
+    /// Who has locked a file, and the secret that belongs to it. Without it, the server knows no locks.
+    locks: Mutex<Option<BTreeMap<String, (String, String)>>>,
     /// What is free and what is used, if the server says it.
     room: Mutex<Option<(u64, u64)>>,
 }
@@ -98,6 +100,43 @@ impl Control {
     /// From now on, the server says how much room there is, in bytes.
     pub fn limit(&self, free: u64, used: u64) {
         *lock(&self.room) = Some((free, used));
+    }
+
+    /// From now on, the server knows locks.
+    pub fn know_locks(&self) {
+        lock(&self.locks).get_or_insert_default();
+    }
+
+    /// Somebody else opens a file, and has it until `release`.
+    pub fn take(&self, path: &str, who: &str) {
+        let secret = format!("opaquelocktoken:{}", password());
+        lock(&self.locks).get_or_insert_default().insert(path.to_owned(), (who.to_owned(), secret));
+    }
+
+    pub fn release(&self, path: &str) {
+        lock(&self.locks).get_or_insert_default().remove(path);
+    }
+
+    /// Everything that is locked, and by whom.
+    pub fn locked(&self) -> Vec<(String, String)> {
+        let locks = lock(&self.locks);
+        locks.iter().flatten().map(|(path, (who, _))| (path.clone(), who.clone())).collect()
+    }
+
+    /// Whether the request names a lock that this file does not have. Servers refuse that like a file that has changed.
+    fn outdated(&self, path: &str, headers: &HeaderMap) -> bool {
+        let proof = headers.get("if").and_then(|proof| proof.to_str().ok()).unwrap_or_default();
+        proof.contains("opaquelocktoken:")
+            && !lock(&self.locks).iter().flatten().any(|(file, (_, secret))| file == path && proof.contains(&**secret))
+    }
+
+    /// Whether the request proves that this file, and everything in this folder, may change.
+    fn allowed(&self, path: &str, headers: &HeaderMap) -> bool {
+        let proof = headers.get("if").and_then(|proof| proof.to_str().ok()).unwrap_or_default();
+        let inside = format!("{path}/");
+        let locks = lock(&self.locks);
+        let mut those = locks.iter().flatten().filter(|(file, _)| *file == path || file.starts_with(&inside));
+        those.all(|(_, (_, secret))| proof.contains(secret.as_str()))
     }
 
     /// Somebody else writes a file.
@@ -198,6 +237,7 @@ impl TestServer {
             history: Mutex::default(),
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
+            locks: Mutex::default(),
             room: Mutex::default(),
         });
         let router = Router::new()
@@ -322,6 +362,9 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
         return answer;
     }
     let Some(node) = lock(&control.files).get(&path).cloned() else { return StatusCode::NOT_FOUND.into_response() };
+    if matches!(method.as_str(), "LOCK" | "UNLOCK") {
+        return hold(&control, &method, path, request).await;
+    }
     match (method.as_str(), node) {
         ("PROPFIND", node) => {
             let deep = request.headers().get("depth").is_none_or(|depth| depth != "0");
@@ -333,9 +376,36 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
         }
         ("OPTIONS", _) => {
             let allow = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY";
-            [("dav", "1"), ("allow", allow)].into_response()
+            let classes = if lock(&control.locks).is_some() { "1, 2, 3" } else { "1, 3" };
+            [("dav", classes), ("allow", allow)].into_response()
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+/// Locks a file for whoever asks, or takes the lock away.
+async fn hold(control: &Control, method: &str, path: String, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
+    let wish = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap_or_default();
+    let wish = String::from_utf8_lossy(&wish).into_owned();
+    let mut locks = lock(&control.locks);
+    let Some(locks) = locks.as_mut() else { return StatusCode::METHOD_NOT_ALLOWED.into_response() };
+    let known = locks.get(&path).map(|(_, secret)| secret.clone());
+    match (method, known) {
+        ("UNLOCK", Some(secret)) if text("lock-token").contains(&secret) => {
+            locks.remove(&path);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        ("LOCK", Some(secret)) if text("if").contains(&secret) => StatusCode::OK.into_response(),
+        ("LOCK", None) if !wish.is_empty() => {
+            let who = wish.split_once("owner>").and_then(|(_, rest)| rest.split_once('<')).map_or("", |(who, _)| who);
+            let secret = format!("opaquelocktoken:{}", password());
+            locks.insert(path, (who.to_owned(), secret.clone()));
+            [("lock-token", format!("<{secret}>"))].into_response()
+        }
+        ("LOCK", Some(_)) => StatusCode::LOCKED.into_response(),
+        _ => StatusCode::PRECONDITION_FAILED.into_response(),
     }
 }
 
@@ -358,6 +428,15 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
     };
     // A server that became silent while the file arrived does not take it.
     control.wait_while_silent().await;
+    let target = text("destination").and_then(|target| target.parse::<axum::http::Uri>().ok());
+    let target = target.map(|target| plain(target.path()));
+    if !control.allowed(&path, &parts.headers) || target.as_ref().is_some_and(|to| !control.allowed(to, &parts.headers))
+    {
+        return StatusCode::LOCKED.into_response();
+    }
+    if control.outdated(target.as_ref().unwrap_or(&path), &parts.headers) {
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
     let mut files = lock(&control.files);
     let mark = files.get(&path).and_then(|node| node.as_ref().map(File::mark));
     let exists = files.get(&path).is_some();
@@ -415,6 +494,10 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
             }
             files.remove(&target);
             files.rename(&path, &target);
+            // As with Apache: the lock belongs to the file that is gone now.
+            if let Some(locks) = lock(&control.locks).as_mut() {
+                locks.remove(&target);
+            }
             if there.is_some() { StatusCode::NO_CONTENT } else { StatusCode::CREATED }
         }
     };
@@ -434,22 +517,34 @@ fn list(control: &Control, path: &str, node: &Node, deep: bool) -> Response {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:oc="http://owncloud.org/ns">"#,
     );
-    describe(&mut xml, path, node, *lock(&control.room));
+    let locks = lock(&control.locks).clone().unwrap_or_default();
+    // Like in a Nextcloud, something new inside a folder changes the mark of the folder.
+    let mark = (!deep && node.is_none()).then(|| lock(&control.files).changes());
+    describe(&mut xml, path, node, (mark, *lock(&control.room)), locks.get(path));
     if deep && node.is_none() {
         control.listed.fetch_add(1, Ordering::Relaxed);
         for (path, node) in lock(&control.files).children(path) {
-            describe(&mut xml, path, node, None);
+            describe(&mut xml, path, node, (None, None), locks.get(path));
         }
     }
     xml.push_str("</D:multistatus>");
     (StatusCode::MULTI_STATUS, [(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml).into_response()
 }
 
-fn describe(xml: &mut String, path: &str, node: &Node, room: Option<(u64, u64)>) {
+fn describe(
+    xml: &mut String,
+    path: &str,
+    node: &Node,
+    (mark, room): (Option<u64>, Option<(u64, u64)>),
+    lock: Option<&(String, String)>,
+) {
     let address = utf8_percent_encode(path, PATH);
     let end = if node.is_none() && path != "/" { "/" } else { "" };
     let kind = match node {
-        None => "<D:resourcetype><D:collection/></D:resourcetype>".to_owned(),
+        None => {
+            let mark = mark.map_or_else(String::new, |mark| format!("<D:getetag>\"{mark}\"</D:getetag>"));
+            format!("<D:resourcetype><D:collection/></D:resourcetype>{mark}")
+        }
         Some(file) => format!(
             "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getetag>{}</D:getetag>\
              <oc:fileid>{}</oc:fileid>",
@@ -463,10 +558,16 @@ fn describe(xml: &mut String, path: &str, node: &Node, room: Option<(u64, u64)>)
             "<D:quota-available-bytes>{free}</D:quota-available-bytes><D:quota-used-bytes>{used}</D:quota-used-bytes>"
         )
     });
+    let lock = lock.map_or_else(String::new, |(who, secret)| {
+        format!(
+            "<D:lockdiscovery><D:activelock><D:owner>{who}</D:owner><D:locktoken><D:href>{secret}</D:href></D:locktoken>\
+             </D:activelock></D:lockdiscovery>"
+        )
+    });
     let time = date(node.as_ref().map_or(1_798_718_400, |file| file.modified));
     let _ = write!(
         xml,
-        "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}{room}\
+        "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}{room}{lock}\
          <D:getlastmodified>{time}</D:getlastmodified></D:prop>\
          <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
     );

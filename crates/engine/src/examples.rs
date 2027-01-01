@@ -33,6 +33,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         waiting: Waiting::default(),
         conflicts: Vec::new(),
         refused: Vec::new(),
+        shared: Vec::new(),
         deletions: 0,
         unreachable_since: None,
         space: Space { used: 0, limit: 20 * GB },
@@ -154,6 +155,7 @@ pub fn listing() -> Listing {
         modified: now.saturating_sub(hours * HOUR),
         place,
         kept,
+        taken: None,
     };
     Listing {
         folder: 1,

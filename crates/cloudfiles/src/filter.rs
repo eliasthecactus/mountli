@@ -239,7 +239,7 @@ fn refuse(error: &Error) -> CloudErrorKind {
             ("the encrypted folder cannot be opened", CloudErrorKind::AuthenticationFailed)
         }
         Error::Damaged => ("the encrypted content is damaged", CloudErrorKind::Unsuccessful),
-        Error::Refused(_) => ("the server refuses", CloudErrorKind::AccessDenied),
+        Error::Refused(_) | Error::Locked(_) => ("the server refuses", CloudErrorKind::AccessDenied),
         Error::Unreachable(_) | Error::Address(_) => {
             ("the server is not reachable", CloudErrorKind::NetworkUnavailable)
         }

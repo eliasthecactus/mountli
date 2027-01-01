@@ -21,6 +21,35 @@ pub fn stays_here(name: &str) -> bool {
         || (name.starts_with("~WR") && name.ends_with(".tmp"))
 }
 
+const LIBRE: (&str, char) = (".~lock.", '#');
+const OFFICE: &str = "~$";
+
+/// Whether a program writes a file with this name next to a document as long as that is open.
+pub fn is_sign(name: &str) -> bool {
+    name.starts_with(OFFICE) || (name.starts_with(LIBRE.0) && name.ends_with(LIBRE.1))
+}
+
+/// Which of these names belongs to a sign. LibreOffice, Excel and PowerPoint put something in front of the name. Word
+/// puts it over the first two letters, and over fewer if the name is short. Nothing if two of them fit.
+pub fn document<'a>(sign: &str, names: impl IntoIterator<Item = &'a str>) -> Option<usize> {
+    let names: Vec<_> = names.into_iter().collect();
+    if let Some(name) = sign.strip_prefix(LIBRE.0).and_then(|name| name.strip_suffix(LIBRE.1)) {
+        return names.iter().position(|found| *found == name);
+    }
+    let rest = sign.strip_prefix(OFFICE).filter(|rest| !rest.is_empty())?;
+    let word = |name: &str| {
+        let hidden = match name.rsplit_once('.').map_or(name, |(stem, _)| stem).chars().count() {
+            0..=6 => return false,
+            7 => 1,
+            _ => 2,
+        };
+        !is_sign(name) && name.char_indices().nth(hidden).is_some_and(|(at, _)| name[at..] == *rest)
+    };
+    let mut found = names.iter().enumerate().filter(|(_, name)| word(name));
+    let exact = names.iter().position(|found| *found == rest);
+    exact.or_else(|| found.next().filter(|_| found.next().is_none()).map(|(at, _)| at))
+}
+
 /// Names that a person never wants on the server, such as `node_modules` or `*.tmp`. A `*` stands for any text and a `?`
 /// for one sign. Capital letters make no difference.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -156,5 +185,21 @@ mod tests {
         assert!(Never::wrong("*.iso").is_none() && Never::wrong("").is_none());
         // Many stars do not make it slow.
         assert!(!Never::new(["*a".repeat(40) + "b"]).stays(&"a".repeat(250)));
+    }
+
+    #[test]
+    fn a_sign_leads_to_its_document() {
+        let names =
+            ["Letter.docx", "Meeting notes.docx", "01 Offer.docx", "02 Offer.docx", "Budget.xlsx", "Reports.doc"];
+        let found = |sign| document(sign, names).map(|at| names[at]);
+        assert_eq!(found("~$Letter.docx"), Some("Letter.docx"));
+        assert_eq!(found("~$eting notes.docx"), Some("Meeting notes.docx"));
+        assert_eq!(found("~$eports.doc"), Some("Reports.doc"));
+        assert_eq!(found("~$Budget.xlsx"), Some("Budget.xlsx"));
+        assert_eq!(found(".~lock.Budget.xlsx#"), Some("Budget.xlsx"));
+        assert_eq!(found("~$ Offer.docx"), None, "nobody knows which one");
+        assert_eq!(found("~$"), None);
+        assert_eq!(document("~$üsse.docx", ["Grüsse.docx"]), None);
+        assert!(is_sign("~$a.docx") && is_sign(".~lock.a.odt#") && !is_sign("a.docx") && !is_sign(".~lock.a"));
     }
 }

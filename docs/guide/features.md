@@ -39,7 +39,8 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | A folder that is suddenly empty is a fault, not a deletion | Yes |
 | Read-only locations | Yes |
 | A stored login is never sent to another server | Yes |
-| File locks for Office | 0.6 |
+| [Changes of others appear by themselves](./changes) in Finder and Explorer | Yes. Within seconds for Nextcloud, network shares and Dropbox, and up to 40 seconds for others |
+| [Locks for open documents](./locks), so that others see who has one open | Yes, for WebDAV and Nextcloud, if the server knows locks. On Windows, others see yours, and you get a notice about theirs |
 | [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox |
 | [Encrypted folders](/storage/encrypted) in the format of Cryptomator | Yes, not tried on the iPhone |
 | Encrypted folders in the format of rclone crypt | 0.5 |
@@ -75,4 +76,4 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 - **A save never fails in silence.** The outbox, the check before replacing and the second question afterwards are the core, not an option.
 - **It is free and completely open.** There is no licence key, and no part that you cannot read.
 
-What Mountain Duck has and Mountli does not have yet: file locks and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.
+What Mountain Duck has and Mountli does not have: a drive letter on Windows. [`subst`](/systems/windows#what-to-know) gives you one.

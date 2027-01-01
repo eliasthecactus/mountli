@@ -29,7 +29,9 @@ objc2-file-provider = "0.3"
 objc2-foundation = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+dirs = "6"
 keyring = "4"
+mountli-cloudfiles.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dirs = "6"

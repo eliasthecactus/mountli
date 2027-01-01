@@ -4,6 +4,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(windows)]
+mod windows;
 
 use std::path::{Path, PathBuf};
 
@@ -30,15 +32,20 @@ pub fn look(data: &Path) -> Result<Engine> {
     Engine::open(data, Box::new(Nothing), safe(data))
 }
 
-#[cfg_attr(not(target_os = "macos"), expect(unused_variables, reason = "only the Mac has to tell two copies apart"))]
+#[cfg_attr(
+    not(any(target_os = "macos", windows)),
+    expect(unused_variables, reason = "only some systems have to tell two copies apart")
+)]
 fn system(data: &Path) -> Box<dyn System> {
     #[cfg(target_os = "linux")]
     return Box::new(linux::Folders::new());
+    #[cfg(windows)]
+    return Box::new(windows::Folders::new(data));
     #[cfg(target_os = "macos")]
     if let Some(finder) = mac::Finder::new(data) {
         return Box::new(finder);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     Box::new(Nothing)
 }
 

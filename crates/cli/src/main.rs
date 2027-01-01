@@ -328,14 +328,14 @@ async fn mount(
         answer => drop(answer?),
     }
     let runtime = tokio::runtime::Handle::current();
+    // Windows itself keeps what was read, so nothing more has to be stored.
+    let options = if cfg!(windows) { (true, 0) } else { (false, mountli_files::Options::default().limit) };
+    let options = mountli_files::Options { system_keeps: options.0, limit: options.1, ..Default::default() };
+    let files = mountli_files::Files::open(&data, storage, options)?;
     #[cfg(target_os = "linux")]
-    let mount = {
-        let files = mountli_files::Files::open(&data, storage, mountli_files::Options::default())?;
-        system::Mount::new(files, "Mountli", folder, false, runtime)?
-    };
-    // This folder can only be read for now, and Windows itself keeps what was read.
+    let mount = system::Mount::new(files, "Mountli", folder, false, runtime)?;
     #[cfg(windows)]
-    let mount = system::Mount::new(storage, folder, runtime)?;
+    let mount = system::Mount::new(files, "Mountli", folder, runtime)?;
     println!("Your files are in {}\n\nCtrl+C stops it.", folder.display());
     stopped().await;
     Ok(tokio::task::spawn_blocking(|| mount.end()).await??)

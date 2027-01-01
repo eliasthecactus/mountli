@@ -113,4 +113,4 @@ if [ "${1:-}" = all ]; then
    "secrets": {"password": "public-password"}}'
 fi
 echo "[$servers]" > "$work/servers.json"
-MOUNTLI_TEST_SERVERS="$work/servers.json" cargo test -p mountli-storage --test servers -- --ignored --nocapture
+MOUNTLI_TEST_SERVERS="$work/servers.json" cargo test -p mountli-storage -p mountli-files --test servers -- --ignored --nocapture

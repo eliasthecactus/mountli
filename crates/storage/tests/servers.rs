@@ -222,6 +222,9 @@ async fn check(server: Server) {
     put(&storage, &beside, Expect::Absent, content(5, 5)).await.unwrap();
     storage.delete_folder(&many).await.unwrap();
     assert_eq!(names(storage.list(&top).await.unwrap()), ["Big file.bin", "Moved"]);
+
+    folders_move_completely(&storage, &format!("{top}/Moves")).await;
+
     storage.delete_folder(&top).await.unwrap();
     assert_eq!(storage.list(&top).await, Err(Error::Absent));
     storage.delete_file(&beside, None).await.unwrap();
@@ -229,6 +232,74 @@ async fn check(server: Server) {
     let time = if keeps { "kept" } else { "not kept" };
     let space = storage.space().await.unwrap().is_some();
     println!("{name}: fine after {:.1?}. Guard: {guard}. Times: {time}. Space: {space}", start.elapsed());
+}
+
+/// Some storages have no real folders. Then every file moves by itself, which takes a while and can stop halfway.
+async fn folders_move_completely(storage: &Storage, top: &str) {
+    let (from, to) = (format!("{top}/From"), format!("{top}/To"));
+    storage.create_folder(top).await.unwrap();
+    storage.create_folder(&from).await.unwrap();
+    for number in 0..40 {
+        put(storage, &format!("{from}/{number}.txt"), Expect::Absent, content(number, 9)).await.unwrap();
+    }
+
+    // Somebody else goes on working in there.
+    let others = async {
+        let mut saved = Vec::new();
+        // A server with real folders may refuse the move while somebody writes.
+        for number in 0..if storage.moves_folders() { 0 } else { 12 } {
+            let (name, expect) = match storage.look(&format!("{from}/{number}.txt"), false).await {
+                Ok(entry) if number % 2 == 0 => (format!("{number}.txt"), Expect::Same(entry.mark.unwrap())),
+                _ => (format!("new {number}.txt"), Expect::Absent),
+            };
+            if put(storage, &format!("{from}/{name}"), expect, content(number, 11)).await.is_ok() {
+                saved.push(name);
+            }
+        }
+        saved
+    };
+    let (moved, saved) = tokio::join!(storage.rename(&from, &to, true), others);
+    assert_eq!(moved, Ok(()));
+    for name in saved {
+        let mut sizes = Vec::new();
+        for folder in [&to, &from] {
+            sizes.extend(storage.look(&format!("{folder}/{name}"), false).await.map(|entry| entry.size));
+        }
+        assert!(sizes.contains(&11), "{name}, which was saved during the move, is gone: {sizes:?}");
+    }
+    assert!(storage.list(&to).await.unwrap().len() >= 40);
+
+    // A folder that is there already stays what it is.
+    let other = format!("{top}/Other");
+    storage.create_folder(&other).await.unwrap();
+    assert_eq!(storage.rename(&other, &to, true).await, Err(Error::Exists));
+    if storage.moves_folders() {
+        return;
+    }
+
+    // Other programs create only files there. It is a folder all the same.
+    let half = format!("{top}/Half");
+    put(storage, &format!("{half}/a.txt"), Expect::Absent, content(1, 7)).await.unwrap();
+    assert_eq!(storage.look(&half, true).await.map(|entry| (entry.name, entry.folder)), Ok(("Half".to_owned(), true)));
+    assert_eq!(storage.rename(&other, &half, true).await, Err(Error::Exists));
+
+    // The connection broke when two of four files were copied, and then somebody saved one of them again.
+    let mut files = BTreeMap::new();
+    for (name, size) in [("a.txt", 7), ("b.txt", 7), ("Deep/c.txt", 7), ("d.txt", 7)] {
+        let entry = put(storage, &format!("{other}/{name}"), Expect::Absent, content(1, size)).await.unwrap();
+        files.insert(name, (entry.mark, entry.size));
+    }
+    put(storage, &format!("{half}/d.txt"), Expect::Absent, content(1, 7)).await.unwrap();
+    let old = files["d.txt"].0.clone().unwrap();
+    put(storage, &format!("{other}/d.txt"), Expect::Same(old), content(2, 8)).await.unwrap();
+    let sign = serde_json::json!({ "from": other, "files": files }).to_string();
+    put(storage, &format!("{half}/.mountli-moving"), Expect::Absent, sign.into()).await.unwrap();
+    assert_eq!(storage.rename(&other, &half, true).await, Ok(()));
+    assert_eq!(names(storage.list(&half).await.unwrap()), ["Deep", "a.txt", "b.txt", "d.txt"]);
+    assert_eq!(names(storage.list(&format!("{half}/Deep")).await.unwrap()), ["c.txt"]);
+    assert_eq!(storage.look(&format!("{half}/d.txt"), false).await.unwrap().size, 8);
+    assert_eq!(storage.look(&format!("{half}/.mountli-moving"), false).await, Err(Error::Absent));
+    assert_eq!(storage.rename(&other, &half, true).await, Err(Error::Absent));
 }
 
 fn servers() -> impl Iterator<Item = Server> {

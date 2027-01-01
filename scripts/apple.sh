@@ -56,25 +56,38 @@ if [ "$1" = phone ] || [ "$1" = check ]; then
   launch=
   trap 'kill $server $launch 2>/dev/null || true' EXIT
   xcrun simctl install "$simulator" "$app"
-  SIMCTL_CHILD_MOUNTLI_CHECK=http://127.0.0.1:8719/ xcrun simctl launch --console --terminate-running-process \
-    "$simulator" ch.benavo.mountli.proof >"$report" 2>&1 & launch=$!
+  launch() {
+    shown=0
+    SIMCTL_CHILD_MOUNTLI_CHECK=http://127.0.0.1:8719/ xcrun simctl launch --console --terminate-running-process \
+      "$simulator" ch.benavo.mountli.proof >"$report" 2>&1 & launch=$!
+  }
   # Each step is shown at once, so that a run that is ended from outside says how far it got.
-  shown=0
   show() {
     local new
     new=$(grep 'mountli: ' "$report" | tail -n "+$((shown + 1))") || true
     if [ -n "$new" ]; then echo "$new"; shown=$((shown + $(wc -l <<<"$new"))); fi
   }
-  for _ in $(seq 900); do
+  launch
+  for second in $(seq 900); do
     show
     if grep -qE 'mountli: (works|failed)' "$report" || ! kill -0 $launch 2>/dev/null; then break; fi
+    # A new simulator sometimes never opens the app, or never adds its folder. Everything after that has to work at once.
+    if [ $((second % 180)) = 0 ] && ! grep -q 'mountli: the folder is added' "$report"; then
+      echo "no folder after three minutes, once more"
+      kill $launch 2>/dev/null || true
+      launch
+    fi
     sleep 1
   done
   show
   [ "$shown" != 0 ] || tail -5 "$report"
-  if grep -q 'mountli: works' "$report"; then exit; fi
+  if grep -q 'mountli: works' "$report"; then
+    # The app takes its folder away before it ends.
+    for _ in $(seq 20); do kill -0 $launch 2>/dev/null || break; sleep 1; done
+    exit 0
+  fi
   # What the extension said, and what the system wanted from it.
-  xcrun simctl spawn "$simulator" log show --last 10m --info --style compact \
+  xcrun simctl spawn "$simulator" log show --last 20m --info --style compact \
     --predicate 'subsystem == "ch.benavo.mountli" OR (process == "fileproviderd" AND eventMessage CONTAINS "mountli")' \
     | tail -200 || true
   exit 1

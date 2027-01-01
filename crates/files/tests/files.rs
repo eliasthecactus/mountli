@@ -751,6 +751,37 @@ async fn a_folder_that_was_moved_aside_is_looked_into_before_the_one_around_it_g
 }
 
 #[tokio::test]
+async fn a_folder_that_came_back_without_an_answer_can_be_deleted_again() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/Letter.txt", "letter");
+    let device = device(&server);
+    assert_eq!(device.names("/Work").await, ["Letter.txt"]);
+    let (work, letter) =
+        (device.files.at("/Work").await.unwrap().id, device.files.at("/Work/Letter.txt").await.unwrap().id);
+    server.control.fail(iter::once(Fault::None).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+    device.remove("/Work").await.unwrap();
+    while !server.control.history().iter().any(|request| request.ends_with(" 503")) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    // Somebody else still works in there, so the folder gets its name back. The answer to that is lost.
+    let away = server.control.all().into_keys().find(|path| path.ends_with("/Letter.txt")).unwrap();
+    server.control.write(&away.replace("Letter", "New"), "new");
+    server.control.fail_no_more();
+    server.control.fail([Fault::LostAnswer]);
+    while !server.control.all().contains_key("/Work") {
+        device.files.wake();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    device.files.rename(letter, Files::ROOT, "Letter.txt", false).unwrap();
+    device.files.remove(work, true).unwrap();
+    device.finish().await;
+    assert!(there(&server, "letter") && there(&server, "new"), "{:?}{}", server.control.history(), device.rows());
+    let (here, all) = (device.names("/").await, server.control.all());
+    assert!(here.iter().all(|name| all.contains_key(&format!("/{name}"))), "{here:?} {:?}", all.keys());
+}
+
+#[tokio::test]
 async fn a_new_version_survives_when_the_old_one_is_moved_and_deleted_at_the_same_moment() {
     let server = TestServer::empty().unwrap();
     server.control.create_folder("/Work");

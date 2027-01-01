@@ -92,9 +92,16 @@ impl Shared {
         let entries = match answer {
             Ok(entries) => entries,
             Err(Error::Absent) if folder != ROOT => {
+                let row = self.core().db.get(folder)?;
+                let lost = Self::lost(&storage, &row, &path).await?;
+                // It may just be getting another name.
+                let busy = row.there.as_ref().is_some_and(|place| self.core().busy.contains(place));
+                if lost && !busy {
+                    self.forget_lost(&row, &path)?;
+                    return Err(Error::Absent);
+                }
                 // Whoever listed the folder above knows more.
-                let above = self.core().db.get(folder)?.there.map(|(above, _)| above);
-                if let Some(above) = above {
+                if let Some((above, _)) = row.there {
                     Box::pin(self.clone().look_at(above, Duration::ZERO)).await?;
                 }
                 return Err(Error::Absent);

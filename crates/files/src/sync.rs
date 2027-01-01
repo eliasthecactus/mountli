@@ -201,15 +201,7 @@ impl Shared {
             }
             (Err(Error::Exists), Ok(entry)) => self.step_aside(row.id, &place, &entry),
             (Err(Error::Absent), Err(Error::Absent)) if Self::lost(storage, row, from).await? => {
-                let mut core = self.core();
-                core.db.set_leaves(row.id, None)?;
-                let current = core.db.get(row.id)?;
-                // If its folder has moved here in the meantime, this was a look into the wrong place.
-                if current.there != row.there || core.db.server_path(row.id).is_ok_and(|path| path != from) {
-                    return Err(Error::Absent);
-                }
-                core.vanished += u64::from(row.folder);
-                self.nowhere(core, &current)
+                self.forget_lost(row, from)
             }
             (Err(Error::Absent), _) => {
                 // Somebody else has moved or deleted it. A look into the old folder shows what remains.
@@ -223,8 +215,21 @@ impl Shared {
         }
     }
 
+    /// Something with a hidden name is gone for good, see [`Shared::lost`].
+    pub(crate) fn forget_lost(&self, row: &Row, path: &str) -> Result<()> {
+        let mut core = self.core();
+        core.db.set_leaves(row.id, None)?;
+        let current = core.db.get(row.id)?;
+        // If its folder has moved here in the meantime, this was a look into the wrong place.
+        if current.there != row.there || core.db.server_path(row.id).is_ok_and(|now| now != path) {
+            return Err(Error::Absent);
+        }
+        core.vanished += u64::from(row.folder);
+        self.nowhere(core, &current)
+    }
+
     /// Whether something with a hidden name is gone for good. No list shows such names, so somebody has to ask for it.
-    async fn lost(storage: &Storage, row: &Row, path: &str) -> Result<bool> {
+    pub(crate) async fn lost(storage: &Storage, row: &Row, path: &str) -> Result<bool> {
         if !row.there.as_ref().is_some_and(|(_, called)| called.starts_with(AWAY)) {
             return Ok(false);
         }

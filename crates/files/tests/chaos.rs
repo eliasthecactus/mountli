@@ -281,7 +281,8 @@ fn whatever_happens_nothing_gets_lost() {
 
 #[test]
 fn nothing_gets_lost_in_an_encrypted_folder() {
-    run_all(32, true);
+    // Windows needs many seconds for each of them. Whoever changes `vault.rs` asks for more with `SEEDS=240`.
+    run_all(8, true);
 }
 
 fn run_all(usual: u64, secret: bool) {

@@ -40,7 +40,6 @@ const DIRECTORY: u32 = 0x10;
 const REPARSE_POINT: u32 = 0x400;
 
 const ERROR_INVALID_FUNCTION: i32 = 1;
-const ERROR_INVALID_HANDLE: i32 = 6;
 pub const ERROR_SHARING_VIOLATION: i32 = 32;
 pub const ERROR_LOCK_VIOLATION: i32 = 33;
 
@@ -199,8 +198,7 @@ pub fn is_absent(error: &io::Error) -> bool {
 
 /// Another program has it open. That ends some time.
 pub fn is_in_use(error: &io::Error) -> bool {
-    // The handle of somebody who has a file alone is not valid any more as soon as another program wants to have it.
-    matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_INVALID_HANDLE))
+    matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
 }
 
 /// Never follows a link, and never asks for content.
@@ -244,26 +242,18 @@ pub fn create(folder: &Path, item: &Item, read_only: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Others who open the file now wait for a moment, instead of getting an error. If somebody has it open already, this
-/// is an error here.
-fn alone(path: &Path, folder: bool) -> io::Result<Placeholder> {
-    let options = Placeholder::options().write_access();
-    match if folder { options } else { options.exclusive() }.open(path).map_err(plain) {
-        // For a file that may not be changed, Windows wants another way.
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let share = if folder { SHARE_READ | SHARE_WRITE | SHARE_DELETE } else { 0 };
-            Ok(open(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | WRITE_DAC, share)?.into())
-        }
-        answer => answer,
-    }
+/// To change what Windows knows about an entry, but not its content. This works for entries that nobody may write to, and
+/// never gets in the way of a program that opens the same file.
+fn beside(path: &Path) -> io::Result<File> {
+    open(path, FILE_READ_ATTRIBUTES | WRITE_DAC, SHARE_READ | SHARE_WRITE | SHARE_DELETE)
 }
 
 /// Says that both sides are the same. Answers with `false`, and only leaves the note, if somebody has changed the
 /// entry after `usn`.
 pub fn agree(path: &Path, folder: bool, note: &Note, usn: i64) -> io::Result<bool> {
-    let mut entry = alone(path, folder)?;
-    let same = folder || native::as_file(&entry, |file| file.usn().map_err(plain))? == usn;
-    let blob = note.write();
+    let file = beside(path)?;
+    let same = folder || file.usn().map_err(plain)? == usn;
+    let (mut entry, blob) = (Placeholder::from(file), note.write());
     if entry.info().map_err(plain)?.is_none() {
         let options = ConvertOptions::default().blob(blob);
         entry.convert_to_placeholder(if same { options.mark_in_sync() } else { options }, None).map_err(plain)?;
@@ -275,8 +265,8 @@ pub fn agree(path: &Path, folder: bool, note: &Note, usn: i64) -> io::Result<boo
 }
 
 /// Only leaves a note, for an entry that was changed here and is not taken over yet.
-pub fn remember(path: &Path, folder: bool, note: &Note) -> io::Result<()> {
-    alone(path, folder)?.update(UpdateOptions::default().blob(&note.write()), None).map_err(plain)?;
+pub fn remember(path: &Path, note: &Note) -> io::Result<()> {
+    Placeholder::from(beside(path)?).update(UpdateOptions::default().blob(&note.write()), None).map_err(plain)?;
     Ok(())
 }
 
@@ -290,38 +280,34 @@ pub fn renew(path: &Path, found: &Found, note: &Note, item: &Item, read_only: bo
 /// Takes the content away. Fails if somebody has changed the file here after it was `found`.
 pub fn free(path: &Path, found: &Found) -> io::Result<()> {
     empty(path, found, UpdateOptions::default())?;
-    pin(path, false, PinState::Unspecified)
+    pin(path, PinState::Unspecified)
 }
 
 fn empty(path: &Path, found: &Found, options: UpdateOptions<'_>) -> io::Result<()> {
-    let info = alone(path, false)?.info().map_err(plain)?;
+    let info = Placeholder::from(beside(path)?).info().map_err(plain)?;
     // Windows never takes the content away from a file that should always be here.
     let pinned = info.is_some_and(|info| matches!(info.pin_state(), PinState::Pinned));
     if pinned {
-        pin(path, false, PinState::Unspecified)?;
+        pin(path, PinState::Unspecified)?;
     }
-    let emptied = alone(path, false).and_then(|mut entry| {
-        // As long as this is open, nobody writes.
-        let about = native::as_file(&entry, File::metadata)?;
+    // As long as this is open, nobody else has the file. If somebody has it open already, this is an error.
+    let alone = open(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | WRITE_DAC, 0);
+    let emptied = alone.and_then(|file| {
+        let about = file.metadata()?;
         if about.file_size() != found.size || about.modified()? != found.modified {
             return Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION));
         }
-        entry.update(options.update_if_in_sync().dehydrate(), None).map_err(plain)?;
+        Placeholder::from(file).update(options.update_if_in_sync().dehydrate(), None).map_err(plain)?;
         Ok(())
     });
     if pinned && emptied.is_err() {
-        pin(path, false, PinState::Pinned)?;
+        pin(path, PinState::Pinned)?;
     }
     emptied
 }
 
-pub fn pin(path: &Path, folder: bool, state: PinState) -> io::Result<()> {
-    let options = Placeholder::options().write_access();
-    let mut entry = match options.open(path).map_err(plain) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => alone(path, folder)?,
-        answer => answer?,
-    };
-    entry.mark_pin(state, PinOptions::default()).map_err(plain)?;
+pub fn pin(path: &Path, state: PinState) -> io::Result<()> {
+    Placeholder::from(beside(path)?).mark_pin(state, PinOptions::default()).map_err(plain)?;
     Ok(())
 }
 
@@ -333,7 +319,7 @@ pub fn fetch(path: &Path) -> io::Result<()> {
 
 /// From now on, Windows shows the folder without asking.
 pub fn complete(path: &Path) -> io::Result<()> {
-    alone(path, true)?.update(UpdateOptions::default().has_no_children(), None).map_err(plain)?;
+    Placeholder::from(beside(path)?).update(UpdateOptions::default().has_no_children(), None).map_err(plain)?;
     Ok(())
 }
 

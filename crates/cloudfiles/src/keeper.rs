@@ -418,7 +418,7 @@ impl Keeper {
             self.shared.index().fill(id);
         }
         if note != written {
-            disk::remember(&self.shared.at(&entry.path), folder, &note)?;
+            disk::remember(&self.shared.at(&entry.path), &note)?;
         }
         if folder && kept && !base.kept {
             self.bring_all(id)?;
@@ -467,7 +467,7 @@ impl Keeper {
             return Ok((item, None));
         }
         let note = if taken {
-            disk::remember(&path, false, &note)?;
+            disk::remember(&path, &note)?;
             note
         } else {
             let note = Note { size: item.size, modified: millis(item.modified), ..note };
@@ -475,7 +475,7 @@ impl Keeper {
             found.whole = false;
             tracing::debug!("a file has a newer version");
             if matches!(found.pin, PinState::Pinned) {
-                disk::pin(&path, false, PinState::Pinned)?;
+                disk::pin(&path, PinState::Pinned)?;
             }
             note
         };
@@ -578,7 +578,7 @@ impl Keeper {
         let note = Note { name: format!(".mountli-{}", seen.note.id), ..seen.note };
         self.shared.index().set(note.clone(), seen.folder);
         self.later.insert(aside.clone(), Instant::now());
-        disk::remember(&self.shared.at(&aside), seen.folder, &note)?;
+        disk::remember(&self.shared.at(&aside), &note)?;
         Ok(())
     }
 
@@ -836,7 +836,7 @@ impl Keeper {
         if item.kept != base.kept {
             // Somebody has said so in the app.
             if item.kept != pinned {
-                disk::pin(&path, item.folder, if item.kept { PinState::Pinned } else { PinState::Unspecified })?;
+                disk::pin(&path, if item.kept { PinState::Pinned } else { PinState::Unspecified })?;
             }
         } else if pinned != item.kept && !(pinned && self.shared.index().is_kept_above(item.id)) {
             // Somebody has said so in Explorer.
@@ -848,7 +848,7 @@ impl Keeper {
             if !item.folder && found.whole && item.size > 0 {
                 disk::free(&path, found)?;
             } else {
-                disk::pin(&path, item.folder, PinState::Unspecified)?;
+                disk::pin(&path, PinState::Unspecified)?;
             }
         }
         if (kept || (pinned && item.kept == base.kept)) && !item.folder && !found.whole {
@@ -860,7 +860,7 @@ impl Keeper {
     fn keep(&mut self, id: u64, folder: bool) -> Result<()> {
         let Some(path) = self.path(id) else { return Ok(()) };
         let path = self.shared.at(&path);
-        disk::pin(&path, folder, PinState::Pinned)?;
+        disk::pin(&path, PinState::Pinned)?;
         if folder {
             return self.bring_all(id);
         }
@@ -914,9 +914,7 @@ impl Keeper {
                 Ok(Some(found)) if !seen.folder && found.whole && found.size > 0 && !found.changed(&seen.note) => {
                     disk::free(&path, &found)
                 }
-                Ok(Some(found)) if matches!(found.pin, PinState::Pinned) => {
-                    disk::pin(&path, seen.folder, PinState::Unspecified)
-                }
+                Ok(Some(found)) if matches!(found.pin, PinState::Pinned) => disk::pin(&path, PinState::Unspecified),
                 _ => Ok(()),
             };
             if let Err(error) = freed {

@@ -1,0 +1,44 @@
+# The File Provider extension. It is the same for the Mac and for the iPhone, and a part of three apps: Mountli on the Mac,
+# Mountli on the iPhone, and the small one that proves that it works. `scripts/apple.sh` says where the libraries are.
+settingGroups:
+  Mountli:
+    base:
+      SWIFT_VERSION: "5.0"
+      SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+      "MOUNTLI_TARGET[sdk=macosx*]": aarch64-apple-darwin
+      "MOUNTLI_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
+      "MOUNTLI_TARGET[sdk=iphoneos*]": aarch64-apple-ios
+      ARCHS: arm64
+      MARKETING_VERSION: 0.1.0
+      CURRENT_PROJECT_VERSION: 0.1.0
+      # On the Mac, a group belongs to a team. On the iPhone, it is registered with Apple.
+      "MOUNTLI_GROUP[sdk=macosx*]": $(DEVELOPMENT_TEAM).ch.benavo.mountli
+      "MOUNTLI_GROUP[sdk=iphone*]": group.ch.benavo.mountli
+
+targetTemplates:
+  Extension:
+    type: app-extension
+    sources: [Files, Shared.swift, generated/mountli_apple.swift]
+    settings:
+      groups: [Mountli]
+      base:
+        PRODUCT_NAME: Mountli Files
+        PRODUCT_BUNDLE_IDENTIFIER: $(MOUNTLI_APP).files
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_INCLUDE_PATHS: '"${MOUNTLI_APPLE}/generated"'
+        # By its path, because `-l` would prefer the dynamic library next to it, which no system loads from there.
+        OTHER_LDFLAGS: ['"${MOUNTLI_LIBRARIES}/$(MOUNTLI_TARGET)/release/libmountli_apple.a"', -framework, SystemConfiguration, -framework, Security]
+    info:
+      path: generated/${target_name}.plist
+      properties:
+        CFBundleDisplayName: Mountli
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        MountliGroup: $(MOUNTLI_GROUP)
+        # The test server speaks plain HTTP on this computer.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProvider
+          NSExtensionFileProviderDocumentGroup: $(MOUNTLI_GROUP)
+          NSExtensionFileProviderSupportsEnumeration: true

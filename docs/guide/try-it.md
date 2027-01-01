@@ -2,7 +2,7 @@
 
 <Status is="works">
 
-You can look at the interface with made-up locations. Real storage cannot be added yet, and there is no download, so you build Mountli yourself.
+Folders, local copies and saving work. There is no download yet, so you build Mountli yourself. It is young: try it with files that you also have somewhere else.
 
 </Status>
 
@@ -12,9 +12,9 @@ You can look at the interface with made-up locations. Real storage cannot be add
 - [Rust](https://rustup.rs). The right version installs itself on the first build.
 - [Node.js](https://nodejs.org) 24 or newer
 
-## In a browser
+## Look at it in a browser
 
-This works on every computer and needs nothing else:
+This works on every computer, needs nothing else, and only shows made-up locations:
 
 ```bash
 git clone https://github.com/eliasthecactus/mountli
@@ -44,7 +44,9 @@ The app needs a few more packages of your system, see [Start here](/develop/star
 npm run tauri dev
 ```
 
-Choose **Show examples** on the first page.
+Choose **Add a location** for your own storage, or **Show examples** to look around first. The folder appears [where your system shows it](/systems/).
+
+On a Mac, the folder needs the extension for Finder, which has to be signed. An Apple ID is enough for your own Mac: [how to build it](/develop/start#on-a-mac).
 
 ![Mountli with four made-up locations](/screens/computer-light.webp){.only-light}
 ![Mountli with four made-up locations](/screens/computer-dark.webp){.only-dark}

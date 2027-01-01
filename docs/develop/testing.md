@@ -2,33 +2,26 @@
 
 A test describes what somebody can count on, not how the code does it. When you fix a mistake, write the test first and watch it fail.
 
-## What there is today
+## What there is
 
 | | Covers | Command |
 |---|---|---|
-| Engine | Database, lock, settings, calls | `cargo test -p mountli-engine` |
+| Files | Local copies, outbox, conflicts, and two devices that change everything at random | `cargo test -p mountli-files` |
+| Storage | Every provider against the small WebDAV server, and [against real servers](./providers#the-tests) | `cargo test -p mountli-storage` |
+| Engine | Locations, logins, settings, calls | `cargo test -p mountli-engine` |
 | Web server | Who gets in, and who does not | `cargo test -p mountli-web` |
 | Command line | The real program, with its real output | `cargo test -p mountli` |
-| Storage | Listing, reading and a server that disappears, over WebDAV | `cargo test -p mountli-storage` |
-| Real folders | [The conditions for a mount](./systems#proving-a-mount), with a real folder on Linux and Windows | `cargo test -p mountli --test mount` |
-| Android folder | The same conditions, in an emulator | on GitHub, or [by hand](./systems#try-it-yourself) |
-| iPhone folder | The extension builds. The conditions are checked by hand | `scripts/apple.sh phone` |
-| Interface, small | Sizes, times, sentences, addresses | `npm test` |
+| Real folders | [The conditions for a mount](./systems#proving-a-mount) and how programs save, with a real folder on Linux and Windows | `cargo test -p mountli --test mount` |
+| Explorer | What programs, others and a crash do to a folder on Windows, with the real program and without the app or the server in between. One test lets both sides change the same few files at random, with crashes, and then looks whether anything is lost. It prints its seed, and `SEED` repeats the same steps | `cargo test -p mountli --test explorer`, on Windows |
+| Android | The same conditions in an emulator, with Android 8 and 15 | on GitHub, or [by hand](./systems#try-it-yourself) |
+| iPhone | A program that works with the folder like a person, in the simulator | `scripts/apple.sh check` |
+| Finder | The same in the real Finder. It has to be allowed by hand first, so it cannot run on GitHub | `scripts/apple.sh test` |
+| Interface, small | Sizes, times, sentences, addresses, forms | `npm test` |
 | Interface, real | The built interface with the real engine in a browser, as a computer and as a phone, light and dark, with a check for accessibility | `npm run test:e2e` |
-| App | The real app starts and shows its first page, on Mac, Windows and Linux | `npm run test:smoke` |
-| Phones | The app builds for iPhone and Android | on GitHub |
+| App | The real app starts and shows its first page, on Mac, Windows, Linux and Android | `npm run test:smoke` |
 | Documentation | It builds, and no link leads nowhere | `npm run docs:build` |
 
 The tests in a browser start a server of their own each, on a free port, with a folder that disappears afterwards. They can run side by side and never touch your data.
-
-## What comes with the first storage
-
-| | Covers |
-|---|---|
-| The same tests for every provider | [What they contain](./providers#the-tests), against Nextcloud, OpenSSH and MinIO in containers |
-| Pull the plug | The engine is stopped after each step of a save, and started again |
-| Two devices | Thousands of random changes and interruptions. No content may be missing in the end |
-| Finder and iPhone | The conditions for a mount in Finder, and the memory on a real iPhone |
 
 ## Rules
 

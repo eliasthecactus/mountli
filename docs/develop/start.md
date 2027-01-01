@@ -37,18 +37,30 @@ npm run tauri dev
 npm run tauri build
 ```
 
+## On a Mac {#on-a-mac}
+
+The commands above start the window. For your folders in Finder, the app needs its extension, and macOS only loads one that is signed. You need [XcodeGen](https://github.com/yonaskolb/XcodeGen) and a certificate named “Apple Development”, which Xcode makes for every Apple Account, free of charge:
+
+```bash
+npm run icons
+MOUNTLI_TEAM=<the ID of your team> scripts/apple.sh mac --debug
+```
+
+The last line says where the app is. Start it, add a location, and [allow it once](/systems/mac#the-first-time).
+
 ## On an iPhone
 
-You need a Mac with Xcode, [CocoaPods](https://cocoapods.org) and the Rust targets:
+You need a Mac with Xcode, [CocoaPods](https://cocoapods.org), [XcodeGen](https://github.com/yonaskolb/XcodeGen) and the Rust targets:
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-npm run tauri ios init
 npm run icons
-npm run tauri ios dev
+scripts/apple.sh app
 ```
 
-The simulator needs no account. For a real iPhone, set `APPLE_DEVELOPMENT_TEAM` to the ID of your own team. Apple gives one to every Apple Account, free of charge.
+This builds Mountli for the simulator, together with the part for the Files app. Tauri wants a simulator with the same version as Xcode. If it says that one is missing, install it in the settings of Xcode under **Components**.
+
+`npm run tauri ios dev` is quicker while you work on the interface, and it has no part for the Files app before `scripts/apple.sh app` has run once. For a real iPhone, set `APPLE_DEVELOPMENT_TEAM` to the ID of your own team. Apple gives one to every Apple Account, free of charge.
 
 ## On Android
 
@@ -56,10 +68,12 @@ You need Android Studio with the SDK and the NDK, and the variables `ANDROID_HOM
 
 ```bash
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
-npm run tauri android init
+scripts/android-app.sh
 npm run icons
 npm run tauri android dev
 ```
+
+The script makes the project for Android and puts the window from `android/app` and the [documents provider](/systems/android) from `android/files` into it. Run it again after a change in `android/app` or `crates/ffi`.
 
 ## The icon
 

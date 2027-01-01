@@ -1,0 +1,71 @@
+# What Mountli can do
+
+An honest list. **Yes** means that it is built and has tests that run with every change. **Partly** says what is missing. A number is the release that brings it, see the [roadmap](/project/roadmap).
+
+There is no finished download yet, so today you [build Mountli yourself](./try-it).
+
+## Folders
+
+| | Mac | Windows | Linux | iPhone, iPad | Android |
+|---|---|---|---|---|---|
+| Your files in the file manager of the system | Partly, the last test in Finder is open | Yes | Yes | Yes, in the simulator | Yes, in the emulator |
+| Open, change, rename, move and delete | Yes | Yes | Yes | Yes | Yes |
+| Open a big file in the middle | Yes | No, [a limit of Windows](/develop/systems#windows-cloud-files) | Yes | No, a limit of iOS | Yes |
+| Signs for the state of a file | Yes | Yes | In the window | Yes | In the window |
+| No driver, no administrator | Yes | Yes | FUSE 3, usually there | Yes | Yes |
+
+## Working without a network
+
+| | |
+|---|---|
+| Files come when you open them, and stay as local copies | Yes |
+| A limit for local copies, and the oldest ones make room | Yes, where Mountli has the copies itself. On Mac, iPhone and Windows, the system decides |
+| **Keep on this device**, for files and whole folders | Yes, except on iPhone, where Apple does not allow it |
+| **Free up space** for one file | Yes |
+| Changes wait in an outbox, also through a crash or a restart | Yes |
+| New folders, moves and deletions without a network | Yes |
+| Folders you have looked into are there without a network | Yes |
+
+## Keeping files safe
+
+| | |
+|---|---|
+| A save is done when the server has confirmed it | Yes |
+| The old version stays complete until the new one is | Yes |
+| [Two versions](./conflicts) when a file was changed in two places | Yes |
+| More than 50 deletions at once wait for your yes | Yes |
+| A folder that is suddenly empty is a fault, not a deletion | Yes |
+| Read-only locations | Yes |
+| A stored login is never sent to another server | Yes |
+| File locks for Office | 0.6 |
+| [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3 and Google Cloud Storage |
+| Encrypted folders, Cryptomator and rclone crypt | 0.5 |
+
+## Storage
+
+Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
+
+## Around it
+
+| | |
+|---|---|
+| Logins encrypted, with the key in the safe of your system | Yes, on Android the key is a file in the private folder of the app |
+| Signing in with the browser, for Nextcloud, Dropbox, Google Drive and OneDrive | Yes, on a computer |
+| [Take over](./switch) bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf` | Yes |
+| [Command line](./command-line) for servers without a screen | Yes |
+| A sign in the menu bar or tray, and a start at login | Yes |
+| The same interface in a browser | On the same computer. From others in 0.3 |
+| Light and dark | Yes |
+| A limit for the speed of uploads and downloads | Yes, except on iPhone |
+| Updates that install themselves | 0.1 |
+| Statistics, accounts, advertising | Never |
+
+## Compared with others
+
+[Mountain Duck](https://mountainduck.io) and [rclone](https://rclone.org/commands/rclone_mount/) are good programs, and they can do more today. Mountli exists because of three differences:
+
+- **It is the same on phones.** Your NAS in the Files app of an iPhone works like the one in Finder.
+- **A save never fails in silence.** The outbox, the check before replacing and the second question afterwards are the core, not an option.
+- **It is free and completely open.** There is no licence key, and no part that you cannot read.
+
+What Mountain Duck has and Mountli does not have yet: locks, Cryptomator and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.

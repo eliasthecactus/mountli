@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="160 156 712 712">
+  <!-- The same two mountains for the menu bar of a Mac, which only looks at how dense a picture is. -->
+  <mask id="gap"><path fill="#fff" d="M0 0H1024V1024H0Z"/><path stroke="#000" stroke-width="56" d="M239.3,764.0A52,52 0 0 1 194.1,686.3L403.3,317.8A56,56 0 0 1 500.7,317.8L709.9,686.3A52,52 0 0 1 664.7,764.0Z"/></mask>
+  <path mask="url(#gap)" opacity=".6" d="M582.5,764.0A46,46 0 0 1 543.3,693.8L660.1,504.7A46,46 0 0 1 738.8,505.4L850.8,694.5A46,46 0 0 1 811.3,764.0Z"/>
+  <path d="M239.3,764.0A52,52 0 0 1 194.1,686.3L403.3,317.8A56,56 0 0 1 500.7,317.8L709.9,686.3A52,52 0 0 1 664.7,764.0Z"/>
+</svg>

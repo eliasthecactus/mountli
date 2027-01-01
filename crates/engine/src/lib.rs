@@ -6,8 +6,12 @@
 mod engine;
 mod error;
 mod examples;
+mod locations;
+mod login;
 mod model;
 mod store;
+pub mod system;
+pub mod vault;
 
 pub use engine::Engine;
 pub use error::{Error, Result};

@@ -1,13 +1,11 @@
 //! Reading a file the way programs do: a bit here, then a jump, then a long run.
 
-use std::{ops::Range, pin::Pin};
+use std::ops::Range;
 
 use bytes::{Bytes, BytesMut};
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 
-use crate::{Error, Result, Storage};
-
-type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+use crate::{Error, Mark, Pieces, Result, Storage};
 
 /// The first request after a jump. A program that only looks at the end of a film costs no more than this.
 const FIRST: u64 = 1 << 20;
@@ -19,6 +17,8 @@ pub struct Reader {
     storage: Storage,
     file: String,
     size: u64,
+    /// All parts have to come from the same version.
+    mark: Option<Mark>,
     /// The place in the file that comes next.
     at: u64,
     /// The end of the current request.
@@ -29,8 +29,13 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub(crate) fn new(storage: Storage, file: String, size: u64) -> Self {
-        Self { storage, file, size, at: 0, end: 0, length: FIRST, pieces: None, rest: Bytes::new() }
+    pub(crate) fn new(storage: Storage, file: String, size: u64, mark: Option<Mark>) -> Self {
+        Self { storage, file, size, mark, at: 0, end: 0, length: FIRST, pieces: None, rest: Bytes::new() }
+    }
+
+    /// The place that can be read without a new request.
+    pub fn place(&self) -> u64 {
+        self.at
     }
 
     /// Exactly the bytes in `range`, or fewer at the end of the file.
@@ -81,7 +86,7 @@ impl Reader {
         if self.at == self.end {
             self.end = (self.at + self.length).max(needed).min(self.size);
             self.length = (self.length * 2).min(LONGEST);
-            self.pieces = Some(Box::pin(self.storage.stream(&self.file, self.at..self.end).await?));
+            self.pieces = Some(self.storage.stream(&self.file, self.at..self.end, self.mark.as_ref()).await?);
         }
         let ended = || Error::Unreachable("the transfer ended early".to_owned());
         match self.pieces.as_mut().ok_or_else(ended)?.next().await {

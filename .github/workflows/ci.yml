@@ -73,6 +73,16 @@ jobs:
             npm run test:smoke
           fi
 
+  # Every kind of storage against a real server: SSH, FTP, Apache, Nextcloud, S3, Azure and Google.
+  servers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: crates/storage/tests/servers.sh all
+
   # The real interface with the real engine behind it, as a computer and as a phone.
   browser:
     runs-on: ubuntu-24.04
@@ -85,7 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci && npm run build
       - run: npx playwright install --with-deps --only-shell chromium
-      - run: cargo build -p mountli --locked
+      - run: cargo build -p mountli -p mountli-testserver --locked
       - run: npm run test:e2e
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -102,56 +112,39 @@ jobs:
       - run: rustup target add aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci
+      - run: command -v xcodegen || brew install xcodegen
       - run: npm run tauri ios init -- --ci --skip-targets-install
       - run: npm run icons
-      - run: npm run tauri ios build -- --ci --debug --target aarch64-sim
-      - name: Build the File Provider extension
+      # The real app, with its part for the Files app inside.
+      - run: scripts/apple.sh app
+      # An app in the simulator changes files in the folder, and asks a server each time whether it arrived.
+      - name: Use the folder in the simulator
         run: |
-          command -v xcodegen || brew install xcodegen
-          scripts/apple.sh phone
+          phone=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$phone" -b
+          MOUNTLI_SIMULATOR="$phone" scripts/apple.sh check
 
+  # The real app on Android, with its locations in the list of other apps.
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env: { CARGO_PROFILE_DEV_DEBUG: 0 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24, cache: npm }
-      - run: rustup target add aarch64-linux-android
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci
       # The SDK and the NDK are part of GitHub's system image. Tauri looks for the NDK under this name.
       - run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
-      - run: npm run tauri android init -- --ci --skip-targets-install
+      - run: scripts/android-app.sh
       - run: npm run icons
-      - run: npm run tauri android build -- --ci --debug --apk --target aarch64
-
-  # The folder in Explorer, with everything that Windows and Mountli say to each other.
-  windows-files:
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24, cache: npm }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { cache-on-failure: true }
-      - run: npm ci && npm run build
-      - run: cargo test -p mountli --test mount --locked --no-fail-fast -- --nocapture
-        env: { MOUNTLI_LOG: "warn,mountli_cloudfiles=debug" }
-
-  # A real Android with the documents provider, and the test server next to it.
-  android-files:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - run: rustup target add x86_64-linux-android
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/android.sh x86_64
+      # One for phones, and one for the emulator.
+      - run: npm run tauri android build -- --ci --debug --apk --target aarch64 --target x86_64
+      - run: mv src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk app.apk
+      - run: scripts/android-check.sh app.apk
       - run: cargo build -p mountli-testserver --locked
       - name: Let the emulator use the processor directly
         run: |
@@ -163,12 +156,57 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
+          script: node tests/smoke/android.mjs app.apk
+
+  # The folder in Explorer, with everything that Windows and Mountli say to each other.
+  windows-files:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { cache-on-failure: true }
+      - run: npm ci && npm run build
+      - run: cargo test -p mountli --test mount --test explorer --locked --no-fail-fast -- --nocapture
+        env: { MOUNTLI_LOG: "warn,mountli_cloudfiles=debug" }
+
+  # The documents provider on the oldest Android that Mountli supports and on a new one, with the test server next to it.
+  android-files:
+    name: android-files (${{ matrix.level }})
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [26, 35]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup target add x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy -p mountli-ffi --features device --all-targets --locked -- -D warnings
+      - run: cargo test -p mountli-ffi --features device --locked
+      - run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/android.sh x86_64
+      - run: cargo build -p mountli-testserver --locked
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: nohup target/debug/mountli-testserver 127.0.0.1:8718 > /dev/null 2>&1 &
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.level }}
+          arch: x86_64
           script: scripts/android-proof.sh
 
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, browser, iphone, android, android-files, windows-files]
+    needs: [interface, documentation, engine, servers, browser, iphone, android, android-files, windows-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

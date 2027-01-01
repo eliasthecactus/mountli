@@ -1,12 +1,11 @@
-// Every word of the interface is in this file, so that a second language can be added next to it.
+// Every word of the interface is in this file and in `providers.ts`, so that a second language can be added next to it.
 
 import { ago, bytes } from "./format";
-import type { Activity, Location, Place, Provider } from "./types";
+import type { Activity, Location, Place } from "./types";
 
 const files = (count: number) => (count === 1 ? "1 file" : `${count} files`);
-const changes = (count: number) => (count === 1 ? "1 change waits" : `${count} changes wait`);
-
-export const providers: Record<Provider, string> = { webdav: "WebDAV", sftp: "SFTP", s3: "S3" };
+const changes = (count: number) => (count === 1 ? "1 change" : `${count} changes`);
+const waits = (count: number) => `${changes(count)} ${count === 1 ? "waits" : "wait"}`;
 
 /** What the two dots mean, for people who hear the interface instead of seeing it. */
 export const places: Record<Place, string> = {
@@ -17,34 +16,42 @@ export const places: Record<Place, string> = {
   unreachable: "Server not reachable",
 };
 
+/** What the two dots say. They only know whether the files are in both places. */
+export const placeOf = (location: Location): Place =>
+  location.paused || location.problem ? "unreachable" : location.place;
+
 export function summary(location: Location): string {
+  if (location.paused) return "Not connected";
+  if (location.problem) return "Needs your attention";
   switch (location.place) {
     case "both":
       return "Everything is saved";
     case "sending":
-      return `${files(location.waiting.files)} on ${location.waiting.files === 1 ? "its" : "their"} way`;
+      return `${changes(location.waiting.changes)} on ${location.waiting.changes === 1 ? "its" : "their"} way`;
     case "server":
       return "Everything is on the server";
     case "conflict":
-      return `${files(location.conflicts)} changed in two places`;
+      return `${files(location.conflicts.length)} changed in two places`;
     case "unreachable":
       return "Not reachable";
   }
 }
 
 export function detail(location: Location, now?: number): string {
+  if (location.paused) return "The folder is not there until you connect it again. Changes stay on this device.";
+  if (location.problem) return location.problem.message;
   switch (location.place) {
     case "both":
       return "Nothing is waiting.";
     case "sending":
-      return `${bytes(location.waiting.bytes)} left. You can close the window.`;
+      return `${location.waiting.bytes ? `${bytes(location.waiting.bytes)} left. ` : ""}You can close the window.`;
     case "server":
       return "Files are fetched when you open them.";
     case "conflict":
       return "Both versions are kept. Decide when you have time.";
     case "unreachable": {
       const since = location.unreachableSince === null ? "" : `Last seen ${ago(location.unreachableSince, now)}. `;
-      const waiting = location.waiting.files ? `${changes(location.waiting.files)} on this device. ` : "";
+      const waiting = location.waiting.changes ? `${waits(location.waiting.changes)} on this device. ` : "";
       return `${since}${waiting}Mountli tries again by itself.`;
     }
   }
@@ -79,16 +86,118 @@ export const text = {
   onThisDevice: "On this device",
   used: (used: number, limit: number) => `${bytes(used)} of at most ${bytes(limit)}`,
   usedHint: "Older files make room by themselves, once they are saved",
+  add: {
+    title: "Add a location",
+    intro: "Where are your files?",
+    groups: { servers: "Servers", clouds: "Clouds", buckets: "Buckets" },
+    elsewhere:
+      "Dropbox, Google Drive and OneDrive can only be added in the Mountli app on a computer, because the browser has to find its way back after the login.",
+    name: "Name",
+    nameHint: "The folder on this device gets this name.",
+    optional: "optional",
+    unchanged: "Unchanged",
+    more: "More",
+    readOnly: "Read only. Mountli never changes anything on the server.",
+    space: "Space on this device",
+    spaceHint: "For files that you have opened. Changes and files you keep are not counted.",
+    connect: "Connect",
+    connecting: "Trying to connect…",
+    save: "Save",
+    cancel: "Cancel",
+    change: "Change the location",
+    key: {
+      title: "Is this the right server?",
+      body: "It shows this key. Compare it with the one that the person who runs the server gave you. Mountli remembers it and stops if it ever changes.",
+      yes: "Yes, connect",
+    },
+  },
+  others: {
+    title: "From another program",
+    link: "Mountain Duck, Cyberduck or rclone knows them already",
+    hint: "Take over bookmarks from Cyberduck and Mountain Duck (.duck), or the file rclone.conf. Nothing is changed there.",
+    choose: "Choose files",
+    found: "Choose one to complete it and to try whether it works.",
+  },
+  login: {
+    browser: "Sign in with the browser",
+    again: "Sign in again",
+    byHand: "Use an app password instead",
+    byBrowser: "Sign in with the browser instead",
+    waiting: "Waiting for your browser…",
+    waitingHint: "Confirm the login on the page that has opened. Mountli then goes on by itself.",
+    open: "Open the page again",
+    signedIn: (user: string | null) => (user ? `Signed in as ${user}.` : "Signed in."),
+    ownApp: (name: string) =>
+      `Mountli is not registered with ${name} yet, so it needs a key of your own. You create it once, in a few minutes.`,
+    how: "Show me how",
+  },
+  actions: {
+    open: "Open the folder",
+    edit: "Change",
+    pause: "Disconnect",
+    resume: "Connect",
+    remove: "Remove",
+    retry: "Try again",
+  },
+  removal: {
+    title: (name: string) => `Remove ${name}?`,
+    body: "The folder disappears from this device. Your files on the server stay as they are.",
+    lost: (message: string) => `${message} Remove it anyway?`,
+    yes: "Remove",
+    anyway: "Remove and lose them",
+    no: "Keep it",
+  },
+  files: {
+    tab: "Files",
+    top: "Top",
+    empty: "This folder is empty.",
+    loading: "Asking the server…",
+    keep: "Always keep on this device",
+    letGo: "Do not keep it here any longer",
+    keeping: "Kept on this device",
+    free: "Free up",
+    freeHint: "Remove it from this device. It stays on the server",
+    earlier: "Earlier versions",
+    asking: "Asking the server for earlier versions…",
+    none: "The server has no earlier version of this file.",
+    restore: "Restore",
+    restoring: "Restoring…",
+    restored: "Done. The version from before is in the list, in case you want it back.",
+  },
+  conflicts: {
+    title: "Changed in two places",
+    hint: "The file was changed here and on the server. Both versions are in the folder until you decide.",
+    both: "Keep both",
+    mine: "Use mine",
+    other: "Use the server's",
+  },
+  deletions: {
+    title: (count: number) => `${count} deletions wait for you`,
+    hint: "So many at once could be a mistake. Nothing was deleted on the server yet.",
+    yes: "Delete them on the server",
+    no: "Bring them back",
+  },
+  refused: "The server does not take these",
+  noActivity: "Nothing has happened yet",
+  noActivityHint: "Files that you open or change appear here",
   kept: "Always kept on this device",
   nothingKept: "Nothing is kept permanently",
   nothingKeptHint: "Files come and go with the space you allow",
   empty: {
     title: "Your servers and cloud storage as ordinary folders",
-    body: "This is the first piece of the new Mountli. Adding a location is not built yet, but you can look around with made-up ones.",
+    body: "Add a server, a cloud or a bucket. Its files appear as a folder on this device, and they are fetched when you open them.",
+    add: "Add a location",
     examples: "Show examples",
-    roadmap: "What comes next",
   },
   examples: { note: "These locations are made up.", hide: "Hide examples" },
+  speed: {
+    title: "Speed",
+    hint: "For all locations together, so that others can use the connection as well.",
+    upload: "Upload",
+    download: "Download",
+    none: "No limit",
+  },
+  atLogin: "Start Mountli with this computer, so that the folders are always there",
   appearance: "Appearance",
   themes: { system: "Like the system", light: "Light", dark: "Dark" },
   about: "About",

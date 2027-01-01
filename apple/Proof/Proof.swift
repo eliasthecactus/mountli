@@ -1,72 +1,37 @@
 import FileProvider
 import SwiftUI
 
-/// Shows the folder of a server in Finder or in the Files app, and takes it away again.
-struct Proof {
-    let domain: NSFileProviderDomain
-
-    init(_ name: String = "Proof") {
-        domain = NSFileProviderDomain(
-            identifier: NSFileProviderDomainIdentifier(name.lowercased()), displayName: name)
-    }
-
-    func show(_ address: String) async throws {
-        Shared.set(address: address, of: domain.identifier.rawValue)
-        try await NSFileProviderManager.add(domain)
-    }
-
-    func remove() async throws {
-        try await NSFileProviderManager.remove(domain)
-        Shared.set(address: nil, of: domain.identifier.rawValue)
-    }
-}
-
-#if os(macOS)
-/// On the Mac, tests start this program by hand. The name is only needed for a second folder.
-@main
-enum Main {
-    static func main() async {
-        let words = Array(CommandLine.arguments.dropFirst())
-        do {
-            let proof: Proof
-            switch (words.first, words.count) {
-            case ("show", 2...3):
-                proof = Proof(words.count == 3 ? words[2] : "Proof")
-                try await proof.show(words[1])
-            case ("remove", 1...2):
-                try await Proof(words.count == 2 ? words[1] : "Proof").remove()
-                return
-            case ("where", 1...2): proof = Proof(words.count == 2 ? words[1] : "Proof")
-            default:
-                print("show <address> [name] | where [name] | remove [name]")
-                exit(2)
-            }
-            if let manager = NSFileProviderManager(for: proof.domain) {
-                print(try await manager.getUserVisibleURL(for: .rootContainer).path)
-            }
-        } catch {
-            print("failed: \(error as NSError)")
-            exit(1)
-        }
-    }
-}
-#else
-/// On the iPhone, the variable `MOUNTLI_ADDRESS` says which server to show. If it is empty, the folder goes away.
+/// Shows the folder of a server in the Files app, and takes it away again. The variable `MOUNTLI_TARGET` says which
+/// server, as Mountli writes it down. If it is empty, the folder goes away.
 @main
 struct ProofApp: App {
     @State private var state = "…"
+    /// A check begins with a folder of its own, about which the system knows nothing yet.
+    private let domain = ProcessInfo.processInfo.environment["MOUNTLI_CHECK"] == nil
+        ? NSFileProviderDomain(identifier: .init("proof"), displayName: "Proof")
+        : NSFileProviderDomain(identifier: .init("check-\(UUID().uuidString.prefix(8))"), displayName: "Check")
 
     var body: some Scene {
         WindowGroup {
             Text(state).padding().task {
                 do {
-                    let address = ProcessInfo.processInfo.environment["MOUNTLI_ADDRESS"] ?? "http://127.0.0.1:8718"
-                    if address.isEmpty {
-                        try await Proof().remove()
+                    let set = ProcessInfo.processInfo.environment
+                    let address = set["MOUNTLI_CHECK"] ?? "http://127.0.0.1:8718"
+                    let usual = #"{"provider":"webdav","options":{"address":"\#(address)"}}"#
+                    let target = set["MOUNTLI_TARGET"] ?? usual
+                    if target.isEmpty {
+                        try await NSFileProviderManager.remove(domain)
+                        try Shared.set(nil, of: domain.identifier.rawValue)
                         state = "The folder is gone."
                     } else {
-                        try await Proof().show(address)
+                        let place = Shared.Place(target: target, secrets: set["MOUNTLI_SECRETS"] ?? "{}")
+                        try Shared.set(place, of: domain.identifier.rawValue)
+                        #if targetEnvironment(simulator)
+                            domain.testingModes = .alwaysEnabled
+                        #endif
+                        try await NSFileProviderManager.add(domain)
                         state = "The folder is in the Files app."
+                        if let server = set["MOUNTLI_CHECK"].flatMap(URL.init) { await check(server) }
                     }
                 } catch {
                     state = "\(error as NSError)"
@@ -74,5 +39,25 @@ struct ProofApp: App {
             }
         }
     }
+
+    /// Used by `scripts/apple.sh check`. The last line says whether everything worked.
+    private func check(_ server: URL) async {
+        do {
+            guard let manager = NSFileProviderManager(for: domain) else { throw CocoaError(.featureUnsupported) }
+            report("the folder is added")
+            let root = try await manager.getUserVisibleURL(for: .rootContainer)
+            report("the folder has a place")
+            guard root.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+            defer { root.stopAccessingSecurityScopedResource() }
+            try await Task.detached { try await Check(root: root, server: server).run() }.value
+            state = "Everything works."
+            report("works")
+        } catch {
+            state = "\(error)"
+            report("failed: \(error)")
+        }
+        try? await NSFileProviderManager.remove(domain)
+        try? Shared.set(nil, of: domain.identifier.rawValue)
+        exit(0)
+    }
 }
-#endif

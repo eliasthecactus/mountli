@@ -11,8 +11,9 @@ publish.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser = "0.23"
+mountli-files.workspace = true
 mountli-storage.workspace = true
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 

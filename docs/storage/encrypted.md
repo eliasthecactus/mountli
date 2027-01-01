@@ -1,6 +1,6 @@
 # Encrypted folders
 
-<Status is="planned" in="0.4" />
+<Status is="planned" in="0.5" />
 
 An encrypted folder is a layer over any other storage. The server gets files it cannot read, with names it cannot read either.
 

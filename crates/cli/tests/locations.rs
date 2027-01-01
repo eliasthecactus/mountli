@@ -1,0 +1,103 @@
+//! Locations on the command line, from adding one to removing it, with the real program.
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    io::{BufRead, BufReader},
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+use mountli_testserver::TestServer;
+
+fn mountli(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mountli"));
+    command
+        .env("MOUNTLI_DIR", dir.join("data"))
+        .env("MOUNTLI_KEY_FILE", dir.join("vault.key"))
+        .env("MOUNTLI_FOLDERS", dir.join("folders"))
+        .env("MOUNTLI_PASSWORD", "secret");
+    command
+}
+
+fn run(dir: &Path, arguments: &[&str]) -> Output {
+    mountli(dir).args(arguments).output().unwrap()
+}
+
+#[test]
+fn a_location_is_added_shown_and_removed() {
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let added = run(dir.path(), &["add", "Cloud", "webdav", &address]);
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+
+    let status = run(dir.path(), &["status"]);
+    let text = String::from_utf8(status.stdout).unwrap();
+    assert_eq!(text, "Cloud  everything is on the server\n");
+    let status = run(dir.path(), &["status", "--json"]);
+    assert!(!String::from_utf8(status.stdout).unwrap().contains("secret"));
+
+    assert!(!run(dir.path(), &["remove", "Other"]).status.success());
+    assert!(run(dir.path(), &["remove", "Cloud"]).status.success());
+    assert_eq!(run(dir.path(), &["status"]).stdout, b"No locations yet.\n");
+}
+
+#[test]
+fn a_location_that_does_not_work_is_not_added() {
+    let dir = tempfile::tempdir().unwrap();
+    for options in [&["webdav", "address=http://127.0.0.1:9"][..], &["sftp"], &["floppy"], &["webdav", "address"]] {
+        let answer = run(dir.path(), &[&["add", "Cloud"], options].concat());
+        assert!(!answer.status.success() && !answer.stderr.is_empty(), "{options:?}");
+    }
+    assert_eq!(run(dir.path(), &["status"]).stdout, b"No locations yet.\n");
+}
+
+#[test]
+fn a_nextcloud_is_added_without_a_password() {
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let arguments = ["add", "Cloud", "webdav", &address, "--browser"];
+    let mut program = mountli(dir.path()).args(arguments).stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(program.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let page = lines.find(|line| line.contains("http")).unwrap();
+    server.control.confirm(page.trim());
+    assert!(program.wait().unwrap().success());
+    assert_eq!(server.control.passwords(), 1);
+    assert_eq!(run(dir.path(), &["status"]).stdout, b"Cloud  everything is on the server\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn run_shows_every_location_and_cleans_up_when_it_is_stopped() {
+    use std::{fs, thread, time::Duration};
+
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    server.control.write("/Letter.txt", "hello");
+    let address = format!("address={}", server.address());
+    assert!(run(dir.path(), &["add", "Cloud", "webdav", &address]).status.success());
+    assert!(run(dir.path(), &["add", "Archive", "webdav", &address, "--read-only"]).status.success());
+
+    let mut program = mountli(dir.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(program.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().starts_with("2 folders")));
+    let folders = dir.path().join("folders");
+    assert_eq!(fs::read(folders.join("Cloud/Letter.txt")).unwrap(), b"hello");
+    assert_eq!(fs::read(folders.join("Archive/Letter.txt")).unwrap(), b"hello");
+    assert!(fs::write(folders.join("Archive/New.txt"), "no").is_err());
+    fs::write(folders.join("Cloud/New.txt"), "yes").unwrap();
+
+    // As a service is stopped, right after a change.
+    assert!(Command::new("kill").arg(program.id().to_string()).status().unwrap().success());
+    assert!(program.wait().unwrap().success());
+    assert_eq!(fs::read_dir(&folders).unwrap().count(), 0, "no folder stays behind");
+    let program = mountli(dir.path()).arg("run").stdout(Stdio::null()).spawn();
+    let mut program = program.unwrap();
+    for _ in 0..200 {
+        if server.control.read("/New.txt").is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(server.control.read("/New.txt").unwrap(), "yes");
+    assert!(Command::new("kill").arg(program.id().to_string()).status().unwrap().success());
+    program.wait().unwrap();
+}

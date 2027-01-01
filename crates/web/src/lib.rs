@@ -48,6 +48,10 @@ impl Server {
         Ok(Self { listener, app: App::new(engine, port)?, port })
     }
 
+    pub fn engine(&self) -> Arc<Engine> {
+        self.app.engine.clone()
+    }
+
     /// The address to open. What follows the `#` never leaves the browser, so it is in no log.
     pub fn address(&self) -> String {
         format!("http://127.0.0.1:{}/#{}", self.port, self.app.secret)

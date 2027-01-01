@@ -1,7 +1,20 @@
 // What the engine tells the interface. `crates/engine/src/model.rs` is the other side of this file.
 
 export type Place = "both" | "sending" | "server" | "conflict" | "unreachable";
-export type Provider = "webdav" | "sftp" | "s3";
+export type Provider =
+  | "webdav"
+  | "sftp"
+  | "ftp"
+  | "s3"
+  | "azure"
+  | "gcs"
+  | "swift"
+  | "seafile"
+  | "koofr"
+  | "pcloud"
+  | "dropbox"
+  | "googledrive"
+  | "onedrive";
 export type Kind = "file" | "folder" | "image";
 export type Theme = "system" | "light" | "dark";
 
@@ -16,24 +29,90 @@ export type Event =
 
 export type Activity = { name: string; kind: Kind; place: Place } & Event;
 
+/** `code` stays the same between versions, `message` is for people. */
+export type Problem = { code: string; message: string; detail?: string | null };
+
+/** `mine` is the version of this device, which carries the longer name. */
+export type Conflict = { id: number; mine: string; other: string; at: number };
+
 export type Location = {
   id: string;
   name: string;
   provider: Provider;
   address: string;
+  options: Record<string, string>;
   readOnly: boolean;
+  /** Whether the storage may have earlier versions of a file. */
+  versions: boolean;
+  folder: string | null;
+  paused: boolean;
+  problem: Problem | null;
   place: Place;
-  waiting: { files: number; bytes: number };
-  conflicts: number;
+  waiting: { changes: number; bytes: number };
+  conflicts: Conflict[];
+  refused: { name: string; reason: string }[];
+  deletions: number;
   unreachableSince: number | null;
   space: { used: number; limit: number };
   activity: Activity[];
-  kept: string[];
+  kept: { id: number; name: string; kind: Kind }[];
 };
 
-export type Settings = { theme: Theme };
+export type Form = {
+  name: string;
+  provider: Provider;
+  options: Record<string, string>;
+  secrets: Record<string, string>;
+  /** The number of a login in the browser. The engine keeps what came out of it. */
+  login?: string;
+  readOnly: boolean;
+  limit: number;
+};
 
-export type Overview = { version: string; examples: boolean; settings: Settings; locations: Location[] };
+/** What the engine says about a login in the browser. */
+export type Login =
+  { state: "waiting" } | { state: "done"; user: string | null } | { state: "failed"; problem: Problem };
 
-/** `code` stays the same between versions, `message` is for people. */
-export type Problem = { code: string; message: string };
+export type Entry = {
+  id: number;
+  name: string;
+  kind: Kind;
+  size: number;
+  modified: number;
+  place: Place;
+  kept: boolean;
+};
+
+/** An earlier version of a file. */
+export type Version = { id: string; size: number; modified: number };
+
+export type Listing = { folder: number; way: { id: number; name: string }[]; entries: Entry[] };
+
+export type Settings = {
+  theme: Theme;
+  /** What all locations together may send in a second, in bytes. Zero is no limit. */
+  upload: number;
+  download: number;
+};
+
+/** What is different from system to system. */
+export type Abilities = {
+  /** A person can choose files that always stay on this device. */
+  keep: boolean;
+  /** A location can be disconnected for a while. */
+  pause: boolean;
+  /** Mountli has the copies of the files itself, so a person can say how much space they may take. */
+  limit: boolean;
+};
+
+/** `here`: the browser can lead back to Mountli. `known`: Mountli is registered with these services. */
+export type SignIn = { here: boolean; known: Provider[] };
+
+export type Overview = {
+  version: string;
+  examples: boolean;
+  can: Abilities;
+  settings: Settings;
+  signIn: SignIn;
+  locations: Location[];
+};

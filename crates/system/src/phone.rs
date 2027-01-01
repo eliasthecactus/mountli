@@ -1,0 +1,230 @@
+//! On the iPhone, the Files app shows the folders. The app is often not running, so Apple's extension works with the
+//! files itself. Mountli only tells it which locations there are, and asks it how they are.
+//!
+//! The connection between the two can only be written in Swift. That is the class `MountliPhone` in
+//! `apple/App/Phone.swift`, and this is the other half of it.
+
+// Every call into Swift is unsafe by definition.
+#![allow(unsafe_code)]
+
+use std::{
+    path::PathBuf,
+    ptr::NonNull,
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use block2::{DynBlock, RcBlock};
+use mountli_engine::system::{Desk, HandedOver, Order, Setup, Shown, System};
+use mountli_files::{Answer, Look, Wish};
+use mountli_storage::{Error, Result};
+use objc2::{msg_send, runtime::AnyClass};
+use objc2_foundation::NSString;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::runtime::Handle;
+
+/// iOS has to start the extension first, which then may ask the server.
+const PATIENCE: Duration = Duration::from_secs(50);
+/// How long the interface waits for the first answer about a location.
+const FIRST: Duration = Duration::from_millis(1_500);
+/// How old an answer may be.
+const FRESH: Duration = Duration::from_secs(1);
+/// iOS ends the extension when it likes. Only when it fails this often in a row, something is wrong.
+const FAILURES: u32 = 3;
+
+pub struct Phone;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Reply {
+    Ok(String),
+    Error(String),
+}
+
+/// Asks the part in Swift. Always from a thread that may wait.
+fn ask(question: &Value) -> std::result::Result<String, String> {
+    let class = AnyClass::get(c"MountliPhone").ok_or("this app was built without the part for the Files app")?;
+    let question = NSString::from_str(&question.to_string());
+    let (tell, told) = mpsc::channel();
+    let reply = RcBlock::new(move |answer: NonNull<NSString>| {
+        // SAFETY: Swift hands over a text that is valid as long as the block runs.
+        let _ = tell.send(unsafe { answer.as_ref() }.to_string());
+    });
+    let reply: &DynBlock<dyn Fn(NonNull<NSString>)> = &reply;
+    // SAFETY: the class has this method, `+ask:reply:`, with these types. Swift copies the block and calls it once.
+    let () = unsafe { msg_send![class, ask: &*question, reply: reply] };
+    let answer = told.recv_timeout(PATIENCE).map_err(|_| "iOS does not answer".to_owned())?;
+    match serde_json::from_str(&answer).map_err(|error| error.to_string())? {
+        Reply::Ok(answer) => Ok(answer),
+        Reply::Error(why) => Err(why),
+    }
+}
+
+struct Folder {
+    id: String,
+    path: Arc<OnceLock<PathBuf>>,
+    problem: Arc<OnceLock<String>>,
+    state: State,
+}
+
+impl System for Phone {
+    fn keeps_files(&self) -> bool {
+        true
+    }
+
+    /// Only the Mac lets an app decide this.
+    fn can_keep(&self) -> bool {
+        false
+    }
+
+    /// iOS cannot disconnect a folder, only remove it.
+    fn can_pause(&self) -> bool {
+        false
+    }
+
+    fn hand_over(&self, order: Order<'_>) -> Option<std::result::Result<HandedOver, String>> {
+        let (path, problem) = (Arc::new(OnceLock::new()), Arc::new(OnceLock::new()));
+        let secrets = json!(order.secrets).to_string();
+        let place =
+            json!({ "target": json!(order.target).to_string(), "secrets": secrets, "readOnly": order.read_only });
+        let question = json!({ "what": "show", "id": order.id, "name": order.name, "place": place });
+        let desk = Arc::new(Remote { id: order.id.to_owned(), state: Arc::default() });
+        let (found, wrong, first) = (path.clone(), problem.clone(), desk.clone());
+        // The window does not wait for the Files app.
+        thread::spawn(move || match ask(&question) {
+            Ok(answer) => {
+                let _ = found.set(PathBuf::from(answer));
+                let _ = first.refresh();
+            }
+            Err(why) => {
+                tracing::error!("the Files app does not take a location");
+                let _ = wrong.set(why);
+            }
+        });
+        let shown = Box::new(Folder { id: order.id.to_owned(), path, problem, state: desk.state.clone() });
+        Some(Ok(HandedOver { shown, desk }))
+    }
+
+    fn show(&self, _: Setup<'_>, _: &Handle) -> std::result::Result<Box<dyn Shown>, String> {
+        Err("the files belong to the Files app".to_owned())
+    }
+
+    fn only(&self, ids: &[&str]) {
+        let question = json!({ "what": "only", "ids": ids });
+        if ask(&question).is_err() {
+            tracing::warn!("a folder that is left over in the Files app stays there");
+        }
+    }
+}
+
+impl Shown for Folder {
+    fn folder(&self) -> Option<PathBuf> {
+        self.path.get().filter(|path| !path.as_os_str().is_empty()).cloned()
+    }
+
+    fn problem(&self) -> Option<String> {
+        let wait =
+            "iOS has not switched it on yet. Open the Files app, tap Browse and then Mountli, and choose Turn On.";
+        self.problem.get().cloned().or_else(|| lock(&self.state.0).switched_off.then(|| wait.to_owned()))
+    }
+
+    /// The folder stays in the Files app, also when nobody has Mountli open.
+    fn end(self: Box<Self>) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
+    fn remove(self: Box<Self>) -> std::result::Result<(), String> {
+        ask(&json!({ "what": "remove", "id": self.id })).map(drop)
+    }
+}
+
+/// The files of a location in the extension.
+struct Remote {
+    id: String,
+    state: State,
+}
+
+type State = Arc<(Mutex<Known>, Condvar)>;
+
+#[derive(Default)]
+struct Known {
+    switched_off: bool,
+    look: Option<Look>,
+    at: Option<Instant>,
+    asking: bool,
+    failures: u32,
+    error: Option<Error>,
+}
+
+fn lock(state: &Mutex<Known>) -> MutexGuard<'_, Known> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn wish(id: &str, wish: &Wish) -> Result<Answer> {
+    let here = |why: String| Error::Here(why);
+    let wish = serde_json::to_string(wish).map_err(|error| here(error.to_string()))?;
+    let answer = ask(&json!({ "what": "wish", "id": id, "wish": wish })).map_err(here)?;
+    serde_json::from_str::<Result<Answer>>(&answer).map_err(|error| here(error.to_string()))?
+}
+
+fn refresh(id: &str, state: &(Mutex<Known>, Condvar)) -> Result<Look> {
+    let answer = wish(id, &Wish::Look).and_then(|answer| match answer {
+        Answer::Look(look) => Ok(*look),
+        _ => Err(Error::Here("the parts of Mountli have different versions".to_owned())),
+    });
+    let allowed = ask(&json!({ "what": "allowed", "id": id }));
+    let mut known = lock(&state.0);
+    (known.asking, known.at) = (false, Some(Instant::now()));
+    if let Ok(allowed) = allowed {
+        known.switched_off = allowed == "false";
+    }
+    match &answer {
+        Ok(look) => (known.look, known.error, known.failures) = (Some(look.clone()), None, 0),
+        Err(error) => {
+            known.failures += 1;
+            if known.failures >= FAILURES {
+                (known.look, known.error) = (None, Some(error.clone()));
+            }
+        }
+    }
+    state.1.notify_all();
+    answer
+}
+
+impl Remote {
+    fn refresh(&self) -> Result<Look> {
+        refresh(&self.id, &self.state)
+    }
+}
+
+impl Desk for Remote {
+    /// The interface asks every second, and never waits for more than the first answer.
+    fn look(&self, now: bool) -> Result<Look> {
+        if now {
+            return self.refresh();
+        }
+        let mut known = lock(&self.state.0);
+        if !known.asking && known.at.is_none_or(|at| at.elapsed() > FRESH) {
+            known.asking = true;
+            let (id, state) = (self.id.clone(), self.state.clone());
+            thread::spawn(move || refresh(&id, &state));
+        }
+        if known.look.is_none() && known.error.is_none() {
+            let waiting = self.state.1.wait_timeout_while(known, FIRST, |known| known.look.is_none());
+            known = waiting.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        let late = || Error::Here("the Files app has not answered yet".to_owned());
+        known.look.clone().ok_or_else(|| known.error.clone().unwrap_or_else(late))
+    }
+
+    fn ask(&self, asked: Wish) -> Result<Answer> {
+        let answer = wish(&self.id, &asked)?;
+        if matches!(answer, Answer::Done) {
+            // Whoever has changed something wants to see it.
+            let _ = self.refresh();
+        }
+        Ok(answer)
+    }
+}

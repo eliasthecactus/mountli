@@ -1,15 +1,24 @@
-import { ArrowLeft, Check, Cloud, File, Folder, HardDrive, Image } from "lucide-react";
+import { ArrowLeft, Check, Cloud, FolderOpen, HardDrive, History } from "lucide-react";
 import { useState } from "react";
-import { toLocations } from "../lib/route";
-import { detail, happened, providers, summary, text } from "../lib/text";
-import type { Kind, Location } from "../lib/types";
+import { inApp } from "../lib/engine";
+import { choice, kindOf } from "../lib/providers";
+import { toEdit, toLocations } from "../lib/route";
+import { decide, decideDeletions, openFolder, pause, remove, retry } from "../lib/store";
+import { detail, happened, placeOf, summary, text } from "../lib/text";
+import type { Abilities, Conflict, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
+import { FilesView, icons } from "./FilesView";
 
-const icons: Record<Kind, typeof File> = { file: File, folder: Folder, image: Image };
-const tabs = ["activity", "onThisDevice"] as const;
+const tabs = { activity: text.activity, files: text.files.tab, here: text.onThisDevice } as const;
+type Tab = keyof typeof tabs;
 
-export function LocationView({ location, narrow }: { location: Location; narrow: boolean }) {
-  const [tab, setTab] = useState<(typeof tabs)[number]>("activity");
+type Props = { location: Location; can: Abilities; narrow: boolean };
+
+export function LocationView({ location, can, narrow }: Props) {
+  const [tab, setTab] = useState<Tab>("activity");
+  const [removing, setRemoving] = useState(false);
+  const { id, paused, problem } = location;
+  const all = (Object.keys(tabs) as Tab[]).filter((name) => name !== "here" || can.keep);
   return (
     <article className="page">
       {narrow && (
@@ -20,36 +29,157 @@ export function LocationView({ location, narrow }: { location: Location; narrow:
       <header>
         <h1>{location.name}</h1>
         <p>
-          {providers[location.provider]}, {location.address}
+          {kindOf(location.provider, location.options)}, {location.address}
           {location.readOnly && `, ${text.readOnly.toLowerCase()}`}
         </p>
+        {location.folder && !inApp && <p className="path">{location.folder}</p>}
       </header>
       <div className="summary">
-        <TwoDots place={location.place} big />
+        <TwoDots place={placeOf(location)} big />
         <div>
           <b>{summary(location)}</b>
           <p>{detail(location)}</p>
         </div>
       </div>
+      <div className="buttons">
+        {location.folder && inApp && (
+          <button type="button" className="main" onClick={() => void openFolder(id)}>
+            <FolderOpen aria-hidden /> {text.actions.open}
+          </button>
+        )}
+        {problem?.code === "login" && choice(location.options.preset ?? "")?.browser && (
+          <a className="main" href={toEdit(id)}>
+            {text.login.again}
+          </a>
+        )}
+        {(problem || location.place === "unreachable") && !paused && (
+          <button type="button" onClick={() => void retry(id)}>
+            {text.actions.retry}
+          </button>
+        )}
+        {can.pause && (
+          <button type="button" onClick={() => void pause(id, !paused)}>
+            {paused ? text.actions.resume : text.actions.pause}
+          </button>
+        )}
+        <a href={toEdit(id)}>{text.actions.edit}</a>
+        <button type="button" onClick={() => setRemoving(true)}>
+          {text.actions.remove}
+        </button>
+      </div>
+      {removing && <Removal location={location} onClose={() => setRemoving(false)} />}
+      {location.deletions > 0 && (
+        <section className="notice">
+          <b>{text.deletions.title(location.deletions)}</b>
+          <p>{text.deletions.hint}</p>
+          <div className="buttons">
+            <button type="button" onClick={() => void decideDeletions(id, false)}>
+              {text.deletions.no}
+            </button>
+            <button type="button" onClick={() => void decideDeletions(id, true)}>
+              {text.deletions.yes}
+            </button>
+          </div>
+        </section>
+      )}
+      {location.conflicts.length > 0 && (
+        <section className="notice">
+          <b>{text.conflicts.title}</b>
+          <p>{text.conflicts.hint}</p>
+          {location.conflicts.map((conflict) => (
+            <Decision key={conflict.id} id={id} conflict={conflict} />
+          ))}
+        </section>
+      )}
+      {location.refused.length > 0 && (
+        <section className="notice">
+          <b>{text.refused}</b>
+          <ul>
+            {location.refused.map(({ name, reason }) => (
+              <li key={name}>
+                {name}: {reason}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <fieldset className="tabs" aria-label={location.name}>
-        {tabs.map((name) => (
+        {all.map((name) => (
           <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}>
-            {text[name]}
+            {tabs[name]}
           </button>
         ))}
       </fieldset>
-      {tab === "activity" ? <Recent location={location} /> : <Kept location={location} />}
+      {tab === "activity" && <Recent location={location} />}
+      {tab === "files" && !paused && <FilesView location={location} can={can} />}
+      {tab === "here" && <Kept location={location} can={can} />}
     </article>
   );
 }
 
+function Removal({ location, onClose }: { location: Location; onClose: () => void }) {
+  const [lost, setLost] = useState<string | null>(null);
+  const go = async () => {
+    const problem = await remove(location.id, lost !== null);
+    if (problem?.code === "waiting") setLost(problem.message);
+  };
+  return (
+    <section className="notice" role="alertdialog" aria-label={text.removal.title(location.name)}>
+      <b>{text.removal.title(location.name)}</b>
+      <p>{lost ? text.removal.lost(lost) : text.removal.body}</p>
+      <div className="buttons">
+        <button type="button" onClick={onClose}>
+          {text.removal.no}
+        </button>
+        <button type="button" className="danger" onClick={() => void go()}>
+          {lost ? text.removal.anyway : text.removal.yes}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function Decision({ id, conflict }: { id: string; conflict: Conflict }) {
+  const choose = (choice: "both" | "mine" | "other") => () => void decide(id, conflict.id, choice);
+  return (
+    <div className="decision">
+      <span>{conflict.other.replace(/^\//, "")}</span>
+      <div className="buttons">
+        <button type="button" onClick={choose("both")}>
+          {text.conflicts.both}
+        </button>
+        <button type="button" onClick={choose("mine")}>
+          {text.conflicts.mine}
+        </button>
+        <button type="button" onClick={choose("other")}>
+          {text.conflicts.other}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Recent({ location }: { location: Location }) {
+  if (location.activity.length === 0) {
+    return (
+      <ul className="rows">
+        <li>
+          <History aria-hidden />
+          <span className="names">
+            <b>{text.noActivity}</b>
+            <small>{text.noActivityHint}</small>
+          </span>
+        </li>
+      </ul>
+    );
+  }
   return (
     <ul className="rows">
-      {location.activity.map((activity) => {
+      {location.activity.map((activity, place) => {
         const Icon = icons[activity.kind];
         return (
-          <li key={activity.name}>
+          // biome-ignore lint/suspicious/noArrayIndexKey: two folders can have a file with the same name
+          <li key={`${activity.name} ${place}`}>
             <Icon aria-hidden />
             <span className="names">
               <b>{activity.name}</b>
@@ -63,18 +193,20 @@ function Recent({ location }: { location: Location }) {
   );
 }
 
-function Kept({ location }: { location: Location }) {
+function Kept({ location, can }: { location: Location; can: Abilities }) {
   return (
     <ul className="rows">
-      <li>
-        <HardDrive aria-hidden />
-        <span className="names">
-          <b>{text.used(location.space.used, location.space.limit)}</b>
-          <small>{text.usedHint}</small>
-        </span>
-      </li>
-      {location.kept.map((name) => (
-        <li key={name}>
+      {can.limit && (
+        <li>
+          <HardDrive aria-hidden />
+          <span className="names">
+            <b>{text.used(location.space.used, location.space.limit)}</b>
+            <small>{text.usedHint}</small>
+          </span>
+        </li>
+      )}
+      {location.kept.map(({ id, name }) => (
+        <li key={id}>
           <Check aria-hidden />
           <span className="names">
             <b>{name}</b>

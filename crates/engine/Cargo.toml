@@ -10,13 +10,19 @@ homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+mountli-files.workspace = true
+mountli-storage.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+mountli-testserver.workspace = true
 tempfile = "3"
 
 [lints]

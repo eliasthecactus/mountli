@@ -2,7 +2,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{Activity, Event, Kind, Location, Place, Provider, Space, Waiting};
+use crate::{
+    Activity, Conflict, Entry, Event, Kept, Kind, Listing, Location, Place, Provider, Space, Version, Waiting,
+};
 
 const MB: u64 = 1_000_000;
 const GB: u64 = 1_000 * MB;
@@ -19,10 +21,17 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         name: name.to_owned(),
         provider,
         address: format!("{id}.example.ch"),
+        options: Default::default(),
         read_only: false,
+        versions: matches!(provider, Provider::WebDav | Provider::S3),
+        folder: None,
+        paused: false,
+        problem: None,
         place,
         waiting: Waiting::default(),
-        conflicts: 0,
+        conflicts: Vec::new(),
+        refused: Vec::new(),
+        deletions: 0,
         unreachable_since: None,
         space: Space { used: 0, limit: 20 * GB },
         activity,
@@ -35,13 +44,19 @@ pub fn locations() -> Vec<Location> {
     use Kind::*;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
     let ago = |seconds| now.saturating_sub(seconds);
-    let kept = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    let kept = |kinds: &[(Kind, &str)]| {
+        let number = 1..;
+        number.zip(kinds).map(|(id, (kind, name))| Kept { id, kind: *kind, name: (*name).to_owned() }).collect()
+    };
+    // What the person chose in the catalogue of the interface.
+    let preset = |name: &str| [("preset".to_owned(), name.to_owned())].into();
 
     vec![
         Location {
-            waiting: Waiting { files: 2, bytes: 214 * MB },
+            waiting: Waiting { changes: 2, bytes: 214 * MB },
             space: Space { used: 3_200 * MB, limit: 20 * GB },
-            kept: kept(&["Meeting notes", "Budget 2027.xlsx"]),
+            kept: kept(&[(Folder, "Meeting notes"), (File, "Budget 2027.xlsx")]),
+            options: preset("nextcloud"),
             ..location(
                 "cloud",
                 "Nextcloud",
@@ -57,9 +72,14 @@ pub fn locations() -> Vec<Location> {
             )
         },
         Location {
-            conflicts: 1,
+            conflicts: vec![Conflict {
+                id: 1,
+                mine: "/House/Floor plan (from this device, 31 Dec).dwg".to_owned(),
+                other: "/House/Floor plan.dwg".to_owned(),
+                at: ago(2 * HOUR),
+            }],
             space: Space { used: 1_100 * MB, limit: 20 * GB },
-            kept: kept(&["Scans"]),
+            kept: kept(&[(Folder, "Scans")]),
             ..location(
                 "nas",
                 "NAS at home",
@@ -75,6 +95,7 @@ pub fn locations() -> Vec<Location> {
         },
         Location {
             read_only: true,
+            options: preset("b2"),
             space: Space { used: 40 * MB, limit: 5 * GB },
             ..location(
                 "backups",
@@ -89,10 +110,10 @@ pub fn locations() -> Vec<Location> {
             )
         },
         Location {
-            waiting: Waiting { files: 1, bytes: 12_000 },
+            waiting: Waiting { changes: 1, bytes: 12_000 },
             unreachable_since: Some(ago(45 * MINUTE)),
             space: Space { used: 100 * MB, limit: 5 * GB },
-            kept: kept(&["index.html"]),
+            kept: kept(&[(File, "index.html")]),
             ..location(
                 "web",
                 "Old web server",
@@ -105,4 +126,37 @@ pub fn locations() -> Vec<Location> {
             )
         },
     ]
+}
+
+pub fn versions() -> Vec<Version> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let version =
+        |id: &str, size, hours| Version { id: id.to_owned(), size, modified: now.saturating_sub(hours * HOUR) };
+    vec![version("3", 82_000, 2), version("2", 79_000, 26), version("1", 41_000, 170)]
+}
+
+/// What is in every made-up location.
+pub fn listing() -> Listing {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let entry = |id, kind, name: &str, size, hours, place, kept| Entry {
+        id,
+        name: name.to_owned(),
+        kind,
+        size,
+        modified: now.saturating_sub(hours * HOUR),
+        place,
+        kept,
+    };
+    Listing {
+        folder: 1,
+        way: Vec::new(),
+        entries: vec![
+            entry(2, Kind::Folder, "Meeting notes", 0, 1, Place::Both, true),
+            entry(3, Kind::Folder, "Pictures", 0, 700, Place::Both, false),
+            entry(4, Kind::Image, "Aare bridge.jpg", 4 * MB, 20, Place::Both, false),
+            entry(5, Kind::File, "Budget 2027.xlsx", 84_000, 1, Place::Both, true),
+            entry(6, Kind::File, "Offer Meiringen.docx", 2 * MB, 0, Place::Sending, false),
+            entry(7, Kind::File, "Site photos.zip", 212 * MB, 30, Place::Server, false),
+        ],
+    }
 }

@@ -11,10 +11,13 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"] }
+base64 = "0.23"
 bytes = "1"
 futures-util = { version = "0.3", default-features = false }
+httpdate = "1"
 percent-encoding = "2"
 serde = { workspace = true }
+serde_json.workspace = true
 sha2 = "0.11"
 tokio = { workspace = true, features = ["sync"] }
 

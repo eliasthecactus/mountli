@@ -1,20 +1,46 @@
-//! What a mount needs from storage: list a folder, and read any part of a file. It never holds a whole file, because
-//! on an iPhone there are about 20 MB for everything.
+//! Talks to every kind of storage in the same way: list a folder, read any part of a file, and replace a file so that
+//! the server always has either the complete old one or the complete new one.
+//!
+//! It never holds a whole file in memory, because on an iPhone there are about 20 MB for everything.
 
+#[cfg(target_os = "android")]
+mod certificates;
+mod dal;
+mod error;
+mod ftp;
+mod http;
+mod items;
+mod mark;
+pub mod nextcloud;
+pub mod oauth;
 mod reader;
+mod sftp;
+mod speed;
+mod target;
+mod upload;
+mod versions;
 
 use std::{
     ops::Range,
-    sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant, SystemTime},
+    pin::Pin,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt, TryStreamExt};
-use opendal::{ErrorKind, HttpTransporter, Operator, layers::TimeoutLayer, services::Webdav};
-use opendal_http_transport_reqwest::ReqwestTransport;
+use futures_util::{Stream, StreamExt};
 
+pub use error::{Error, Result};
+pub use mark::Mark;
+pub use oauth::Access;
 pub use reader::Reader;
+pub use speed::Speed;
+pub use target::{Provider, Secrets, Target};
+pub use upload::{Progress, Source};
+pub use versions::Version;
 
 /// No answer for this long means that the server is gone. A program that waits for a file gets its error after twice
 /// this time at the latest, because everything is tried once more.
@@ -22,44 +48,18 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// After that, everything else fails at once for this long. Systems ask again right after an error, and without this
 /// each of those questions would wait for a server that is known to be gone.
 const REST: Duration = Duration::from_secs(3);
+/// The start of every name that Mountli uses for a file that is not complete yet.
+const UNFINISHED: &str = ".mountli-";
+/// Nobody works on an unfinished file for longer than this.
+const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+/// The start of a name for something that left its place for a moment, for example while two files swap their names.
+/// Unlike an unfinished file, it is the only copy, so nobody ever cleans it up.
+pub const AWAY: &str = ".mountli-away-";
+/// Whoever moved it away does not come back. After this time everybody sees it again.
+const LOST: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Error {
-    #[error("There is no such file or folder.")]
-    Absent,
-    #[error("The server does not accept the login.")]
-    Login,
-    #[error("The server refuses this.")]
-    Refused,
-    #[error("The server is not reachable: {0}")]
-    Unreachable(String),
-    #[error("This is not a usable address: {0}")]
-    Address(String),
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
-
-impl From<opendal::Error> for Error {
-    fn from(error: opendal::Error) -> Self {
-        match error.kind() {
-            ErrorKind::NotFound => Self::Absent,
-            ErrorKind::PermissionDenied => Self::Login,
-            ErrorKind::Unsupported => Self::Refused,
-            ErrorKind::ConfigInvalid => Self::Address(error.to_string()),
-            // Everything unknown counts as a server that is gone, never as a file that is gone.
-            _ => Self::Unreachable(error.to_string()),
-        }
-    }
-}
-
-impl From<std::io::Error> for Error {
-    fn from(error: std::io::Error) -> Self {
-        match error.downcast::<opendal::Error>() {
-            Ok(error) => error.into(),
-            Err(error) => Self::Unreachable(error.to_string()),
-        }
-    }
-}
+/// A file on its way from the server.
+pub type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -67,19 +67,71 @@ pub struct Entry {
     pub folder: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// Which version this is. Folders have none.
+    pub mark: Option<Mark>,
 }
 
-/// Who somebody is for a server.
-pub struct Login<'a> {
-    user: &'a str,
-    password: &'a str,
+/// What must be on the server for a change to happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// Nothing with this name.
+    Absent,
+    /// Still this version.
+    Same(Mark),
 }
 
-impl<'a> Login<'a> {
-    /// `None` without a user name: some servers let everybody in.
-    pub fn new(user: &'a str, password: &'a str) -> Option<Self> {
-        (!user.is_empty()).then_some(Self { user, password })
+impl Expect {
+    fn check(&self, found: Result<Entry>) -> Result<()> {
+        match (self, found) {
+            (Self::Absent, Err(Error::Absent)) => Ok(()),
+            (Self::Absent, Ok(_)) => Err(Error::Exists),
+            (Self::Same(mark), Ok(entry)) if entry.mark.as_ref().is_some_and(|found| found.same(mark)) => Ok(()),
+            (Self::Same(_), Ok(_)) => Err(Error::Changed),
+            (_, Err(error)) => Err(error),
+        }
     }
+
+    /// Servers refuse both with the same words: a file that changed, and one that should not be there.
+    fn meant(&self, error: opendal::Error) -> Error {
+        match (self, Error::from(error)) {
+            (Self::Absent, Error::Changed) => Error::Exists,
+            (_, error) => error,
+        }
+    }
+}
+
+/// What keeps Mountli from replacing a newer file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    /// The server refuses it.
+    Server,
+    /// A look right before. A tiny gap remains.
+    Look,
+}
+
+/// Room on the server, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Space {
+    pub free: u64,
+    pub total: u64,
+}
+
+#[derive(Debug)]
+enum Service {
+    Dal(Box<dal::Dal>),
+    Sftp(Box<sftp::Sftp>),
+    Ftp(Box<ftp::Ftp>),
+}
+
+/// Calls the same function of whatever service it is.
+macro_rules! service {
+    ($storage:expr, $name:ident($($argument:expr),*)) => {
+        match $storage.service.as_ref() {
+            Service::Dal(service) => service.$name($($argument),*).await,
+            Service::Sftp(service) => service.$name($($argument),*).await,
+            Service::Ftp(service) => service.$name($($argument),*).await,
+        }
+    };
 }
 
 /// One place with files. Cheap to clone.
@@ -87,34 +139,134 @@ impl<'a> Login<'a> {
 /// Paths start with `/` and are written as people read them, without any encoding.
 #[derive(Clone, Debug)]
 pub struct Storage {
-    operator: Operator,
+    service: Arc<Service>,
     /// When the server last gave no answer.
     gone: Arc<Mutex<Option<Instant>>>,
+    /// Unfinished files that somebody left behind.
+    abandoned: Arc<Mutex<Vec<String>>>,
+    speed: Speed,
 }
 
 impl Storage {
-    pub fn webdav(address: &str, login: Option<Login>) -> Result<Self> {
-        let mut service = Webdav::default().endpoint(address);
-        if let Some(Login { user, password }) = login {
-            service = service.username(user).password(password);
+    /// Prepares everything. Nothing is sent before the first question.
+    pub fn new(target: &Target, secrets: &Secrets) -> Result<Self> {
+        Self::with(target, secrets, &Access::default())
+    }
+
+    /// The same for somebody who can store a login that changes while it is used.
+    pub fn with(target: &Target, secrets: &Secrets, access: &Access) -> Result<Self> {
+        let service = match target.provider {
+            Provider::Sftp => Service::Sftp(Box::new(sftp::Sftp::new(target, secrets)?)),
+            Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
+            _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
+        };
+        Ok(Self {
+            service: Arc::new(service),
+            gone: Arc::default(),
+            abandoned: Arc::default(),
+            speed: access.speed.clone(),
+        })
+    }
+
+    /// Whether a folder moves in one step, with everything in it. Without real folders, every file has to move.
+    pub fn moves_folders(&self) -> bool {
+        match self.service.as_ref() {
+            Service::Dal(service) => service.moves_folders(),
+            Service::Sftp(_) | Service::Ftp(_) => true,
         }
-        // Every location has connections of its own.
-        let client = reqwest::Client::builder().connect_timeout(PATIENCE).pool_max_idle_per_host(2).build();
-        let transport = ReqwestTransport::new(client.map_err(|error| Error::Unreachable(error.to_string()))?);
-        let operator = Operator::new(service)?;
-        let context = operator.base_context().with_http_transport(HttpTransporter::new(transport));
-        let patience = TimeoutLayer::new().with_timeout(PATIENCE).with_io_timeout(PATIENCE);
-        Ok(Self { operator: operator.with_context(context).layer(patience), gone: Arc::default() })
+    }
+
+    pub fn guard(&self) -> Guard {
+        match self.service.as_ref() {
+            Service::Dal(service) => service.guard(),
+            Service::Sftp(_) | Service::Ftp(_) => Guard::Look,
+        }
     }
 
     /// Everything in a folder. Tries once more after a problem with the connection, and only then.
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
         self.rested()?;
-        let answer = match self.list_once(folder).await {
-            Err(Error::Unreachable(_)) => self.list_once(folder).await,
+        let answer = match service!(self, list(folder)) {
+            Err(Error::Unreachable(_)) => service!(self, list(folder)),
+            answer => answer,
+        };
+        let mut entries = self.remember(answer)?;
+        entries.retain(|entry| {
+            let age = || age(&entry.name).unwrap_or_default();
+            let away = entry.name.starts_with(AWAY);
+            let unfinished = !away && entry.name.starts_with(UNFINISHED);
+            if unfinished && !entry.folder && age() > ABANDONED {
+                let path = format!("{}/{}", folder.trim_end_matches('/'), entry.name);
+                self.abandoned.lock().unwrap_or_else(PoisonError::into_inner).push(path);
+            }
+            !unfinished
+                && !(away && age() < LOST)
+                && !entry.name.is_empty()
+                && entry.name != "."
+                && entry.name != ".."
+                && !entry.name.contains('/')
+        });
+        Ok(entries)
+    }
+
+    /// One single file or folder.
+    pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
+        self.rested()?;
+        let answer = match service!(self, look(path, folder)) {
+            Err(Error::Unreachable(_)) => service!(self, look(path, folder)),
             answer => answer,
         };
         self.remember(answer)
+    }
+
+    /// Puts a file onto the server, completely or not at all, and answers with what is there now.
+    ///
+    /// Is never tried again here: after an error, nobody knows whether the server has the new file.
+    pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        progress.restart();
+        self.rested()?;
+        let progress = &progress.within(&self.speed);
+        self.remember(service!(self, replace(file, expect, source, progress)))
+    }
+
+    /// Never replaces anything.
+    pub async fn rename(&self, from: &str, to: &str, folder: bool) -> Result<()> {
+        self.rested()?;
+        self.remember(service!(self, rename(from, to, folder)))
+    }
+
+    /// Only if it is still this version.
+    pub async fn delete_file(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        self.rested()?;
+        self.remember(service!(self, delete_file(file, mark)))
+    }
+
+    /// With everything in it. Whoever calls this has looked before.
+    pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        self.rested()?;
+        self.remember(service!(self, delete_folder(folder)))
+    }
+
+    /// It is fine if the folder exists.
+    pub async fn create_folder(&self, folder: &str) -> Result<()> {
+        self.rested()?;
+        self.remember(service!(self, create_folder(folder)))
+    }
+
+    /// `None` if the server does not say it.
+    pub async fn space(&self) -> Result<Option<Space>> {
+        match self.service.as_ref() {
+            Service::Sftp(service) => service.space().await,
+            Service::Dal(_) | Service::Ftp(_) => Ok(None),
+        }
+    }
+
+    /// Removes unfinished files that were seen while listing and that nobody works on any more.
+    pub async fn sweep(&self) {
+        let found = std::mem::take(&mut *self.abandoned.lock().unwrap_or_else(PoisonError::into_inner));
+        for path in found {
+            let _ = service!(self, delete_file(&path, None));
+        }
     }
 
     fn rested(&self) -> Result<()> {
@@ -132,44 +284,67 @@ impl Storage {
         answer
     }
 
-    async fn list_once(&self, folder: &str) -> Result<Vec<Entry>> {
-        let folder = format!("{}/", folder.trim_end_matches('/'));
-        let mut entries = Vec::new();
-        let mut exists = false;
-        let mut found = self.operator.lister(&folder).await?;
-        while let Some(entry) = found.try_next().await? {
-            // A server lists the folder itself as well.
-            if entry.path().trim_matches('/') == folder.trim_matches('/') {
-                exists = true;
-                continue;
-            }
-            let about = entry.metadata();
-            entries.push(Entry {
-                name: entry.name().trim_end_matches('/').to_owned(),
-                folder: about.is_dir(),
-                size: about.content_length(),
-                modified: about.last_modified().map(Into::into),
-            });
-        }
-        // OpenDAL reports a folder that does not exist as an empty one. Believing that could look like a deletion.
-        if entries.is_empty() && !exists {
-            self.operator.stat(&folder).await?;
-        }
-        Ok(entries)
+    /// A part of a file, piece by piece as it arrives. With a mark, only from this version.
+    pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        Ok(self.slowed(service!(self, stream(file, range.clone(), mark))?))
     }
 
-    /// A part of a file, piece by piece as it arrives.
-    pub async fn stream(
-        &self,
-        file: &str,
-        range: Range<u64>,
-    ) -> Result<impl Stream<Item = Result<Bytes>> + Send + Unpin + use<>> {
-        let reader = self.operator.reader(file).await?;
-        Ok(reader.into_bytes_stream(range).await?.map_err(Error::from).boxed())
+    /// Keeps to the limit for everything that comes from the servers.
+    fn slowed(&self, pieces: Pieces) -> Pieces {
+        let brake = self.speed.down.clone();
+        Box::pin(pieces.then(move |piece| {
+            let brake = brake.clone();
+            async move {
+                if let Ok(piece) = &piece {
+                    brake.turn(piece.len(), || {}).await;
+                }
+                piece
+            }
+        }))
+    }
+
+    /// Earlier versions of a file that the server has kept, the newest first. The one from now is not in the list.
+    pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
+        self.rested()?;
+        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
+        self.remember(service.versions(file).await)
+    }
+
+    /// The content of one of them.
+    pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
+        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
+        Ok(self.slowed(service.version(file, version).await?))
     }
 
     /// For a program that jumps around in a file. See [`Reader`].
-    pub fn open(&self, file: &str, size: u64) -> Reader {
-        Reader::new(self.clone(), file.to_owned(), size)
+    pub fn open(&self, file: &str, size: u64, mark: Option<Mark>) -> Reader {
+        Reader::new(self.clone(), file.to_owned(), size, mark)
     }
+}
+
+/// Something that nobody else uses, and that begins with the time.
+fn unique() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    format!("{time:x}-{:x}-{count}", std::process::id())
+}
+
+/// A name next to this file for what is not complete yet.
+fn beside(file: &str) -> String {
+    let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+    format!("{folder}/{UNFINISHED}{}", unique())
+}
+
+/// A name for something that has to leave its place for a moment.
+pub fn away() -> String {
+    format!("{AWAY}{}", unique())
+}
+
+/// How long ago Mountli chose this name. The time of the file itself says something else: when a person changed it.
+fn age(name: &str) -> Option<Duration> {
+    let name = name.strip_prefix(AWAY).or_else(|| name.strip_prefix(UNFINISHED))?;
+    let [time, _, _] = name.split('-').collect::<Vec<_>>().try_into().ok()?;
+    let time = u64::from_str_radix(time, 16).ok()?;
+    (UNIX_EPOCH + Duration::from_nanos(time)).elapsed().ok()
 }

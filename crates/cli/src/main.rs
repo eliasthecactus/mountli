@@ -1,6 +1,14 @@
 //! Mountli on the command line.
 
-use std::{error::Error, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    io::{IsTerminal, Write},
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
 
 use clap::{Args, Parser, Subcommand};
 #[cfg(windows)]
@@ -9,6 +17,7 @@ use mountli_engine::{APP_ID, Engine, Place};
 #[cfg(target_os = "linux")]
 use mountli_fuse as system;
 use mountli_web::Server;
+use serde_json::{Value, json};
 
 /// Your servers and cloud storage as ordinary folders.
 #[derive(Parser)]
@@ -28,6 +37,42 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Add a location, such as: mountli add Cloud webdav address=https://cloud.example.ch/remote.php/dav/files/anna user=anna
+    Add {
+        #[command(flatten)]
+        data: Data,
+        /// Its name, and the name of its folder
+        name: String,
+        /// webdav, sftp, ftp, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also dropbox,
+        /// googledrive or onedrive
+        provider: String,
+        /// How to reach it, each as name=value. The documentation lists the names for every provider
+        #[arg(value_name = "NAME=VALUE")]
+        options: Vec<String>,
+        /// Sign in on the page of your Nextcloud, of Dropbox, Google or Microsoft, instead of typing a password
+        #[arg(long)]
+        browser: bool,
+        /// Never change anything on the server
+        #[arg(long)]
+        read_only: bool,
+        /// Add it without trying whether it works
+        #[arg(long)]
+        untested: bool,
+    },
+    /// Remove a location from this device. The files on the server stay
+    Remove {
+        #[command(flatten)]
+        data: Data,
+        name: String,
+        /// Also if changes are not on the server yet. They are lost then
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show all locations as folders until Ctrl+C, without a window
+    Run {
+        #[command(flatten)]
+        data: Data,
+    },
     /// Open Mountli in a browser on this computer
     Serve {
         #[command(flatten)]
@@ -35,10 +80,15 @@ enum Command {
         /// The port to listen on, 0 takes any free one
         #[arg(long, default_value_t = 8717)]
         port: u16,
+        /// Only the interface, for a computer where the folders are of no use
+        #[arg(long)]
+        no_folders: bool,
     },
-    /// Show a WebDAV server as a folder, to try whether this works on your system. Read only
+    /// Show a WebDAV server as a folder
     #[cfg(any(target_os = "linux", windows))]
     Mount {
+        #[command(flatten)]
+        data: Data,
         /// The address of the server, such as https://cloud.example.ch/remote.php/dav/files/anna
         address: String,
         /// The folder that shows the files
@@ -67,9 +117,20 @@ impl Data {
         if self.examples {
             return Ok(Engine::with_examples()?);
         }
+        Ok(mountli_system::open(&self.dir()?)?)
+    }
+
+    /// Only to see how things are, without any folder.
+    fn look(self) -> Result<Engine, Box<dyn Error>> {
+        if self.examples {
+            return self.open();
+        }
+        Ok(mountli_system::look(&self.dir()?)?)
+    }
+
+    fn dir(self) -> Result<PathBuf, Box<dyn Error>> {
         let usual = || dirs::data_dir().map(|dir| dir.join(APP_ID));
-        let dir = self.dir.or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?;
-        Ok(Engine::open(&dir)?)
+        Ok(self.dir.or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?)
     }
 }
 
@@ -87,16 +148,23 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
-        Command::Status { data, json } => status(&data.open()?, json),
-        Command::Serve { data, port } => serve(data.open()?, port),
+        Command::Status { data, json } => status(&data.look()?, json),
+        Command::Add { data, name, provider, options, browser, read_only, untested } => {
+            let engine = data.open()?.with_browser();
+            add(&engine, &name, &provider, &options, browser, read_only, untested)
+        }
+        Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
+        Command::Run { data } => keep_running(&data.open()?),
+        Command::Serve { data, port, no_folders } => serve(if no_folders { data.look()? } else { data.open()? }, port),
         #[cfg(any(target_os = "linux", windows))]
-        Command::Mount { address, folder, user } => mount(&address, &folder, &user),
+        Command::Mount { data, address, folder, user } => mount(&data.dir()?, &address, &folder, &user),
         #[cfg(any(target_os = "linux", windows))]
         Command::Unmount { folder } => Ok(system::remove(&folder)?),
     }
 }
 
 fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
+    engine.start()?;
     let overview = engine.overview()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&overview.locations)?);
@@ -109,10 +177,10 @@ fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
     for location in overview.locations {
         let state = match location.place {
             Place::Both => "everything saved".to_owned(),
-            Place::Sending => format!("{} on the way to the server", files(location.waiting.files)),
+            Place::Sending => format!("{} on the way to the server", changes(location.waiting.changes)),
             Place::Server => "everything is on the server".to_owned(),
-            Place::Conflict => format!("{} changed in two places", files(location.conflicts)),
-            Place::Unreachable => format!("not reachable, {} waiting", files(location.waiting.files)),
+            Place::Conflict => format!("{} changed in two places", files(location.conflicts.len() as u32)),
+            Place::Unreachable => format!("not reachable, {} waiting", changes(location.waiting.changes)),
         };
         println!("{:width$}  {state}", location.name);
     }
@@ -123,29 +191,192 @@ fn files(count: u32) -> String {
     if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
 }
 
+fn changes(count: u32) -> String {
+    if count == 1 { "1 change".to_owned() } else { format!("{count} changes") }
+}
+
+/// Passwords never belong on a command line, where every program can read them.
+fn secrets(provider: &str) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
+    if let Ok(password) = std::env::var("MOUNTLI_PASSWORD") {
+        return Ok(BTreeMap::from([("password".to_owned(), password)]));
+    }
+    if !std::io::stdin().is_terminal() {
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password)?;
+        return Ok(BTreeMap::from([("password".to_owned(), password.trim_end_matches(['\r', '\n']).to_owned())]));
+    }
+    let what = match provider {
+        "s3" => "Secret key",
+        "googledrive" => "Client secret",
+        _ => "Password",
+    };
+    Ok(BTreeMap::from([("password".to_owned(), rpassword::prompt_password(format!("{what}: "))?)]))
+}
+
+fn add(
+    engine: &Engine,
+    name: &str,
+    provider: &str,
+    options: &[String],
+    browser: bool,
+    read_only: bool,
+    untested: bool,
+) -> Result<(), Box<dyn Error>> {
+    let mut given = BTreeMap::new();
+    for option in options {
+        let (name, value) = option.split_once('=').ok_or_else(|| format!("{option:?} is not name=value."))?;
+        given.insert(name.to_owned(), value.to_owned());
+    }
+    // Google is the only one of them that wants a secret from a program.
+    let mut secrets = match (browser, provider) {
+        (true, "googledrive") => secrets(provider)?.into_values().map(|secret| ("client".to_owned(), secret)).collect(),
+        (true, _) => BTreeMap::new(),
+        (false, _) => secrets(provider)?,
+    };
+    // A key is a file, and its path may be given like everything else.
+    if let Some(path) = given.remove("key") {
+        secrets.insert("key".to_owned(), std::fs::read_to_string(path)?);
+        if let Some(password) = secrets.remove("password") {
+            secrets.insert("passphrase".to_owned(), password);
+        }
+    }
+    let mut form = json!({
+        "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
+    });
+    if browser {
+        form["login"] = sign_in(engine, &form)?;
+    }
+    if !untested && let Err(error) = engine.call("location.test", json!({ "form": form })) {
+        let Some(key) = error.detail() else { return Err(error.into()) };
+        // The first time, only a person knows whether this is the right server.
+        println!("The server shows this key:\n\n  {key}\n");
+        if !std::io::stdin().is_terminal() {
+            return Err("Add fingerprint=… with this key if it is the right one.".into());
+        }
+        print!("Is this the right server? Type yes: ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if answer.trim() != "yes" {
+            return Err("Nothing was added.".into());
+        }
+        form["options"]["fingerprint"] = json!(key);
+        engine.call("location.test", json!({ "form": form }))?;
+    }
+    engine.call("location.add", json!({ "form": form }))?;
+    println!("Added. It appears as a folder while Mountli runs.");
+    Ok(())
+}
+
+/// Waits until somebody has agreed in a browser. Answers with the number of the login.
+fn sign_in(engine: &Engine, form: &Value) -> Result<Value, Box<dyn Error>> {
+    let begun = engine.call("login.begin", json!({ "form": form }))?;
+    println!(
+        "Open this address in your browser and agree there:\n\n  {}\n",
+        begun["address"].as_str().unwrap_or_default()
+    );
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let state = engine.call("login.state", json!({ "login": begun["login"] }))?;
+        match state["state"].as_str() {
+            Some("waiting") => {}
+            Some("done") => return Ok(begun["login"].clone()),
+            _ => return Err(state["problem"]["message"].as_str().unwrap_or("The login did not work.").into()),
+        }
+    }
+}
+
+fn remove(engine: &Engine, name: &str, force: bool) -> Result<(), Box<dyn Error>> {
+    let locations = engine.overview()?.locations;
+    let location = locations.iter().find(|location| location.name == name || location.id == name);
+    let location = location.ok_or_else(|| format!("There is no location named {name:?}."))?;
+    engine.call("location.remove", json!({ "id": location.id, "force": force }))?;
+    println!("Removed. The files on the server are still there.");
+    Ok(())
+}
+
+#[tokio::main]
+async fn keep_running(engine: &Engine) -> Result<(), Box<dyn Error>> {
+    tokio::task::block_in_place(|| engine.start())?;
+    let mut running = 0;
+    for location in engine.overview()?.locations {
+        match (location.problem, location.folder) {
+            (Some(problem), _) => eprintln!("{}: {}", location.name, problem.message),
+            (None, Some(folder)) => {
+                println!("{}: {folder}", location.name);
+                running += 1;
+            }
+            (None, None) => println!("{}", location.name),
+        }
+    }
+    println!("{running} folders are there. Ctrl+C stops Mountli.");
+    stopped().await;
+    tokio::task::block_in_place(|| engine.end());
+    Ok(())
+}
+
 #[tokio::main]
 async fn serve(engine: Engine, port: u16) -> Result<(), Box<dyn Error>> {
     let server =
         Server::bind(Arc::new(engine), port).await.map_err(|e| format!("Mountli cannot listen on port {port}: {e}"))?;
+    let engine = server.engine();
+    std::thread::spawn(move || engine.start().inspect_err(|error| eprintln!("{error}")));
     println!("Open this address in a browser on this computer:\n\n  {}\n\nCtrl+C stops it.", server.address());
     Ok(server.run(stopped()).await?)
 }
 
 /// Without a way to be stopped by hand, this waits until the process ends.
 async fn stopped() {
+    #[cfg(unix)]
+    if let Ok(mut ended) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        // This is how a service is stopped.
+        tokio::select! {
+            _ = ended.recv() => return,
+            Ok(()) = tokio::signal::ctrl_c() => return,
+        }
+    }
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
     }
 }
 
+/// A short name for the data of one address and user, always the same (FNV-1a).
+#[cfg(any(target_os = "linux", windows))]
+fn number(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |number, byte| (number ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::main]
-async fn mount(address: &str, folder: &std::path::Path, user: &str) -> Result<(), Box<dyn Error>> {
+async fn mount(
+    data: &std::path::Path,
+    address: &str,
+    folder: &std::path::Path,
+    user: &str,
+) -> Result<(), Box<dyn Error>> {
     let password = std::env::var("MOUNTLI_PASSWORD").unwrap_or_default();
-    let storage = mountli_storage::Storage::webdav(address, mountli_storage::Login::new(user, &password))?;
-    // A wrong address or login is said here, not later by an empty folder.
-    storage.list("/").await?;
-    let mount = system::Mount::new(storage, folder, tokio::runtime::Handle::current())?;
+    let storage = {
+        use mountli_storage::{Provider, Secrets, Storage, Target};
+        let target = Target::new(Provider::WebDav, &[("address", address), ("user", user)]);
+        Storage::new(&target, &Secrets::password(&password))?
+    };
+    // A wrong address or login is said here, not later by an empty folder. Without a network, what is here is enough.
+    let data = data.join("mounts").join(format!("{:016x}", number(&format!("{user}@{address}"))));
+    match storage.list("/").await {
+        Err(mountli_storage::Error::Unreachable(why)) if data.exists() => {
+            eprintln!("The server does not answer: {why}")
+        }
+        answer => drop(answer?),
+    }
+    let runtime = tokio::runtime::Handle::current();
+    // Windows itself keeps what was read, so nothing more has to be stored.
+    let options = if cfg!(windows) { (true, 0) } else { (false, mountli_files::Options::default().limit) };
+    let options = mountli_files::Options { system_keeps: options.0, limit: options.1, ..Default::default() };
+    let files = mountli_files::Files::open(&data, storage, options)?;
+    #[cfg(target_os = "linux")]
+    let mount = system::Mount::new(files, "Mountli", folder, false, runtime)?;
+    #[cfg(windows)]
+    let mount = system::Mount::new(files, "Mountli", folder, runtime)?;
     println!("Your files are in {}\n\nCtrl+C stops it.", folder.display());
     stopped().await;
     Ok(tokio::task::spawn_blocking(|| mount.end()).await??)

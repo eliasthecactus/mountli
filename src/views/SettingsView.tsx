@@ -1,11 +1,11 @@
 import { BookOpen, Bug, Code, Info } from "lucide-react";
-import { useEffect, useState } from "react";
-import { inApp } from "../lib/engine";
+import { type FormEvent, useEffect, useState } from "react";
+import { inApp, toProblem } from "../lib/engine";
 import { bytes } from "../lib/format";
 import { links } from "../lib/links";
-import { setSettings, setStartsAtLogin, startsAtLogin } from "../lib/store";
+import { setSettings, setStartsAtLogin, startsAtLogin, writeOut } from "../lib/store";
 import { text } from "../lib/text";
-import type { Overview, Theme } from "../lib/types";
+import type { Hours, Overview, Settings, Theme } from "../lib/types";
 import { Link } from "../ui/Link";
 import { Devices } from "./Door";
 
@@ -81,8 +81,10 @@ export function SettingsView({ overview }: { overview: Overview }) {
               </label>
             ))}
           </div>
+          {(overview.settings.upload > 0 || overview.settings.download > 0) && <Times settings={overview.settings} />}
         </section>
       )}
+      {(atLogin !== null || !inApp) && overview.can.manage && overview.locations.length > 0 && <Moving />}
       {!inApp && <Devices />}
       <section>
         <h2>{text.about}</h2>
@@ -111,5 +113,125 @@ export function SettingsView({ overview }: { overview: Overview }) {
         </ul>
       </section>
     </article>
+  );
+}
+
+const clock = (minutes: number) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+
+/** When the limits count. */
+function Times({ settings }: { settings: Settings }) {
+  const { hours } = settings;
+  const set = (some: Partial<Hours>) => hours && void setSettings({ hours: { ...hours, ...some } });
+  return (
+    <>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={hours !== null}
+          onChange={(event) =>
+            void setSettings({ hours: event.target.checked ? { from: 8 * 60, to: 18 * 60, workdays: true } : null })
+          }
+        />
+        {text.speed.hours}
+      </label>
+      {hours && (
+        <>
+          <div className="pair">
+            {(["from", "to"] as const).map((end) => (
+              <label key={end} className="field">
+                <span>{text.speed[end]}</span>
+                <input
+                  type="time"
+                  value={clock(hours[end])}
+                  onChange={({ target }) => {
+                    const [hour, minute] = target.value.split(":").map(Number);
+                    // Empty while somebody is still typing.
+                    if (target.value) set({ [end]: hour * 60 + minute });
+                  }}
+                />
+              </label>
+            ))}
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={hours.workdays}
+              onChange={(event) => set({ workdays: event.target.checked })}
+            />
+            {text.speed.workdays}
+          </label>
+        </>
+      )}
+    </>
+  );
+}
+
+/** All locations in a file, for another computer. */
+function Moving() {
+  const [logins, setLogins] = useState(inApp);
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [says, setSays] = useState<{ text: string; wrong: boolean } | null>(null);
+  const write = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      const path = await writeOut(logins ? password : undefined);
+      setSays(path ? { text: text.moving.written(path), wrong: false } : null);
+      setPassword("");
+      setAgain("");
+    } catch (reason) {
+      setSays({ text: toProblem(reason).message, wrong: true });
+    }
+  };
+  const ready = !logins || (password.length >= 10 && password === again);
+  return (
+    <section>
+      <h2>{text.moving.title}</h2>
+      <p className="hint">{text.moving.hint}</p>
+      <form onSubmit={(event) => void write(event)}>
+        {inApp ? (
+          <label className="check">
+            <input type="checkbox" checked={logins} onChange={(event) => setLogins(event.target.checked)} />
+            {text.moving.logins}
+          </label>
+        ) : (
+          <p className="hint">{text.moving.withoutLogins}</p>
+        )}
+        {logins && (
+          <>
+            <label className="field">
+              <span>{text.moving.password}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+              <small>{text.moving.passwordHint}</small>
+            </label>
+            <label className="field">
+              <span>{text.moving.again}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={again}
+                onChange={(event) => setAgain(event.target.value)}
+              />
+            </label>
+          </>
+        )}
+        {says && (
+          <p className={says.wrong ? "wrong" : "hint"} role={says.wrong ? "alert" : "status"}>
+            {says.text}
+          </p>
+        )}
+        <div className="buttons">
+          <button type="submit" disabled={!ready}>
+            {text.moving.write}
+          </button>
+        </div>
+      </form>
+    </section>
   );
 }

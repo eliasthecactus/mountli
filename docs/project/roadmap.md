@@ -74,10 +74,10 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 ## Release 0.7: more control
 
-- A schedule for the speed limits
-- Folders and patterns that are never uploaded
-- A folder that is always there completely, for a backup
-- Several computers with the same locations, through a file that you move yourself
+- A schedule for the speed limits. Done.
+- Folders and patterns that are never uploaded. Done.
+- A location that is always there completely, for a backup. Done.
+- Several computers with the same locations, through a file that you move yourself. Done.
 - German, French and Italian
 
 ## Release 0.8: more storage

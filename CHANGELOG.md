@@ -15,11 +15,12 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **A search** for the names of files and folders, in the app, in a browser and on Android.
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive and OneDrive.
 - **A limit for the speed** of uploads and downloads, for all locations together.
+- **More control:** names that are never uploaded, a second copy of everything in a location, limits for the speed only at certain times, and all locations in one file for another computer.
 - **Your files in a browser**, from a NAS or home server: look, download, upload, rename, move and delete, with a password, HTTPS and a list of who is signed in. Mountli does not start for other devices without protection.
 - **Switching is easy:** Mountli takes over bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf`.
 - **Logins are encrypted**, and the key is in the safe of your system.
 - A sign in the menu bar or tray, and a start when you log in.
-- `mountli` on the command line, for servers without a screen: `add`, `remove`, `status`, `run`, `serve` and `password`.
+- `mountli` on the command line, for servers without a screen: `add`, `remove`, `export`, `import`, `status`, `run`, `serve` and `password`.
 - A new documentation and a new icon: a big and a little mountain.
 
 The releases `v0.1.0-dev.1` and `v0.1.0-dev.2` belong to the first Mountli, an app for Apple devices only. It is no longer developed.

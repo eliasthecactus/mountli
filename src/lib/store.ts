@@ -122,6 +122,31 @@ export const used = (draft: Draft) =>
     found: found && { ...found, drafts: found.drafts.filter((each) => each !== draft) },
   }));
 
+/** Adds the locations from the file of another Mountli. Says how many were new, or what is wrong. */
+export async function takeIn(file: string, password?: string): Promise<number | Problem> {
+  const before = useStore.getState().overview?.locations.length ?? 0;
+  changes++;
+  try {
+    const overview = await call<Overview>("locations.import", { text: file, password });
+    useStore.setState({ overview, problem: null });
+    return overview.locations.length - before;
+  } catch (reason) {
+    return toProblem(reason);
+  }
+}
+
+/** Writes all locations into a file. Says where it is, or nothing if the browser takes care of it. */
+export async function writeOut(password?: string): Promise<string | null> {
+  if (inApp) return call<string>("locations.save", { password });
+  const content = await call<string>("locations.export", {});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }));
+  link.download = "Mountli locations.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  return null;
+}
+
 /** Makes an encrypted folder out of an empty one. */
 export const createVault = (form: Form, id: string | null): Promise<Problem | null> =>
   call("vault.create", { form, id }).then(() => null, toProblem);

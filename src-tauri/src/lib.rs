@@ -38,6 +38,8 @@ async fn call(app: AppHandle, name: String, params: Value) -> Result<Value, Valu
                 Ok(state)
             }
             #[cfg(desktop)]
+            "locations.save" => desktop::save_locations(&app, &engine, &params),
+            #[cfg(desktop)]
             "login.start" => desktop::starts_at_login(&app, &params).map_err(|error| problem(&error)),
             _ => engine.call(&name, params).map_err(|error| json!(error)),
         }

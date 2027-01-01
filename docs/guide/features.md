@@ -21,6 +21,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | Files come when you open them, and stay as local copies | Yes |
 | A limit for local copies, and the oldest ones make room | Yes, where Mountli has the copies itself. On Mac, iPhone and Windows, the system decides |
 | **Keep on this device**, for files and whole folders | Yes, except on iPhone, where Apple does not allow it |
+| [Everything on this device](./control#everything-on-this-device), as a second copy | Yes, except on iPhone |
 | **Free up space** for one file | Yes |
 | Changes wait in an outbox, also through a crash or a restart | Yes |
 | New folders, moves and deletions without a network | Yes |
@@ -60,7 +61,9 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 | How much room the server has | Yes, for Nextcloud and WebDAV, SFTP and network shares, if the server says it |
 | [Your files in a browser](/web-client/), from any device | Yes, with a password and HTTPS. A container image to download comes with 0.3 |
 | Light and dark | Yes |
-| A limit for the speed of uploads and downloads | Yes, except on iPhone |
+| A limit for the speed of uploads and downloads, always or [at certain times](./control#a-limit-for-the-speed-and-when) | Yes, except on iPhone |
+| [Names that are never uploaded](./control#names-that-are-never-uploaded) | Yes |
+| [All locations in a file](./control#another-computer) for another computer, with or without the logins | Yes |
 | Updates that install themselves | 0.1 |
 | Statistics, accounts, advertising | Never |
 

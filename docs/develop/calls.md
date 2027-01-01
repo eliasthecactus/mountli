@@ -16,6 +16,8 @@ The interface, the web client and the command line use the engine through one fu
 | `ready` | none | The interface says that it is on the screen. For tests. |
 | `location.test` | `{ "form": Form, "id": "…" }` | Asks the server whether it works, and changes nothing. `id` only for a location that exists. |
 | `vault.create` | `{ "form": Form, "id": "…" }` | Makes an [encrypted folder](#encrypted-folders) out of an empty one. `id` as above. |
+| `locations.export` | `{ "password": "…" }` | Answers with the text of a file that has [all locations](#a-file-with-all-locations) in it. Without `password`, the logins are not in it. |
+| `locations.import` | `{ "text": "…", "password": "…" }` | Adds every location from such a file that is not here yet |
 | `location.add` | `{ "form": Form }` | Adds a location |
 | `location.change` | `{ "id": "…", "form": Form }` | Changes a location. With another folder or bucket it starts from the beginning, and is refused with `waiting` as long as changes for the old one are on their way. |
 | `location.remove` | `{ "id": "…", "force": false }` | Removes a location. With changes that wait, only with `force`. |
@@ -46,14 +48,14 @@ Every call that changes something answers with the new overview, so the interfac
   "version": "0.1.0",
   "examples": true,
   "can": { "keep": true, "pause": true, "limit": true, "manage": true },
-  "settings": { "theme": "system", "upload": 0, "download": 0, "quiet": false },
+  "settings": { "theme": "system", "upload": 0, "download": 0, "hours": null, "quiet": false },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
 }
 ```
 
 - `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies. `manage` is false in a browser that may not change locations and settings.
-- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. With `quiet`, the app on a computer shows no notices of the system. `settings.set` replaces all settings, and what is missing gets its usual value.
+- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. `hours` says when these limits count: `{ "from": 480, "to": 1080, "workdays": true }` in minutes since midnight, or `null` for always. If it ends before it begins, it ends on the next day. With `quiet`, the app on a computer shows no notices of the system. `settings.set` replaces all settings, and what is missing gets its usual value.
 - `signIn.here` says whether the browser can lead back to Mountli. Only then do Dropbox, Google Drive and OneDrive work.
 - `signIn.known` lists the services with which this build is registered. All others need a client ID from the person.
 
@@ -67,9 +69,13 @@ Every call that changes something answers with the new overview, so the interfac
   "secrets": { "password": "…" },
   "login": "3f0c…",
   "readOnly": false,
-  "limit": 20000000000
+  "limit": 20000000000,
+  "never": ["node_modules", "*.iso"],
+  "everything": false
 }
 ```
+
+`never` are names that are [never uploaded](/guide/control#names-that-are-never-uploaded). With `everything`, all files are always on this device as well.
 
 Secrets only go in this direction. For a location that exists, an empty secret means that the old one stays. `login` is the number of a finished login in the browser. What came out of it goes before everything in the form.
 
@@ -102,6 +108,27 @@ Every form can have the secret `vault`, the password of a folder that is encrypt
 | `vault-unusable` | It is a vault that Mountli cannot open or may not create. The message says why. |
 | `damaged` | The content of a file or folder is not what somebody with the password has written |
 
+## A file with all locations
+
+```json
+{
+  "mountli": 1,
+  "locations": [{ "name": "Cloud", "provider": "webdav", "options": {}, "readOnly": false, "limit": 20000000000, "never": [], "everything": false }],
+  "logins": "9f2c…"
+}
+```
+
+`logins` is only there if somebody has asked for it. [How it is encrypted](/security#a-file-for-another-computer). The web server refuses `locations.export` with a password, so that no browser can take the logins away. The app has a call of its own, `locations.save`, which writes the file itself and answers with its place.
+
+| `code` | Means |
+|---|---|
+| `file-unknown` | This is no file of Mountli, or it is damaged |
+| `file-newer` | A newer Mountli has written it |
+| `file-password` | The logins are in it. Ask for the password. |
+| `file-password-wrong` | The wrong password, or somebody has changed the file |
+| `file-password-short` | A new password needs at least 10 signs |
+| `pattern` | One of the names in `never` does not work. The message says why. |
+
 ## Signing in with the browser
 
 1. `login.begin` answers with `{ "login": "3f0c…", "address": "https://…" }`. The engine opens no browser. The web client opens the address itself. In the app, the window only has the number: the call `login.open` of the app asks the engine for the address and opens it.
@@ -123,6 +150,8 @@ What came out of the login never leaves the engine. A login ends after 10 minute
   "address": "cloud.example.ch",
   "options": { "address": "https://cloud.example.ch", "preset": "nextcloud" },
   "readOnly": false,
+  "never": ["node_modules"],
+  "everything": false,
   "folder": "/home/anna/Mountli/Nextcloud",
   "paused": false,
   "problem": null,

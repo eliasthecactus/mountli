@@ -39,6 +39,8 @@ Mountli tries the location before it adds it. For an SFTP server that it does no
 | `key=~/.ssh/id_ed25519` | For SFTP: reads the key from this file. The password is then the one of the key. |
 | `--vault open` | The folder is [encrypted](/storage/encrypted). Mountli asks for its password as well, or takes it from the variable `MOUNTLI_VAULT_PASSWORD`. |
 | `--vault create` | Makes an encrypted folder out of an empty one |
+| `--never node_modules` | Never upload files and folders with this name. Can be given more than once. [Patterns](./control#names-that-are-never-uploaded) |
+| `--everything` | Keep all files on this device as well |
 | `--read-only` | Never change anything on the server |
 | `--untested` | Add it without trying whether it works |
 
@@ -56,6 +58,17 @@ For a Nextcloud, the browser can be on any device, which is handy for a server. 
 ## `mountli remove`
 
 Removes a location from this device. The files on the server stay. If changes are not on the server yet, Mountli refuses. With `--force`, they are lost.
+
+## `mountli export` and `mountli import` {#export}
+
+Writes all locations into a file, and adds them on [another computer](./control#another-computer).
+
+```bash
+mountli export --logins locations.json
+mountli import locations.json
+```
+
+With `--logins`, the logins are in the file as well, encrypted with a password. Mountli asks for it, or takes it from the variable `MOUNTLI_FILE_PASSWORD`. `export` never writes over a file that exists, and `import` skips what is there already.
 
 ## `mountli run`
 

@@ -43,6 +43,10 @@ export type Location = {
   address: string;
   options: Record<string, string>;
   readOnly: boolean;
+  /** Names that are never uploaded, such as `node_modules` or `*.iso`. */
+  never: string[];
+  /** All files are always on this device as well. */
+  everything: boolean;
   /** Whether the storage may have earlier versions of a file. */
   versions: boolean;
   folder: string | null;
@@ -68,6 +72,8 @@ export type Form = {
   login?: string;
   readOnly: boolean;
   limit: number;
+  never: string[];
+  everything: boolean;
 };
 
 /** What the engine says about a login in the browser. */
@@ -95,11 +101,16 @@ export type Listing = { folder: number; way: { id: number; name: string }[]; ent
 /** Something that was found by its name, and where it is. */
 export type Hit = Entry & { folder: number; path: string };
 
+/** A part of every day, in minutes since midnight. If it ends before it begins, it ends on the next day. */
+export type Hours = { from: number; to: number; workdays: boolean };
+
 export type Settings = {
   theme: Theme;
   /** What all locations together may send in a second, in bytes. Zero is no limit. */
   upload: number;
   download: number;
+  /** When these limits count. Without it, always. */
+  hours: Hours | null;
   /** No notices of the system, such as for a conflict. */
   quiet: boolean;
 };

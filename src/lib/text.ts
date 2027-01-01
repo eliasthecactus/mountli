@@ -98,6 +98,10 @@ export const text = {
     optional: "optional",
     unchanged: "Unchanged",
     more: "More",
+    never: "Never upload",
+    neverHint:
+      "Names of files and folders, one on each line. They stay on this device. A * stands for any text. What is on the server already is not affected.",
+    everything: "Keep everything on this device, also what nobody has opened yet. This is a second copy of all files.",
     readOnly: "Read only. Mountli never changes anything on the server.",
     space: "Space on this device",
     spaceHint: "For files that you have opened. Changes and files you keep are not counted.",
@@ -121,7 +125,7 @@ export const text = {
   others: {
     title: "From another program",
     link: "Mountain Duck, Cyberduck or rclone knows them already",
-    hint: "Take over bookmarks from Cyberduck and Mountain Duck (.duck), or the file rclone.conf. Nothing is changed there.",
+    hint: "Take over bookmarks from Cyberduck and Mountain Duck (.duck), the file rclone.conf, or the file of another Mountli. Nothing is changed there.",
     choose: "Choose files",
     found: "Choose one to complete it and to try whether it works.",
   },
@@ -252,6 +256,28 @@ export const text = {
     upload: "Upload",
     download: "Download",
     none: "No limit",
+    hours: "Only at certain times",
+    from: "From",
+    to: "Until",
+    workdays: "Only from Monday to Friday",
+  },
+  moving: {
+    title: "Another computer",
+    hint: "Take all locations with you in one file. The other Mountli reads it under “Add a location”.",
+    logins: "With the logins, encrypted with a password",
+    password: "Password for the file",
+    passwordHint:
+      "At least 10 signs. Without it, nobody can read the logins in the file, and nobody can bring it back.",
+    again: "The same password once more",
+    write: "Save the file",
+    written: (path: string) => `Saved: ${path}`,
+    withoutLogins: "The logins are not in the file, because they never leave through a browser.",
+    locked: "This file needs its password",
+    read: "Add the locations",
+    added: (count: number) =>
+      count === 0
+        ? "All locations in this file are here already."
+        : `${count === 1 ? "1 location is" : `${count} locations are`} new.`,
   },
   notices: "Tell me when a file was changed in two places, or when something needs me",
   atLogin: "Start Mountli with this computer, so that the folders are always there",

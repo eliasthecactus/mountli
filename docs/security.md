@@ -40,6 +40,12 @@ With Nextcloud, Dropbox, Google Drive and OneDrive, you sign in on their own pag
 
 If you enter a key of your own app, its secret goes into the vault as well.
 
+### A file for another computer
+
+[This file](/guide/control#another-computer) only has the logins in it if you ask for that. Argon2id makes a key out of your password, with 64 MB of memory and a salt of its own, so that nobody can try out many passwords quickly. The logins are then encrypted with XChaCha20-Poly1305. The list of the locations is not secret, but it is protected as well: if somebody writes another address into it, the logins do not open any more. Otherwise, your password would go to a server of theirs.
+
+The interface in a browser cannot ask for a file with logins. A browser that somebody has left open must not give all of them away.
+
 ## What Mountli trusts
 
 | | Trusted | Why |

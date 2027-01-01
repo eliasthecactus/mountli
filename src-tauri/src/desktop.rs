@@ -1,6 +1,6 @@
 //! What only computers have: an icon in the menu bar, and folders that stay when the window is closed.
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{error::Error, io::Write, sync::Arc, time::Duration};
 
 use mountli_engine::{Engine, Notices};
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
 
 /// The system starts Mountli with this, and then no window appears.
 const QUIET: &str = "--quiet";
@@ -109,4 +110,27 @@ pub fn starts_at_login(app: &AppHandle, params: &Value) -> Result<Value, Box<dyn
         _ => {}
     }
     Ok(json!(app.autolaunch().is_enabled()?))
+}
+
+/// Writes all locations into a file that another computer can read, and shows it. The window gets only its place.
+pub fn save_locations(app: &AppHandle, engine: &Engine, params: &Value) -> Result<Value, Value> {
+    let content = engine.call("locations.export", params.clone()).map_err(|error| json!(error))?;
+    let wrong = |error: &dyn std::fmt::Display| crate::problem(&error.to_string());
+    let paths = app.path();
+    let folder = crate::own_dir().map_or_else(|| paths.download_dir().or_else(|_| paths.home_dir()), Ok);
+    let folder = folder.map_err(|error| wrong(&error))?;
+    let names = std::iter::once("Mountli locations.json".to_owned())
+        .chain((2..100).map(|number| format!("Mountli locations {number}.json")));
+    for path in names.map(|name| folder.join(name)) {
+        match std::fs::File::create_new(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(wrong(&error)),
+            Ok(mut file) => {
+                file.write_all(content.as_str().unwrap_or_default().as_bytes()).map_err(|error| wrong(&error))?;
+                let _ = app.opener().reveal_item_in_dir(&path);
+                return Ok(json!(path));
+            }
+        }
+    }
+    Err(wrong(&"There are too many of these files already."))
 }

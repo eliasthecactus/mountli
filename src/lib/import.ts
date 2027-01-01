@@ -7,7 +7,12 @@ import { choice } from "./providers";
 
 /** Something that only has to be completed and tried. */
 export type Draft = { id: number; name: string; choice: string; typed: Record<string, string>; note?: string };
-export type Found = { drafts: Draft[]; left: { name: string; why: string }[] };
+export type Found = {
+  drafts: Draft[];
+  left: { name: string; why: string }[];
+  /** Files of another Mountli. They are complete, so the engine takes them as they are. */
+  whole: string[];
+};
 
 type Values = Record<string, string | undefined>;
 /** Nothing if Mountli has no such storage, or a reason why it cannot be used. */
@@ -16,9 +21,14 @@ type Answer = Omit<Draft, "id" | "name"> | string | null;
 let count = 0;
 
 export async function read(files: File[]): Promise<Found> {
-  const found: Found = { drafts: [], left: [] };
+  const found: Found = { drafts: [], left: [], whole: [] };
   for (const file of files) {
-    for (const [name, answer] of await inside(file.name, await file.text())) {
+    const content = await file.text();
+    if (/^\s*\{\s*"mountli"/.test(content)) {
+      found.whole.push(content);
+      continue;
+    }
+    for (const [name, answer] of await inside(file.name, content)) {
       if (answer === null || typeof answer === "string") {
         found.left.push({ name, why: answer ?? "Mountli does not know this kind of storage." });
       } else {

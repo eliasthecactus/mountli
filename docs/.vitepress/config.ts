@@ -50,6 +50,7 @@ export default defineConfig({
           { text: "From another program", link: "/guide/switch" },
           { text: "Changed in two places", link: "/guide/conflicts" },
           { text: "Earlier versions", link: "/guide/versions" },
+          { text: "More control", link: "/guide/control" },
           { text: "Command line", link: "/guide/command-line" },
           { text: "When something does not work", link: "/guide/troubleshooting" },
         ],

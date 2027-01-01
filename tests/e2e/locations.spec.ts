@@ -1,10 +1,12 @@
 // A real location in a real browser, from the form to the last button.
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "./mountli";
+import { expect, program as mountli, test } from "./mountli";
 
 const program = join(process.env.CARGO_TARGET_DIR ?? "target", "debug", "mountli-testserver");
 let server: ChildProcess;
@@ -27,7 +29,7 @@ test("a location is added, looked at, changed and removed", async ({ page, addre
 
   // What does not work is said at once, and nothing that was typed is lost.
   await page.getByLabel("Address").fill("http://127.0.0.1:9");
-  await page.getByLabel("Name", { exact: false }).last().fill("Cloud");
+  await page.getByLabel(/^Name/).fill("Cloud");
   await page.getByRole("button", { name: "Connect" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   const { violations } = await new AxeBuilder({ page }).analyze();
@@ -51,8 +53,12 @@ test("a location is added, looked at, changed and removed", async ({ page, addre
 
   await page.getByRole("link", { name: "Change" }).click();
   await expect(page.getByLabel("Address")).toHaveValue(cloud);
-  await page.getByLabel("Name", { exact: false }).last().fill("Archive");
+  await page.getByLabel(/^Name/).fill("Archive");
   await page.getByLabel(/^Read only/).check();
+  await page.getByLabel(/^Never upload/).fill("a/b");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("alert")).toContainText("no slash");
+  await page.getByLabel(/^Never upload/).fill("node_modules\n*.iso");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("heading", { name: "Archive" })).toBeVisible();
   await expect(page.getByText("read only")).toBeVisible();
@@ -96,6 +102,54 @@ test("a bookmark of another program becomes a location", async ({ page, address 
   await expect(others.getByRole("link")).toHaveCount(0);
 });
 
+test("locations move to another computer in a file", async ({ page, address }) => {
+  const dir = mkdtempSync(join(tmpdir(), "mountli-other-"));
+  const [file, password] = [join(dir, "moving.json"), "correct horse"];
+  const env = {
+    ...process.env,
+    MOUNTLI_DIR: join(dir, "data"),
+    MOUNTLI_KEY_FILE: join(dir, "vault.key"),
+    MOUNTLI_PASSWORD: "secret",
+    MOUNTLI_FILE_PASSWORD: password,
+  };
+  execFileSync(mountli, ["add", "Office", "webdav", `address=${cloud}`, "--never", "*.iso"], { env });
+  execFileSync(mountli, ["export", "--logins", file], { env });
+
+  await page.goto(address);
+  await page.getByRole("link", { name: "Add a location" }).last().click();
+  await page.locator('input[type="file"]').setInputFiles(file);
+  await page.getByLabel("Password for the file").fill("something else");
+  await page.getByRole("button", { name: "Add the locations" }).click();
+  await expect(page.getByRole("alert")).toContainText("not the password");
+  await page.getByLabel("Password for the file").fill(password);
+  await page.getByRole("button", { name: "Add the locations" }).click();
+  await expect(page.getByText("1 location is new.")).toBeVisible();
+  await page.locator('input[type="file"]').setInputFiles([]);
+  await page.evaluate(() => {
+    location.hash = "#/";
+  });
+  await page.getByRole("link", { name: /Office/ }).click();
+  await page.getByRole("link", { name: "Change" }).click();
+  await expect(page.getByLabel(/^Never upload/)).toHaveValue("*.iso");
+
+  // From a browser, the file goes out as well, but without any login.
+  await page.evaluate(() => {
+    location.hash = "#/settings";
+  });
+  const arrives = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save the file" }).click();
+  const written = JSON.parse(readFileSync(await (await arrives).path(), "utf8"));
+  expect(written.locations).toHaveLength(1);
+  expect(written.logins).toBeUndefined();
+  const refused = await page.evaluate(async () => {
+    const body = JSON.stringify({ password: "correct horse" });
+    const headers = { "Content-Type": "application/json" };
+    return (await fetch("/api/call/locations.export", { method: "POST", headers, body })).status;
+  });
+  expect(refused).toBe(403);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("an earlier version of a file comes back", async ({ page, address }) => {
   const send = (method: string, path: string, body?: string, headers = {}) =>
     fetch(`${new URL(cloud).origin}/remote.php${path}`, { method, body, headers });
@@ -108,7 +162,7 @@ test("an earlier version of a file comes back", async ({ page, address }) => {
   await page.getByRole("link", { name: "Add a location" }).last().click();
   await page.getByRole("link", { name: "WebDAV" }).click();
   await page.getByLabel("Address").fill(`${new URL(cloud).origin}/remote.php/dav/files/bea`);
-  await page.getByLabel("Name", { exact: false }).last().fill("Cloud");
+  await page.getByLabel(/^Name/).fill("Cloud");
   await page.getByRole("button", { name: "Connect" }).click();
   await page.getByRole("button", { name: "Files" }).click();
 
@@ -153,7 +207,8 @@ test("an encrypted folder is created, and opened only with its password", async 
   await expect(create).toBeDisabled();
   await notice.getByLabel("The same password once more").fill("a public password");
   await create.click();
-  await expect(page.getByText("Everything is on the server")).toBeVisible();
+  // The key is made of the password on purpose slowly, and here without optimisation.
+  await expect(page.getByText("Everything is on the server")).toBeVisible({ timeout: 20_000 });
 
   await fill("another password");
   await expect(page.getByRole("alert")).toHaveText("The password of the encrypted folder is wrong.");

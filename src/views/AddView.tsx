@@ -1,10 +1,10 @@
 import { ArrowLeft, Cloud, Database, Server } from "lucide-react";
-import type { ChangeEvent } from "react";
+import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import { type Choice, choice, choices, type Group } from "../lib/providers";
 import { toChoice, toDraft, toLocations } from "../lib/route";
-import { takeOver, useStore } from "../lib/store";
+import { takeIn, takeOver, useStore } from "../lib/store";
 import { text } from "../lib/text";
-import type { Abilities, SignIn } from "../lib/types";
+import type { Abilities, Problem, SignIn } from "../lib/types";
 import { FormView } from "./FormView";
 
 const groups: Group[] = ["clouds", "servers", "buckets"];
@@ -67,6 +67,49 @@ export function AddView({ chosen, draft, can, signIn }: Props) {
   );
 }
 
+/** The file of another Mountli. Only if the logins are in it, somebody has to say something. */
+function Whole({ file }: { file: string }) {
+  const [answer, setAnswer] = useState<number | Problem | null>(null);
+  const [password, setPassword] = useState("");
+  useEffect(() => void takeIn(file).then(setAnswer), [file]);
+  if (answer === null) return null;
+  if (typeof answer === "number") return <p>{text.moving.added(answer)}</p>;
+  if (!answer.code.startsWith("file-password"))
+    return (
+      <p className="wrong" role="alert">
+        {answer.message}
+      </p>
+    );
+  const send = (event: FormEvent) => {
+    event.preventDefault();
+    void takeIn(file, password).then(setAnswer);
+  };
+  return (
+    <form className="notice" onSubmit={send}>
+      <b>{text.moving.locked}</b>
+      <label className="field">
+        <span>{text.moving.password}</span>
+        <input
+          type="password"
+          autoComplete="off"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+        />
+      </label>
+      {answer.code !== "file-password" && (
+        <p className="wrong" role="alert">
+          {answer.message}
+        </p>
+      )}
+      <div className="buttons">
+        <button type="submit" className="main" disabled={!password}>
+          {text.moving.read}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /** Takes over what Cyberduck, Mountain Duck or rclone know already. */
 function Others({ works }: { works: (each: Choice) => boolean }) {
   const found = useStore((state) => state.found);
@@ -87,6 +130,9 @@ function Others({ works }: { works: (each: Choice) => boolean }) {
       </div>
       {found && (
         <div aria-live="polite">
+          {found.whole.map((file) => (
+            <Whole key={file} file={file} />
+          ))}
           {found.drafts.length > 0 && <p>{text.others.found}</p>}
           <ul>
             {found.drafts.map((each) => {

@@ -255,6 +255,7 @@ final class FileProvider: NSObject, NSFileProviderReplicatedExtension {
         return switch code {
         case "absent", "unknown": NSFileProviderError(.noSuchItem)
         case "login", "fingerprint", "address": NSFileProviderError(.notAuthenticated)
+        case "vault-password", "vault-empty", "vault-missing", "vault-unusable": NSFileProviderError(.notAuthenticated)
         case "unreachable", "asleep": NSFileProviderError(.serverUnreachable)
         case "cancelled": CocoaError(.userCancelled)
         case "stays": staysHere

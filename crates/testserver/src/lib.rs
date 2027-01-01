@@ -39,6 +39,19 @@ const PIECE: u64 = 64 * 1024;
 const PATH: &AsciiSet =
     &CONTROLS.add(b' ').add(b'"').add(b'#').add(b'%').add(b'<').add(b'>').add(b'?').add(b'`').add(b'&');
 
+/// A password for one test. It is another one every time.
+///
+/// # Panics
+/// If the system has no random numbers.
+pub fn password() -> String {
+    let mut bytes = [0; 12];
+    getrandom::fill(&mut bytes).expect("random numbers");
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
 /// What goes wrong with the next request that changes something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -67,6 +80,8 @@ pub struct Control {
     history: Mutex<Vec<String>>,
     sent: AtomicU64,
     listed: AtomicUsize,
+    /// What is free and what is used, if the server says it.
+    room: Mutex<Option<(u64, u64)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,6 +92,11 @@ impl Control {
     /// From now on, new versions get marks that are not good enough for a comparison by the server.
     pub fn only_weak_marks(&self) {
         lock(&self.files).weak = true;
+    }
+
+    /// From now on, the server says how much room there is, in bytes.
+    pub fn limit(&self, free: u64, used: u64) {
+        *lock(&self.room) = Some((free, used));
     }
 
     /// Somebody else writes a file.
@@ -177,6 +197,7 @@ impl TestServer {
             history: Mutex::default(),
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
+            room: Mutex::default(),
         });
         let router = Router::new()
             .route("/control/silent", post(|State(c): State<Arc<Control>>| async move { c.fall_silent() }))
@@ -412,18 +433,18 @@ fn list(control: &Control, path: &str, node: &Node, deep: bool) -> Response {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:oc="http://owncloud.org/ns">"#,
     );
-    describe(&mut xml, path, node);
+    describe(&mut xml, path, node, *lock(&control.room));
     if deep && node.is_none() {
         control.listed.fetch_add(1, Ordering::Relaxed);
         for (path, node) in lock(&control.files).children(path) {
-            describe(&mut xml, path, node);
+            describe(&mut xml, path, node, None);
         }
     }
     xml.push_str("</D:multistatus>");
     (StatusCode::MULTI_STATUS, [(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml).into_response()
 }
 
-fn describe(xml: &mut String, path: &str, node: &Node) {
+fn describe(xml: &mut String, path: &str, node: &Node, room: Option<(u64, u64)>) {
     let address = utf8_percent_encode(path, PATH);
     let end = if node.is_none() && path != "/" { "/" } else { "" };
     let kind = match node {
@@ -436,10 +457,15 @@ fn describe(xml: &mut String, path: &str, node: &Node) {
             file.number
         ),
     };
+    let room = room.map_or_else(String::new, |(free, used)| {
+        format!(
+            "<D:quota-available-bytes>{free}</D:quota-available-bytes><D:quota-used-bytes>{used}</D:quota-used-bytes>"
+        )
+    });
     let time = date(node.as_ref().map_or(1_798_718_400, |file| file.modified));
     let _ = write!(
         xml,
-        "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}\
+        "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}{room}\
          <D:getlastmodified>{time}</D:getlastmodified></D:prop>\
          <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
     );

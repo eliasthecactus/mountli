@@ -26,6 +26,17 @@ pub enum Error {
     /// The first connection, or somebody is in between. Only a person can decide that.
     #[error("The server shows the key {0}. Is this the right server?")]
     Fingerprint(String),
+    /// The server is fine with the login, but the folder on it is encrypted with another password.
+    #[error("The password of the encrypted folder is wrong.")]
+    Password,
+    /// There should be an encrypted folder. A new one may only be created where nothing else is.
+    #[error("There is no encrypted folder here.")]
+    NoVault { empty: bool },
+    #[error("This encrypted folder cannot be used: {0}.")]
+    Vault(String),
+    /// Somebody changed the encrypted content without the key, or a part of it is missing.
+    #[error("The encrypted content is damaged.")]
+    Damaged,
     #[error("This device has a problem: {0}")]
     Here(String),
 }
@@ -43,6 +54,11 @@ impl Error {
             Self::Unreachable(_) => "unreachable",
             Self::Address(_) => "address",
             Self::Fingerprint(_) => "fingerprint",
+            Self::Password => "vault-password",
+            Self::NoVault { empty: true } => "vault-empty",
+            Self::NoVault { empty: false } => "vault-missing",
+            Self::Vault(_) => "vault-unusable",
+            Self::Damaged => "damaged",
             Self::Here(_) => "here",
         }
     }
@@ -65,6 +81,9 @@ impl From<opendal::Error> for Error {
         match error.kind() {
             ErrorKind::NotFound => Self::Absent,
             ErrorKind::ConditionNotMatch => Self::Changed,
+            // The file ends before the part that was asked for, so it is not the one that somebody saw.
+            ErrorKind::RangeNotSatisfied => Self::Changed,
+            ErrorKind::Unexpected if text.contains("reader got too little data") => Self::Changed,
             ErrorKind::AlreadyExists => Self::Exists,
             ErrorKind::PermissionDenied if !text.contains("status: 403") => Self::Login,
             ErrorKind::PermissionDenied if LOGIN.iter().any(|name| text.contains(name)) => Self::Login,

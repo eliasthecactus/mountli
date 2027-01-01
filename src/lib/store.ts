@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { type Draft, type Found, read } from "./import";
 import { parse, type Route, toLocation, toLocations } from "./route";
-import type { Form, Hit, Listing, Login, Overview, Problem, Settings, Version } from "./types";
+import type { Form, Hit, Listing, Login, Overview, Problem, Room, Settings, Version } from "./types";
 
 type Store = {
   overview: Overview | null;
@@ -75,6 +75,8 @@ export const free = (id: string, file: number) => change("files.free", { id, fil
 export const list = (id: string, folder: number | null) => call<Listing>("files.list", { id, folder });
 export const find = (id: string, words: string) => call<Hit[]>("files.find", { id, text: words });
 export const versions = (id: string, file: number) => call<Version[]>("files.versions", { id, file });
+/** Nothing if the server does not say it. */
+export const room = (id: string) => call<Room | null>("files.space", { id });
 /** Fails where it was asked for, because the reason is about this one file. */
 export const restore = (id: string, file: number, version: string) =>
   call<Overview>("files.restore", { id, file, version });
@@ -119,6 +121,10 @@ export const used = (draft: Draft) =>
   useStore.setState(({ found }) => ({
     found: found && { ...found, drafts: found.drafts.filter((each) => each !== draft) },
   }));
+
+/** Makes an encrypted folder out of an empty one. */
+export const createVault = (form: Form, id: string | null): Promise<Problem | null> =>
+  call("vault.create", { form, id }).then(() => null, toProblem);
 
 /** Starts a login in the browser. `address` is the page for it. */
 export const beginLogin = (form: Form, id: string | null) =>

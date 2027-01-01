@@ -42,6 +42,28 @@ fn a_location_is_added_shown_and_removed() {
 }
 
 #[test]
+fn an_encrypted_folder_is_created_and_opened() {
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let add = |name: &str, password: &str, how: &[&str]| {
+        let mut command = mountli(dir.path());
+        command.args(["add", name, "webdav", &address]).args(how).env("MOUNTLI_VAULT_PASSWORD", password);
+        command.output().unwrap()
+    };
+    // An empty folder is only encrypted if somebody says so.
+    assert!(!add("Secret", "a public password", &["--vault", "open"]).status.success());
+    assert!(server.control.all().is_empty());
+    let added = add("Secret", "a public password", &["--vault", "create"]);
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    assert!(server.control.read("/vault.cryptomator").is_some());
+    let wrong = add("Again", "another password", &["--vault", "open"]);
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("password of the encrypted folder is wrong"));
+    assert!(add("Again", "a public password", &["--vault", "open"]).status.success());
+    let status = String::from_utf8(run(dir.path(), &["status", "--json"]).stdout).unwrap();
+    assert!(status.contains("Secret") && status.contains("Again") && !status.contains("public password"));
+}
+
+#[test]
 fn a_location_that_does_not_work_is_not_added() {
     let dir = tempfile::tempdir().unwrap();
     for options in [&["webdav", "address=http://127.0.0.1:9"][..], &["sftp"], &["floppy"], &["webdav", "address"]] {

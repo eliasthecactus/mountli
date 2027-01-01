@@ -77,7 +77,7 @@ async fn a_folder_moves_although_the_program_ends() {
         if storage.moves_folders() {
             continue;
         }
-        for stop in [0, 60, 150, 300, 500, 900] {
+        for stop in [0, 60, 90, 120, 150, 180, 210, 300, 500, 900] {
             let top = format!("moves {} {stop}", std::process::id());
             a_folder_arrives_completely(&server, &storage, &top, Duration::from_millis(stop)).await;
             storage.delete_folder(&format!("/{top}")).await.unwrap();

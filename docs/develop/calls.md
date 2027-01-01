@@ -101,14 +101,24 @@ The stored login only belongs to the server it was entered for. If the address o
 
 ## Encrypted folders
 
-Every form can have the secret `vault`, the password of a folder that is encrypted with Cryptomator. The location then has the option `vault` with the value `cryptomator`, which says that it is one and nothing else. It stays when the password gets lost.
+Every form can have the secret `vault`, the password of an encrypted folder. The location then has the option `vault` with its format, `cryptomator` or `rclone`. Without it, a new one is `cryptomator`, and one that is changed keeps its format and its settings. The option stays when the password gets lost.
+
+Only the format of rclone has more:
+
+| Name | |
+|---|---|
+| `vaultSalt` | A secret: the second password. Whoever sends a new `vault` has to send this one again as well, otherwise there is none from then on. |
+| `vaultNames` | `off` if the names of files are not encrypted |
+| `vaultFolders` | `off` if only the names of folders are not encrypted |
+| `vaultEncoding` | `base64` if the names are not written in `base32` |
+| `vaultSuffix` | The ending of files whose names are not encrypted. `.bin` without it, and `none` for no ending |
 
 | `code` | Means |
 |---|---|
 | `vault-password` | The password is wrong or missing. The login of the server was fine, otherwise it is `login`. |
-| `vault-empty` | The folder is empty. Ask the person, and then call `vault.create` with the same form. |
+| `vault-empty` | The folder is empty. Ask the person, and then call `vault.create` with the same form. For rclone, an empty folder stays like this, so do not call `location.test` after it. |
 | `vault-missing` | There is something else in this folder, and no vault |
-| `vault-unusable` | It is a vault that Mountli cannot open or may not create. The message says why. |
+| `vault-unusable` | It is an encrypted folder that Mountli cannot open or may not create. The message says why. |
 | `damaged` | The content of a file or folder is not what somebody with the password has written |
 
 ## A file with all locations

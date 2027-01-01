@@ -39,6 +39,13 @@ pub fn encrypted(server: &TestServer, direct: bool) -> Storage {
     storage_with(server, direct, vault())
 }
 
+/// The same in the format of rclone.
+pub fn encrypted_by_rclone(server: &TestServer, direct: bool) -> Storage {
+    let mut secrets = vault();
+    secrets.0.insert("vaultSalt".to_owned(), "a second public password".to_owned());
+    storage_as(server, direct, secrets, "rclone")
+}
+
 /// The same for somebody who only knows the address of the server.
 pub fn encrypted_at(address: &str) -> Storage {
     Storage::new(&Target::new(Provider::WebDav, &[("address", address)]), &vault()).unwrap()
@@ -51,6 +58,10 @@ fn vault() -> Secrets {
 }
 
 fn storage_with(server: &TestServer, direct: bool, secrets: Secrets) -> Storage {
+    storage_as(server, direct, secrets, "")
+}
+
+fn storage_as(server: &TestServer, direct: bool, secrets: Secrets, format: &str) -> Storage {
     let start = if direct { "remote.php/dav" } else { "" };
     if direct {
         for folder in ["/remote.php", "/remote.php/dav"] {
@@ -60,7 +71,7 @@ fn storage_with(server: &TestServer, direct: bool, secrets: Secrets) -> Storage 
         }
     }
     let address = format!("{}/{start}", server.address().trim_end_matches('/'));
-    Storage::new(&Target::new(Provider::WebDav, &[("address", &address)]), &secrets).unwrap()
+    Storage::new(&Target::new(Provider::WebDav, &[("address", &address), ("vault", format)]), &secrets).unwrap()
 }
 
 pub fn device(server: &TestServer) -> Device {

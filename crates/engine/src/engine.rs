@@ -6,7 +6,10 @@ use std::{
 };
 
 use mountli_files::{Answer, Choice, Files, Never, Wish};
-use mountli_storage::{Access, Provider, Secrets, Speed, Storage, Target, VAULT, oauth::Keeper};
+use mountli_storage::{
+    Access, CRYPTOMATOR, Provider, RCLONE, Secrets, Speed, Storage, Target, VAULT, VAULT_OPTIONS, VAULT_SALT,
+    oauth::Keeper,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -375,8 +378,8 @@ impl Engine {
         let mut secrets = Secrets(given.map(|(name, value)| (name.clone(), value.clone())).collect());
         let options = form.options.iter().map(|(name, value)| (name.clone(), value.trim().to_owned()));
         let mut options: BTreeMap<_, _> = options.filter(|(_, value)| !value.is_empty()).collect();
-        // The password of an encrypted folder is no login, so a login in the browser does not replace it.
-        let mut password = secrets.0.remove(VAULT);
+        // The passwords of an encrypted folder are no login, so a login in the browser does not replace them.
+        let mut passwords = [VAULT, VAULT_SALT].map(|name| secrets.0.remove(name));
         if let Some(number) = &form.login {
             let known = self.logins.result(number, form.provider)?;
             options.extend(known.options);
@@ -387,9 +390,19 @@ impl Engine {
         let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
         if let Some(old) = old {
             let mut known = lock(&self.vault).get(&old.id)?;
-            let stored = known.0.remove(VAULT);
+            let [stored, second] = [VAULT, VAULT_SALT].map(|name| known.0.remove(name));
             if target.may_use_login_of(&old.target) {
-                password = password.or(stored);
+                // Both belong together. Whoever types the first one again also says whether there is a second one.
+                if passwords[0].is_none() {
+                    passwords = [stored, passwords[1].take().or(second)];
+                }
+                if target.get(VAULT).is_empty() {
+                    for name in VAULT_OPTIONS.into_iter().chain([VAULT]) {
+                        target.options.extend(
+                            old.target.options.get_key_value(name).map(|(name, value)| (name.clone(), value.clone())),
+                        );
+                    }
+                }
                 if form.login.is_none() {
                     for (name, value) in known.0 {
                         secrets.0.entry(name).or_insert(value);
@@ -399,17 +412,31 @@ impl Engine {
                 return Err(Error::Again);
             }
         }
+        let [password, second] = passwords;
         if let Some(password) = password {
             // Says even without the password that the names on the server are encrypted.
-            target.options.insert(VAULT.to_owned(), "cryptomator".to_owned());
+            target.options.entry(VAULT.to_owned()).or_insert_with(|| CRYPTOMATOR.to_owned());
             secrets.0.insert(VAULT.to_owned(), password);
+        }
+        if target.get(VAULT) == RCLONE {
+            secrets.0.extend(second.map(|second| (VAULT_SALT.to_owned(), second)));
+        } else {
+            target.options.retain(|name, _| !VAULT_OPTIONS.contains(&name.as_str()));
         }
         Ok((target, secrets))
     }
 
     /// Asks the server whether this location works. Changes nothing.
     fn test(&self, form: &Form, id: Option<&str>) -> Result<()> {
-        self.ask_server(form, id, PATIENCE, async |storage| storage.list("/").await.map(drop))
+        let typed = [VAULT, VAULT_SALT].iter().any(|name| form.secrets.get(*name).is_some_and(|text| !text.is_empty()));
+        let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
+        let same =
+            old.is_some_and(|old| self.complete(form, id).is_ok_and(|(target, _)| target.same_files(&old.target)));
+        // An empty folder cannot tell whether a password of rclone is right. Somebody has to hear that once.
+        self.ask_server(form, id, PATIENCE, async |storage| match same && !typed {
+            true => storage.list("/").await.map(drop),
+            false => storage.test().await,
+        })
     }
 
     /// Turns an empty folder on the server into an encrypted one. The location itself is not stored yet.
@@ -1006,6 +1033,86 @@ mod tests {
         later["secrets"] = json!({ "vault": password });
         assert_eq!(code(engine.call("location.test", json!({ "id": id, "form": later }))), "login-again");
         assert_eq!(other.control.listed(), 0);
+    }
+
+    #[test]
+    fn a_folder_in_the_format_of_rclone_keeps_its_passwords_and_settings() {
+        let (password, second) = (mountli_testserver::password(), mountli_testserver::password());
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let code = |answer: Result<Value>| json!(answer.unwrap_err())["code"].clone();
+        let mut form = secret_form(&server, &password);
+        form["secrets"]["vaultSalt"] = json!(second);
+        form["options"]["vault"] = json!("rclone");
+        form["options"]["vaultFolders"] = json!("off");
+        // Nothing in an empty folder can tell whether the passwords are right. That stays so, and is no obstacle.
+        for call in ["location.test", "vault.create", "location.test"] {
+            let answer = engine.call(call, json!({ "form": form }));
+            match call {
+                "vault.create" => assert_eq!(answer.unwrap(), Value::Null),
+                _ => assert_eq!(code(answer), "vault-empty"),
+            }
+        }
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        for password in [&password, &second] {
+            assert!(!added.to_string().contains(password), "{added}");
+        }
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let stored = || {
+            let (store, secrets) = (lock(&engine.state), lock(&engine.vault).get(&id).unwrap());
+            let target = store.store.location(&id).unwrap().target;
+            let options = ["vault", "vaultFolders"].map(|name| target.get(name).to_owned());
+            (options, ["vault", "vaultSalt"].map(|name| secrets.get(name).to_owned()))
+        };
+        let both = || [password.clone(), second.clone()];
+        assert_eq!(stored(), (["rclone".to_owned(), "off".to_owned()], both()));
+
+        // Somebody changes the name later and types no password again. The form may say the settings again, or not.
+        for options in [form["options"].clone(), json!({ "address": server.address() })] {
+            let mut later = form.clone();
+            later["secrets"] = json!({});
+            later["options"] = options;
+            let answer = engine.call("location.test", json!({ "id": id, "form": later }));
+            assert!(answer.is_ok(), "the folder is still empty, and nobody has to hear that again: {answer:?}");
+            engine.call("location.change", json!({ "id": id, "form": later })).unwrap();
+            assert_eq!(stored(), (["rclone".to_owned(), "off".to_owned()], both()));
+        }
+
+        let files = engine.files(&id).unwrap();
+        drop(files.create_folder(Files::ROOT, "Taxes").unwrap());
+        drop(files.create_file(Files::ROOT, "Letter.txt").unwrap());
+        let sealed = |path: &String| path.len() == 27 && !path.contains("Letter");
+        for _ in 0..200 {
+            if server.control.all().keys().any(sealed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let there = server.control.all();
+        assert!(there.contains_key("/Taxes") && there.keys().any(sealed), "{there:?}");
+
+        // Whoever types the first password again also says whether there is a second one.
+        let test = |secrets: Value| {
+            let mut later = form.clone();
+            later["secrets"] = secrets;
+            engine.call("location.test", json!({ "id": id, "form": later }))
+        };
+        test(json!({ "vaultSalt": second })).unwrap();
+        test(json!({ "vault": password, "vaultSalt": second })).unwrap();
+        assert_eq!(code(test(json!({ "vault": password }))), "vault-password");
+        assert_eq!(code(test(json!({ "vaultSalt": "another" }))), "vault-password");
+        // Another server hears nothing that was written with the passwords.
+        drop(files);
+        let other = TestServer::empty().unwrap();
+        form["options"]["address"] = json!(other.address());
+        form["secrets"] = json!({ "password": "secret" });
+        engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        assert_eq!(stored().1, [String::new(), String::new()]);
+        // The settings of rclone mean nothing for Cryptomator.
+        form["secrets"] = json!({ "password": "secret", "vault": password, "vaultSalt": second });
+        form["options"]["vault"] = json!("cryptomator");
+        engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        assert_eq!(stored(), (["cryptomator".to_owned(), String::new()], [password.clone(), String::new()]));
     }
 
     #[test]

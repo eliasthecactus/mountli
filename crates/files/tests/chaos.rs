@@ -9,9 +9,9 @@ use std::{
     time::Duration,
 };
 
-use common::{Device, device_on, encrypted, on_server, on_storage, storage};
+use common::{Device, device_on, encrypted, encrypted_by_rclone, on_server, on_storage, storage};
 use mountli_files::{Files, Options};
-use mountli_storage::AWAY;
+use mountli_storage::{AWAY, Storage};
 use mountli_testserver::{Fault, TestServer};
 
 /// The same numbers for the same seed.
@@ -68,13 +68,33 @@ struct World {
     over: BTreeSet<String>,
     log: Vec<String>,
     direct: bool,
-    encrypted: bool,
+    format: Format,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Plain,
+    Cryptomator,
+    Rclone,
+}
+
+impl Format {
+    fn open(self, server: &TestServer, direct: bool) -> Storage {
+        match self {
+            Self::Plain => storage(server, direct),
+            Self::Cryptomator => encrypted(server, direct),
+            Self::Rclone => encrypted_by_rclone(server, direct),
+        }
+    }
 }
 
 impl World {
     async fn there(&self) -> Vec<(String, String)> {
         // Somebody who knows nothing of what the devices remember.
-        if self.encrypted { on_storage(&encrypted(&self.server, self.direct)).await } else { on_server(&self.server) }
+        match self.format {
+            Format::Plain => on_server(&self.server),
+            format => on_storage(&format.open(&self.server, self.direct)).await,
+        }
     }
 
     /// The text in a file, if the device can say it and has no other one by now. Reading takes time, and whoever
@@ -190,21 +210,20 @@ impl World {
     }
 }
 
-async fn run(seed: u64, secret: bool) {
+async fn run(seed: u64, format: Format) {
     let direct = seed % 2 == 0;
     let server = TestServer::empty().unwrap();
     // Nobody looks at the server on its own account. This way the test knows what a person has seen.
     let options = Options { quiet: Duration::from_millis(5), fresh: Duration::from_secs(600), ..Options::default() };
-    let connect = || if secret { encrypted(&server, direct) } else { storage(&server, direct) };
-    let (first, second) = (connect(), connect());
-    if secret {
+    let (first, second) = (format.open(&server, direct), format.open(&server, direct));
+    if format != Format::Plain {
         first.create_vault().await.unwrap();
     }
     let mut one = device_on(&server, first, options.clone());
     let two = device_on(&server, second, options);
     let dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (count, saved, over, log) = (0, BTreeSet::new(), BTreeSet::new(), Vec::new());
-    let mut world = World { server, dice, count, saved, over, log, direct, encrypted: secret };
+    let mut world = World { server, dice, count, saved, over, log, direct, format };
     for _ in 0..90 {
         for (name, device) in [("one", &one), ("two", &two)] {
             world.act(name, device).await;
@@ -276,16 +295,21 @@ async fn heal(world: &World, one: &Device, two: &Device) -> Option<String> {
 
 #[test]
 fn whatever_happens_nothing_gets_lost() {
-    run_all(32, false);
+    run_all(32, Format::Plain);
 }
 
 #[test]
 fn nothing_gets_lost_in_an_encrypted_folder() {
     // Windows needs many seconds for each of them. Whoever changes `vault.rs` asks for more with `SEEDS=240`.
-    run_all(8, true);
+    run_all(8, Format::Cryptomator);
 }
 
-fn run_all(usual: u64, secret: bool) {
+#[test]
+fn nothing_gets_lost_in_a_folder_of_rclone() {
+    run_all(8, Format::Rclone);
+}
+
+fn run_all(usual: u64, format: Format) {
     let number = |name: &str| std::env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
     let seeds: Vec<u64> = match number("SEED") {
         Some(seed) => vec![seed],
@@ -299,7 +323,7 @@ fn run_all(usual: u64, secret: bool) {
                 for seed in mine {
                     // One thread: between looking and changing, nothing else happens.
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                    let work = std::panic::AssertUnwindSafe(|| runtime.block_on(run(seed, secret)));
+                    let work = std::panic::AssertUnwindSafe(|| runtime.block_on(run(seed, format)));
                     if std::panic::catch_unwind(work).is_err() {
                         failed.push(seed);
                     }

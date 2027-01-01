@@ -74,16 +74,17 @@ mod tests {
     fn only_the_right_password_fits_and_nobody_can_read_it() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!exists(dir.path()));
-        assert!(set(dir.path(), "too short").is_err());
+        let (right, next) = (crate::random().unwrap(), crate::random().unwrap());
+        assert!(set(dir.path(), &right[..SHORTEST - 1]).is_err());
         assert!(!exists(dir.path()));
-        set(dir.path(), "twelve signs and more").unwrap();
-        assert!(fits(dir.path(), "twelve signs and more").unwrap());
-        for wrong in ["", "twelve signs and mor", "Twelve signs and more", &"x".repeat(5_000)] {
+        set(dir.path(), &right).unwrap();
+        assert!(fits(dir.path(), &right).unwrap());
+        for wrong in ["", &right[1..], &right.to_uppercase(), &right.repeat(100)] {
             assert!(!fits(dir.path(), wrong).unwrap());
         }
         let stored = fs::read_to_string(place(dir.path())).unwrap();
-        assert!(stored.contains("$argon2id$") && !stored.contains("twelve"));
-        set(dir.path(), "another long password").unwrap();
-        assert!(!fits(dir.path(), "twelve signs and more").unwrap());
+        assert!(stored.contains("$argon2id$") && !stored.contains(&right));
+        set(dir.path(), &next).unwrap();
+        assert!(!fits(dir.path(), &right).unwrap());
     }
 }

@@ -457,6 +457,8 @@ form {
   background: var(--page);
   color: inherit;
   font: inherit;
+  /* Room for the label above it and the hint below, when the page scrolls to it. */
+  scroll-margin-block: 30px;
 }
 .field textarea {
   resize: vertical;

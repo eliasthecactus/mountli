@@ -49,7 +49,7 @@ servers='
 if [ "${1:-}" = all ]; then
   docker run --detach --name mountli-test-s3 -p 127.0.0.1:8731:9000 \
     -e MINIO_ROOT_USER=mountli -e MINIO_ROOT_PASSWORD=public-password \
-    quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z server /data >/dev/null
+    minio/minio:RELEASE.2025-04-22T22-12-26Z server /data >/dev/null
   docker run --detach --name mountli-test-azure -p 127.0.0.1:8732:10000 \
     mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck >/dev/null
   docker run --detach --name mountli-test-gcs -p 127.0.0.1:8733:8733 \

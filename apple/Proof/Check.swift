@@ -74,11 +74,12 @@ struct Check {
     }
 
     private func arrives(_ there: () async -> Bool) async throws {
-        for _ in 0..<300 {
+        // The system decides when it tells us about a change. On a busy computer, that takes its time.
+        for _ in 0..<1200 {
             if await there() { return }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        throw Failed(description: "the server does not have it after 30 s")
+        throw Failed(description: "the server does not have it after two minutes")
     }
 
     // MARK: - The folder

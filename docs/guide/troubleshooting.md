@@ -49,6 +49,12 @@ Open the location in Mountli. It says what it is waiting for:
 
 You changed the address or the user of a location. Mountli does not send the stored password to a new place, so enter it again.
 
+## “Changes are not on the server yet”
+
+You want to remove a location, or to give it another folder or bucket, while something is still on its way. Files, new names, new folders and deletions all count. Wait until the location says that everything is saved, and try again.
+
+With another folder, a location starts from the beginning: Mountli forgets the local copies of the old one and what you had marked with **Keep on this device**. Your files on the server stay as they are.
+
 ## The window stays empty on Linux
 
 Some graphics drivers have trouble with the web view of the system. Start Mountli once like this:

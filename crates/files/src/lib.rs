@@ -162,7 +162,8 @@ pub struct Status {
     pub link: Link,
     /// Since when this is so.
     pub since: SystemTime,
-    pub waiting_files: usize,
+    /// Files and folders that are new, changed, moved or deleted here, and the server does not know it yet.
+    pub waiting_changes: usize,
     pub waiting_bytes: u64,
     /// Deletions that wait for a yes.
     pub asked_deletions: usize,
@@ -1377,7 +1378,7 @@ impl Core {
         let saved = self.saved.iter().filter_map(|(id, time)| Some(past(self.db.get(*id).ok()?, *time)));
         Ok(Status {
             link: self.link.clone(),
-            waiting_files: waiting.len(),
+            waiting_changes: waiting.len() + self.elsewhere()?,
             waiting_bytes: waiting.iter().map(|row| row.size).sum(),
             asked_deletions: self.asked,
             transfers,
@@ -1394,9 +1395,34 @@ impl Core {
     /// Files that are on their way to the server, without those that stay here.
     fn waiting(&self) -> Result<Vec<Row>> {
         let mut rows = self.db.waiting()?;
-        rows.retain(|row| row.there.is_some() || !names::stays_here(&row.name));
+        rows.retain(|row| row.there.is_some() || !self.stays_here(row).unwrap_or(false));
         rows.retain(|row| self.db.alive(row.id).unwrap_or(false));
         Ok(rows)
+    }
+
+    /// How many others are new, moved or deleted here. Deletions that wait for a yes have a number of their own.
+    fn elsewhere(&self) -> Result<usize> {
+        let mut count = 0;
+        for row in self.db.elsewhere()? {
+            let waits = match row.parent {
+                None => self.asked == 0 && !self.replaced(&row)?,
+                Some(_) if row.changed() && !row.folder => false,
+                Some(_) => self.db.alive(row.id)? && !self.stays_here(&row)?,
+            };
+            count += usize::from(waits);
+        }
+        Ok(count)
+    }
+
+    /// Whether this or a folder around it never goes to the server, such as the trash of Linux.
+    fn stays_here(&self, row: &Row) -> Result<bool> {
+        let stays = |row: &Row| row.there.is_none() && row.id != ROOT && names::stays_here(&row.name);
+        let (mut found, mut above) = (stays(row), row.parent);
+        while let Some(id) = above.filter(|_| !found) {
+            let row = self.db.get(id)?;
+            (found, above) = (stays(&row), row.parent);
+        }
+        Ok(found)
     }
 
     fn unfinished(&self) -> Result<bool> {

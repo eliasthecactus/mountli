@@ -48,7 +48,7 @@ export type Location = {
   paused: boolean;
   problem: Problem | null;
   place: Place;
-  waiting: { files: number; bytes: number };
+  waiting: { changes: number; bytes: number };
   conflicts: Conflict[];
   refused: { name: string; reason: string }[];
   deletions: number;

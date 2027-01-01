@@ -316,7 +316,7 @@ impl Device {
                 _ => {
                     let status = place.files.status().ok()?;
                     let sent = status.transfers.iter().map(|transfer| transfer.done).sum();
-                    Some((place.id.clone(), status.waiting_files, status.waiting_bytes, sent))
+                    Some((place.id.clone(), status.waiting_changes, status.waiting_bytes, sent))
                 }
             }
         };

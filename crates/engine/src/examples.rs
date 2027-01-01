@@ -53,7 +53,7 @@ pub fn locations() -> Vec<Location> {
 
     vec![
         Location {
-            waiting: Waiting { files: 2, bytes: 214 * MB },
+            waiting: Waiting { changes: 2, bytes: 214 * MB },
             space: Space { used: 3_200 * MB, limit: 20 * GB },
             kept: kept(&[(Folder, "Meeting notes"), (File, "Budget 2027.xlsx")]),
             options: preset("nextcloud"),
@@ -110,7 +110,7 @@ pub fn locations() -> Vec<Location> {
             )
         },
         Location {
-            waiting: Waiting { files: 1, bytes: 12_000 },
+            waiting: Waiting { changes: 1, bytes: 12_000 },
             unreachable_since: Some(ago(45 * MINUTE)),
             space: Space { used: 100 * MB, limit: 5 * GB },
             kept: kept(&[(File, "index.html")]),

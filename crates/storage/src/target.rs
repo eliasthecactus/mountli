@@ -54,6 +54,9 @@ impl Secrets {
     }
 }
 
+/// The options that say which files of a server belong to a location.
+const PLACE: [&str; 4] = ["folder", "bucket", "container", "library"];
+
 impl Target {
     pub fn new(provider: Provider, options: &[(&str, &str)]) -> Self {
         let options = options.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
@@ -93,9 +96,14 @@ impl Target {
     /// Whether the login of the other one would get to the same server in the same way. Otherwise it must not be used:
     /// whoever can change an address could read the password that way.
     pub fn may_use_login_of(&self, other: &Self) -> bool {
-        const INSIDE: [&str; 6] = ["folder", "bucket", "container", "library", "fingerprint", "preset"];
-        let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !INSIDE.contains(&name.as_str()));
+        let inside = |name: &str| PLACE.contains(&name) || ["fingerprint", "preset"].contains(&name);
+        let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !inside(name));
         self.provider == other.provider && names.all(|name| self.get(name) == other.get(name))
+    }
+
+    /// Whether both show the same files. A server with a new address still has them, but another folder has others.
+    pub fn same_files(&self, other: &Self) -> bool {
+        self.provider == other.provider && PLACE.iter().all(|name| self.get(name) == other.get(name))
     }
 
     /// Whether the storage may have earlier versions of a file. Some have to be told first that they should keep them.

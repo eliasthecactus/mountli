@@ -109,10 +109,6 @@ impl Target {
 
     /// Whether the storage may have earlier versions of a file. Some have to be told first that they should keep them.
     pub fn keeps_versions(&self) -> bool {
-        // Of an encrypted file, the server has earlier versions, and nobody asks for them yet.
-        if !self.get(VAULT).is_empty() {
-            return false;
-        }
         match self.provider {
             Provider::S3 | Provider::Gcs => true,
             Provider::WebDav => self.get("address").contains(crate::versions::FILES),

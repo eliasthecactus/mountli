@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, sync::LazyLock};
 
+use futures_util::TryStreamExt;
 use mountli_storage::{Entry, Error, Expect, Progress, Provider, Result, Secrets, Source, Storage, Target};
 use mountli_testserver::{Fault, TestServer, password};
 
@@ -416,4 +417,46 @@ async fn accents_are_written_like_in_cryptomator() {
     storage.create_folder(long).await.unwrap();
     put(&storage, &format!("{long}/{}", &long[1..]), &Expect::Absent, "two").await.unwrap();
     assert_eq!(get(&storage, &format!("{short}{short}")).await.unwrap(), b"two");
+}
+
+/// The server keeps the encrypted files, and every one of them has another key.
+#[tokio::test]
+async fn an_earlier_version_can_be_read() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["", "/dav", "/dav/files", "/dav/files/bea"] {
+        server.control.create_folder(&format!("/remote.php{folder}"));
+    }
+    let address = format!("{}/remote.php/dav/files/bea", server.address());
+    let target = Target::new(Provider::WebDav, &[("address", &address), ("vault", "cryptomator")]);
+    assert!(target.keeps_versions());
+    let mut secrets = Secrets::default();
+    secrets.0.insert("vault".to_owned(), PASSWORD.clone());
+    let storage = Storage::new(&target, &secrets).unwrap();
+    storage.create_vault().await.unwrap();
+    storage.create_folder("/Plans").await.unwrap();
+
+    let long = format!("/Plans/{}.txt", "long ".repeat(40));
+    for path in ["/Plans/a.txt", &long] {
+        let contents = [vec![b'1'; 5], vec![b'2'; 70_000], Vec::new(), vec![b'3'; 32_768]];
+        let mut expect = Expect::Absent;
+        for content in &contents {
+            expect = Expect::Same(put(&storage, path, &expect, content.clone()).await.unwrap().mark.unwrap());
+        }
+        let found = storage.versions(path).await.unwrap();
+        assert_eq!(found.iter().map(|version| version.size).collect::<Vec<_>>(), [0, 70_000, 5]);
+        for (version, content) in found.iter().zip(contents[..3].iter().rev()) {
+            let pieces: Vec<_> = storage.version(path, version).await.unwrap().try_collect().await.unwrap();
+            assert!(pieces.concat() == *content, "{}", version.size);
+        }
+    }
+
+    // The folder has another name now, but on the server the files in it are still in the same place.
+    storage.rename("/Plans", "/Old plans", true).await.unwrap();
+    assert_eq!(storage.versions("/Old plans/a.txt").await.unwrap().len(), 3);
+    assert_eq!(storage.versions("/Plans/a.txt").await, Err(Error::Absent));
+
+    // Apache keeps none, encrypted or not.
+    let (_server, plain) = vault().await;
+    put(&plain, "/a.txt", &Expect::Absent, "text").await.unwrap();
+    assert!(matches!(plain.versions("/a.txt").await, Err(Error::Refused(_))));
 }

@@ -57,7 +57,7 @@ fn names(mut entries: Vec<Entry>) -> Vec<String> {
 
 /// Everything once more in an encrypted folder. Nothing may be different there.
 async fn check_encrypted(server: Server) {
-    let Server { name, mut target, mut secrets, .. } = server;
+    let Server { name, mut target, mut secrets, versions } = server;
     if target.provider == Provider::Sftp {
         let Err(Error::Fingerprint(found)) = Storage::new(&target, &secrets).unwrap().list("/").await else {
             panic!("the key was not compared")
@@ -81,7 +81,7 @@ async fn check_encrypted(server: Server) {
     secrets.0.insert("vault".to_owned(), "another public password".to_owned());
     assert_eq!(Storage::new(&target, &secrets).unwrap().list("/").await, Err(Error::Password), "{name}");
     secrets.0.insert("vault".to_owned(), "a public password".to_owned());
-    check(Server { name: format!("{name}, encrypted"), target, secrets, versions: false }).await;
+    check(Server { name: format!("{name}, encrypted"), target, secrets, versions }).await;
     assert_eq!(names(plain.list(&folder).await.unwrap()), ["d", "masterkey.cryptomator", "vault.cryptomator"]);
     plain.delete_folder(&folder).await.unwrap();
 }

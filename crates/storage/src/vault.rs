@@ -27,7 +27,7 @@ use self::{
     keys::{Config, Key},
     names::{NORMAL, Names, SHORT},
 };
-use crate::{Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, away};
+use crate::{Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, Version, away};
 
 const CONFIG: &str = "/vault.cryptomator";
 const LOCKED: &str = "/masterkey.cryptomator";
@@ -304,6 +304,14 @@ impl Vault {
         size: Option<u64>,
     ) -> BoxFuture<'a, Result<Pieces>> {
         self.read(file, range, mark, size).boxed()
+    }
+
+    pub fn versions<'a>(&'a self, file: &'a str) -> BoxFuture<'a, Result<Vec<Version>>> {
+        self.find_versions(file).boxed()
+    }
+
+    pub fn version<'a>(&'a self, file: &'a str, version: &'a Version) -> BoxFuture<'a, Result<Pieces>> {
+        self.read_version(file, version).boxed()
     }
 
     pub fn replace<'a>(
@@ -977,6 +985,42 @@ impl Vault {
             flow.key = Some(self.keep(open, file, mark, &header)?);
         }
         Ok(flow)
+    }
+
+    async fn place_of(&self, open: &Open, file: &str) -> Result<String> {
+        let (around, name) = split(file).ok_or(Error::Absent)?;
+        let id = self.id(open, around, TRUST, TRUST).await?;
+        Ok(self.spot(open, &id, name, false).await?.file())
+    }
+
+    async fn find_versions(&self, file: &str) -> Result<Vec<Version>> {
+        let open = self.opened().await?;
+        let found = self.inner.versions(&self.place_of(&open, file).await?).await?;
+        // No encrypted file has just any size. Something else was there once.
+        let plain = |version: Version| Some(Version { size: open.config.combo.plain(version.size)?, ..version });
+        Ok(found.into_iter().filter_map(plain).collect())
+    }
+
+    async fn read_version(&self, file: &str, version: &Version) -> Result<Pieces> {
+        let open = self.opened().await?;
+        let combo = open.config.combo;
+        let sealed = Version { size: combo.sealed(version.size), ..version.clone() };
+        let pieces = self.inner.version(&self.place_of(&open, file).await?, &sealed).await?;
+        let mut flow = Flow {
+            pieces: Some(pieces),
+            missing: sealed.size,
+            waiting: BytesMut::new(),
+            key: None,
+            number: 0,
+            whole: combo.piece(),
+            skip: 0,
+            count: version.size,
+        };
+        // Every version has a key of its own.
+        let header = flow.take(combo.header()).await?;
+        flow.key = Some(Arc::new(FileKey::open(&open.key, combo, &header)?));
+        let next = |mut flow: Flow| async move { Ok(flow.next().await?.map(|piece| (piece, flow))) };
+        Ok(stream::try_unfold(flow, next).boxed())
     }
 
     fn keep(&self, open: &Open, file: &str, mark: Option<&Mark>, header: &[u8]) -> Result<Arc<FileKey>> {

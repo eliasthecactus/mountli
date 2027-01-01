@@ -344,14 +344,22 @@ impl Storage {
     /// Earlier versions of a file that the server has kept, the newest first. The one from now is not in the list.
     pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
         self.rested()?;
-        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
-        self.remember(service.versions(file).await)
+        let answer = match self.service.as_ref() {
+            Service::Dal(service) => service.versions(file).await,
+            Service::Vault(service) => service.versions(file).await,
+            _ => Err(versions::none()),
+        };
+        self.remember(answer)
     }
 
     /// The content of one of them.
     pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
-        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
-        Ok(self.slowed(service.version(file, version).await?))
+        let pieces = match self.service.as_ref() {
+            Service::Dal(service) => service.version(file, version).await,
+            Service::Vault(service) => service.version(file, version).await,
+            _ => Err(versions::none()),
+        };
+        Ok(self.slowed(pieces?))
     }
 
     /// The same for somebody who knows the size of the file.

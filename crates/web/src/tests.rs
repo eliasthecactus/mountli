@@ -1,4 +1,4 @@
-use std::{net::Ipv4Addr, path::Path as FilePath};
+use std::{net::Ipv4Addr, path::Path as FilePath, sync::LazyLock};
 
 use axum::{
     body::{Body, Bytes},
@@ -12,7 +12,8 @@ use tower::ServiceExt;
 
 use super::*;
 
-const PASSWORD: &str = "a long enough password";
+/// A new one at every run.
+static PASSWORD: LazyLock<String> = LazyLock::new(|| random().unwrap());
 
 fn examples(options: Options) -> App {
     let site = options.site().unwrap();
@@ -20,7 +21,7 @@ fn examples(options: Options) -> App {
 }
 
 fn public(data: &FilePath) -> Options {
-    password::set(data, PASSWORD).unwrap();
+    password::set(data, &PASSWORD).unwrap();
     let address = Some("https://files.example.ch".to_owned());
     Options { address, data: Some(data.to_owned()), ..Options::local(0) }
 }
@@ -142,7 +143,7 @@ fn nothing_that_others_can_reach_starts_without_protection() {
     let data = Some(dir.path().to_owned());
     let mut options = Options { address, data, ..Options::local(0) };
     assert!(why(&options).contains("mountli password"));
-    password::set(dir.path(), PASSWORD).unwrap();
+    password::set(dir.path(), &PASSWORD).unwrap();
     assert!(options.site().is_ok(), "a proxy on the same computer");
     options.listen = everywhere();
     assert!(why(&options).contains("--certificate"));
@@ -166,7 +167,7 @@ async fn a_password_opens_the_public_address_and_guessing_gets_slow() {
     let sign = json_of(send(&app, outside(request(Method::GET, "/api/session", None, ""), "192.0.2.1")).await).await;
     assert_eq!(sign, json!({ "signedIn": false, "password": true }));
 
-    let answer = enter(PASSWORD, "192.0.2.1").await;
+    let answer = enter(&PASSWORD, "192.0.2.1").await;
     assert_eq!(answer.status(), StatusCode::NO_CONTENT);
     let set = answer.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(set.starts_with("__Host-mountli=") && set.contains("; Secure") && !set.contains("Domain"), "{set}");
@@ -178,19 +179,20 @@ async fn a_password_opens_the_public_address_and_guessing_gets_slow() {
         assert_eq!(enter("a wrong password", "192.0.2.1, 192.0.2.66").await.status(), StatusCode::UNAUTHORIZED);
     }
     // What somebody writes in front of the address that the proxy has seen does not help.
-    let answer = enter(PASSWORD, "192.0.2.77, 192.0.2.66").await;
+    let answer = enter(&PASSWORD, "192.0.2.77, 192.0.2.66").await;
     assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(answer.headers().contains_key(header::RETRY_AFTER));
-    assert_eq!(enter(PASSWORD, "192.0.2.77").await.status(), StatusCode::NO_CONTENT, "others are not affected");
+    assert_eq!(enter(&PASSWORD, "192.0.2.77").await.status(), StatusCode::NO_CONTENT, "others are not affected");
 
-    password::set(dir.path(), "another long password").unwrap();
+    let next = random().unwrap();
+    password::set(dir.path(), &next).unwrap();
     let overview = send(&app, outside(post("/api/call/overview", Some(&known), &json!({})), "192.0.2.1")).await;
     assert_eq!(overview.status(), StatusCode::UNAUTHORIZED, "a new password ends what the old one has opened");
-    assert_eq!(enter(PASSWORD, "192.0.2.1").await.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(enter("another long password", "192.0.2.1").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(enter(&PASSWORD, "192.0.2.1").await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(enter(&next, "192.0.2.1").await.status(), StatusCode::NO_CONTENT);
 
     // Not even with the right name, because this computer is no exception.
-    let answer = send(&app, post("/api/session", None, &json!({ "password": PASSWORD }))).await;
+    let answer = send(&app, post("/api/session", None, &json!({ "password": *PASSWORD }))).await;
     assert_eq!(answer.status(), StatusCode::FORBIDDEN);
 }
 

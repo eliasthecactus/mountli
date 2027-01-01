@@ -23,6 +23,8 @@ pub enum Provider {
     Dropbox,
     GoogleDrive,
     OneDrive,
+    /// A folder of this computer.
+    Local,
 }
 
 /// Everything about a storage that is not secret. It may be written to the disk as it is.
@@ -134,6 +136,7 @@ impl Target {
             Provider::Dropbox => "dropbox.com".to_owned(),
             Provider::GoogleDrive => "drive.google.com".to_owned(),
             Provider::OneDrive => "onedrive.com".to_owned(),
+            Provider::Local => self.get("folder").to_owned(),
         }
     }
 }

@@ -15,7 +15,8 @@ type Props = { chosen: string | null; draft: number | null; can: Abilities; sign
 /** First what kind of storage it is, then how to reach it. */
 export function AddView({ chosen, draft, can, signIn }: Props) {
   const drafts = useStore((state) => state.found?.drafts);
-  const works = (each: Choice) => signIn.here || each.browser !== "service";
+  const works = (each: Choice) =>
+    (signIn.here || each.browser !== "service") && (can.local || each.provider !== "local");
   const found = chosen ? choice(chosen) : undefined;
   if (found && works(found))
     return (

@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "android")]
 mod certificates;
+mod cloud;
 mod dal;
 mod drive;
 mod dropbox;
@@ -13,6 +14,7 @@ mod ftp;
 mod google;
 mod http;
 mod items;
+mod local;
 mod locks;
 mod mark;
 pub mod nextcloud;
@@ -138,6 +140,7 @@ enum Service {
     Sftp(Box<sftp::Sftp>),
     Ftp(Box<ftp::Ftp>),
     Smb(Box<smb::Smb>),
+    Local(local::Local),
     /// On top of one of the others.
     Vault(Box<vault::Vault>),
 }
@@ -150,6 +153,7 @@ macro_rules! service {
             Service::Sftp(service) => service.$name($($argument),*).await,
             Service::Ftp(service) => service.$name($($argument),*).await,
             Service::Smb(service) => service.$name($($argument),*).await,
+            Service::Local(service) => service.$name($($argument),*).await,
             Service::Vault(service) => service.$name($($argument),*).await,
         }
     };
@@ -180,6 +184,7 @@ impl Storage {
             Provider::Sftp => Service::Sftp(Box::new(sftp::Sftp::new(target, secrets)?)),
             Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
             Provider::Smb => Service::Smb(Box::new(smb::Smb::new(target, secrets)?)),
+            Provider::Local => Service::Local(local::Local::new(target)?),
             _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
         let storage = Self::on(service, access.speed.clone());
@@ -211,14 +216,14 @@ impl Storage {
         match self.service.as_ref() {
             Service::Dal(service) => service.moves_folders(),
             // Only the entry of the folder moves, and never its content.
-            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Vault(_) => true,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Local(_) | Service::Vault(_) => true,
         }
     }
 
     pub fn guard(&self) -> Guard {
         match self.service.as_ref() {
             Service::Dal(service) => service.guard(),
-            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) => Guard::Look,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Local(_) => Guard::Look,
             Service::Vault(vault) => vault.guard(),
         }
     }
@@ -300,6 +305,7 @@ impl Storage {
             Service::Dal(service) => service.space().await,
             Service::Sftp(service) => service.space().await,
             Service::Smb(service) => service.space().await,
+            Service::Local(service) => service.space().await,
             Service::Vault(vault) => vault.space().await,
             Service::Ftp(_) => Ok(None),
         })
@@ -358,7 +364,7 @@ impl Storage {
             Service::Dal(service) => service.watch().await,
             Service::Smb(service) => service.watch().await.map(|ear| Some(ear.into())),
             Service::Vault(vault) => Box::pin(vault.watch()).await,
-            Service::Sftp(_) | Service::Ftp(_) => Ok(None),
+            Service::Sftp(_) | Service::Ftp(_) | Service::Local(_) => Ok(None),
         };
         self.remember(found)
     }
@@ -436,6 +442,7 @@ impl Storage {
             Service::Sftp(service) => service.stream(file, range, mark).await,
             Service::Ftp(service) => service.stream(file, range, mark).await,
             Service::Smb(service) => service.stream(file, range, mark).await,
+            Service::Local(service) => service.stream(file, range, mark).await,
             Service::Vault(service) => service.stream(file, range, mark, size).await,
         };
         Ok(self.slowed(pieces?))

@@ -29,6 +29,8 @@ pub struct File {
     pub weak: bool,
     /// Stays the same for a new version, and when the file moves.
     pub number: u64,
+    /// Goes up when somebody uploads it, and with nothing else.
+    pub uploaded: u64,
 }
 
 impl File {
@@ -69,7 +71,15 @@ impl Files {
             let content = Content::Invented(item.path.clone());
             (
                 item.path,
-                item.size.map(|size| File { size, content, version: 1, modified: INVENTED, weak: false, number: 1 }),
+                item.size.map(|size| File {
+                    size,
+                    content,
+                    version: 1,
+                    modified: INVENTED,
+                    weak: false,
+                    number: 1,
+                    uploaded: 1,
+                }),
             )
         };
         let mut nodes: BTreeMap<_, _> = content::items().into_iter().map(node).collect();
@@ -111,6 +121,7 @@ impl Files {
             weak: self.weak,
             modified: modified.unwrap_or(now),
             number,
+            uploaded: self.version,
         };
         self.remember(path, &mut file);
         self.nodes.insert(path.to_owned(), Some(file));
@@ -129,6 +140,17 @@ impl Files {
             file.modified += 1;
         }
         self.nodes.insert(format!("{folder}/{}", file.modified), Some(file.clone()));
+    }
+
+    /// As in a Nextcloud: whoever locks a file or gives it back changes its mark, and nothing else of it.
+    pub fn touch(&mut self, path: &str) {
+        if !path.starts_with(ACCOUNTS) {
+            return;
+        }
+        self.version += 1;
+        if let Some(Some(file)) = self.nodes.get_mut(path) {
+            file.version = self.version;
+        }
     }
 
     /// Another number after everything that happens.

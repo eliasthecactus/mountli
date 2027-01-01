@@ -15,7 +15,8 @@ export type Provider =
   | "pcloud"
   | "dropbox"
   | "googledrive"
-  | "onedrive";
+  | "onedrive"
+  | "local";
 export type Kind = "file" | "folder" | "image";
 export type Theme = "system" | "light" | "dark";
 
@@ -129,6 +130,8 @@ export type Abilities = {
   limit: boolean;
   /** Locations and settings can be changed. A browser may be allowed to see files only. */
   manage: boolean;
+  /** A folder of this computer can be a location as well. */
+  local: boolean;
 };
 
 /** A browser that is signed in. Times are seconds since 1970. */

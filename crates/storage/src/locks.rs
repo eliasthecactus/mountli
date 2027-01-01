@@ -160,7 +160,7 @@ impl Locks {
         if !self.offered().await? {
             return Ok(HashMap::new());
         }
-        let found = self.ask(folder, "1").await?;
+        let found = self.ask(&format!("{}/", folder.trim_end_matches('/')), "1").await?;
         let mine: Vec<_> = self.mine.lock().unwrap_or_else(PoisonError::into_inner).values().cloned().collect();
         let others = found.into_iter().filter(|found| !found.token.as_ref().is_some_and(|token| mine.contains(token)));
         Ok(others.filter_map(|found| Some((found.name, found.who?))).collect())

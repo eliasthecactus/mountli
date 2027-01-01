@@ -111,10 +111,12 @@ impl Control {
     pub fn take(&self, path: &str, who: &str) {
         let secret = format!("opaquelocktoken:{}", password());
         lock(&self.locks).get_or_insert_default().insert(path.to_owned(), (who.to_owned(), secret));
+        lock(&self.files).touch(path);
     }
 
     pub fn release(&self, path: &str) {
         lock(&self.locks).get_or_insert_default().remove(path);
+        lock(&self.files).touch(path);
     }
 
     /// Everything that is locked, and by whom.
@@ -395,12 +397,14 @@ async fn hold(control: &Control, method: &str, path: String, request: Request) -
     match (method, known) {
         ("UNLOCK", Some(secret)) if text("lock-token").contains(&secret) => {
             locks.remove(&path);
+            lock(&control.files).touch(&path);
             StatusCode::NO_CONTENT.into_response()
         }
         ("LOCK", Some(secret)) if text("if").contains(&secret) => StatusCode::OK.into_response(),
         ("LOCK", None) if !wish.is_empty() => {
             let who = wish.split_once("owner>").and_then(|(_, rest)| rest.split_once('<')).map_or("", |(who, _)| who);
             let secret = format!("opaquelocktoken:{}", password());
+            lock(&control.files).touch(&path);
             locks.insert(path, (who.to_owned(), secret.clone()));
             [("lock-token", format!("<{secret}>"))].into_response()
         }
@@ -515,7 +519,7 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
 
 fn list(control: &Control, path: &str, node: &Node, deep: bool) -> Response {
     let mut xml = String::from(
-        r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:oc="http://owncloud.org/ns">"#,
+        r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">"#,
     );
     let locks = lock(&control.locks).clone().unwrap_or_default();
     // Like in a Nextcloud, something new inside a folder changes the mark of the folder.
@@ -547,10 +551,11 @@ fn describe(
         }
         Some(file) => format!(
             "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getetag>{}</D:getetag>\
-             <oc:fileid>{}</oc:fileid>",
+             <oc:fileid>{}</oc:fileid><nc:upload_time>{}</nc:upload_time>",
             file.size,
             file.mark(),
-            file.number
+            file.number,
+            file.uploaded
         ),
     };
     let room = room.map_or_else(String::new, |(free, used)| {

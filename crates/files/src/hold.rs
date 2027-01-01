@@ -109,8 +109,11 @@ impl Shared {
                 self.note(&key, None, None);
                 next = Instant::now();
             }
-            if let Some(token) = storage.lock_of(&path) {
-                self.note(&key, Some((path.clone(), token)), None);
+            match storage.lock_of(&path) {
+                Some(token) => self.note(&key, Some((path.clone(), token)), None),
+                // It went together with the old file: programs save with other names first, and then swap them.
+                None if before.is_some() => next = Instant::now(),
+                None => {}
             }
             if next <= Instant::now() {
                 match storage.lock(&path).await {
@@ -124,7 +127,12 @@ impl Shared {
                         self.note(&key, None, Some((here, who)));
                         next = Instant::now() + AGAIN;
                     }
-                    Err(_) => next = Instant::now() + AGAIN,
+                    Err(_) => {
+                        if storage.lock_of(&path).is_none() {
+                            self.note(&key, None, None);
+                        }
+                        next = Instant::now() + AGAIN;
+                    }
                 }
             }
             tokio::time::sleep(LOOK).await;

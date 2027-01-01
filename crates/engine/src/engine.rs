@@ -150,6 +150,7 @@ impl Engine {
                 pause: self.system.can_pause(),
                 limit: !self.system.keeps_files(),
                 manage: true,
+                local: !cfg!(any(target_os = "ios", target_os = "android")),
             },
             settings: state.store.settings()?,
             sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },

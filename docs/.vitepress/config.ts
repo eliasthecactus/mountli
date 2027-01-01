@@ -78,6 +78,7 @@ export default defineConfig({
           { text: "FTP", link: "/storage/ftp" },
           { text: "S3", link: "/storage/s3" },
           { text: "More storage", link: "/storage/more" },
+          { text: "Folder of this computer", link: "/storage/local" },
           { text: "Cloud accounts", link: "/storage/cloud-accounts" },
           { text: "Encrypted folders", link: "/storage/encrypted" },
           { text: "Moving from rclone", link: "/storage/rclone" },

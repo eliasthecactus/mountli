@@ -49,7 +49,7 @@ impl Properties {
     pub fn request(&self, method: Method, file: &str) -> Result<reqwest::RequestBuilder> {
         let mut url = self.files.clone();
         extend(&mut url, file)?;
-        if file.trim_matches('/').is_empty() {
+        if file.is_empty() || file.ends_with('/') {
             // Without the slash at the end of a folder, some servers only answer with the address that has it.
             url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
         }

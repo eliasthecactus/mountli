@@ -3,10 +3,14 @@
 use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
-use futures_util::{StreamExt, stream};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{self, BoxFuture, Either},
+    stream,
+};
 use smb2::{
     ClientConfig, DirectoryEntry, ErrorKind, FileTimes, RenameOptions, SmbClient, Tree,
-    client::{Connection, Watcher, stream::FileReader},
+    client::{Connection, FileNotifyEvent, Watcher, stream::FileReader},
     pack::FileTime,
     types::{flags::FileAttributes, status::NtStatus},
 };
@@ -231,7 +235,17 @@ impl Smb {
     pub async fn watch(&self) -> Result<Ear> {
         let share = self.share().await?;
         let answer = share.tree.watch(&mut share.connection(), &share.base, true).await.map_err(Error::from);
-        Ok(Ear { watcher: self.after(&share, answer).await? })
+        let mut next = listen(self.after(&share, answer).await?);
+        // The server only begins to listen with the first question, and that one leaves when somebody waits for it. What
+        // others do until then would be lost.
+        // Once the second question is answered, the server has got the first one as well.
+        let mut connection = share.connection();
+        let (early, arrived) = match future::select(&mut next, share.tree.fs_info(&mut connection).boxed()).await {
+            Either::Left((early, second)) => (Some(early), second.await),
+            Either::Right((arrived, _)) => (None, arrived),
+        };
+        self.after(&share, arrived.map_err(Error::from)).await?;
+        Ok(Ear { next: early.map_or(next, |early| future::ready(early).boxed()) })
     }
 
     pub async fn space(&self) -> Result<Option<Space>> {
@@ -244,13 +258,24 @@ impl Smb {
 
 /// Hears what happens in the folder of a location.
 pub struct Ear {
-    watcher: Watcher,
+    /// The question that is on its way, and who asks the next one. It goes on if somebody stops waiting for it.
+    next: BoxFuture<'static, (Watcher, smb2::Result<Vec<FileNotifyEvent>>)>,
+}
+
+fn listen(mut watcher: Watcher) -> BoxFuture<'static, (Watcher, smb2::Result<Vec<FileNotifyEvent>>)> {
+    async move {
+        let answer = watcher.next_events().await;
+        (watcher, answer)
+    }
+    .boxed()
 }
 
 impl Ear {
     pub async fn next(&mut self) -> Result<Heard> {
         loop {
-            let events = match self.watcher.next_events().await {
+            let (watcher, answer) = (&mut self.next).await;
+            self.next = listen(watcher);
+            let events = match answer {
                 Ok(events) => events,
                 // So much has happened that it does not fit into an answer.
                 Err(error) if error.status() == Some(NtStatus::NOTIFY_ENUM_DIR) => return Ok(Heard::Somewhere),

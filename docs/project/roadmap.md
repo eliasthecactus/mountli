@@ -82,7 +82,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 ## Release 0.8: more storage
 
-In the order in which people ask for it: Proton Drive, Mega, Box, Jottacloud, IPFS, a folder of this computer. [Say what you need](https://github.com/eliasthecactus/mountli/issues)
+In the order in which people ask for it: Proton Drive, Mega, Box, Jottacloud, IPFS. A folder of this computer is done. [Say what you need](https://github.com/eliasthecactus/mountli/issues)
 
 ## Release 1.0
 

@@ -256,6 +256,8 @@ pub struct Abilities {
     pub limit: bool,
     /// Locations and settings can be changed. A browser may be allowed to see files only.
     pub manage: bool,
+    /// A folder of this computer can be a location as well. On a phone, no app sees the folders of the others.
+    pub local: bool,
 }
 
 /// Everything the first screen needs.

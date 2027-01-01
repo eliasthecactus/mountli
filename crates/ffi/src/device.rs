@@ -478,6 +478,7 @@ fn service(provider: Provider) -> &'static str {
         Provider::Dropbox => "Dropbox",
         Provider::GoogleDrive => "Google Drive",
         Provider::OneDrive => "OneDrive",
+        Provider::Local => "This computer",
     }
 }
 

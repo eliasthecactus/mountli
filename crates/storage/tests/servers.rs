@@ -318,7 +318,8 @@ async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, n
     let (folder, file) = path.rsplit_once('/').unwrap();
     let mut mark = put(storage, path, Expect::Absent, content(6, 10)).await.unwrap().mark.unwrap();
     let locked = storage.lock(path).await.unwrap().is_some();
-    assert_eq!(locked, name == "WebDAV of Apache", "{name}");
+    // A Nextcloud brings its locks along since version 34.
+    assert_eq!(locked, ["WebDAV of Apache", "Nextcloud"].contains(&name), "{name}");
     if locked {
         let who = Error::Locked("anna".to_owned());
         assert_eq!(other.taken(folder).await.unwrap().get(file).map(String::as_str), Some("anna"), "{name}");
@@ -492,6 +493,18 @@ async fn nobody_waits_for_somebody_who_is_reading() {
         let left = names(storage.list("/").await.unwrap());
         assert!(!left.iter().any(|name| name.contains(&unique)), "{left:?}");
     }
+}
+
+/// It needs no server. Windows does not allow all of the names.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_this_computer_behaves_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = Target::new(Provider::Local, &[("folder", dir.path().to_str().unwrap())]);
+    let name = "A folder of this computer".to_owned();
+    let server = Server { name, target, secrets: Secrets::default(), versions: false, gap: false };
+    check(server.clone()).await;
+    check_encrypted(server).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

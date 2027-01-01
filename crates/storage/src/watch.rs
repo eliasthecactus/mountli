@@ -42,7 +42,7 @@ pub struct Watch {
 }
 
 enum Way {
-    Share(Ear),
+    Share(Box<Ear>),
     Push(Box<WebSocketStream<reqwest::Upgraded>>),
     /// The mark of the folder at the top changes with everything in it.
     Top(Properties, String),
@@ -63,7 +63,7 @@ impl fmt::Debug for Watch {
 
 impl From<Ear> for Watch {
     fn from(ear: Ear) -> Self {
-        Self { way: Way::Share(ear), hidden: false }
+        Self { way: Way::Share(Box::new(ear)), hidden: false }
     }
 }
 

@@ -47,7 +47,7 @@ Every call that changes something answers with the new overview, so the interfac
 {
   "version": "0.1.0",
   "examples": true,
-  "can": { "keep": true, "pause": true, "limit": true, "manage": true },
+  "can": { "keep": true, "pause": true, "limit": true, "manage": true, "local": true },
   "settings": { "theme": "system", "upload": 0, "download": 0, "hours": null, "quiet": false },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
@@ -94,6 +94,7 @@ The stored login only belongs to the server it was entered for. If the address o
 | `seafile` | `address`, `user`, `library`, `folder` | `password` |
 | `koofr` | `address`, `user`, `folder` | `password` |
 | `pcloud` | `region`, `user`, `folder` | `password` |
+| `local` | `folder`, the whole path | |
 | `dropbox`, `googledrive`, `onedrive` | `client`, `folder` | `client`, only for Google. The lasting key comes from the login. |
 
 ## Encrypted folders
@@ -170,7 +171,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 }
 ```
 
-- `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
+- `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive`, `onedrive` or `local`.
 - `place` is where the files are: `both`, `sending`, `server`, `conflict` or `unreachable`. The interface draws it as [two dots](/guide/two-dots).
 - `folder` is where it is on this device, `null` if the system shows it in another way.
 - `problem` is what keeps the whole location from working, `refused` single changes that the server does not take. `shared` are documents that are [open here and somewhere else](/guide/locks), each with its `name` and `who` has it open there.

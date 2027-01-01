@@ -5,9 +5,9 @@ mod common;
 
 use std::{fs, time::Duration, time::Instant};
 
-use common::{device, device_with, on_server, quick, storage, texts};
+use common::{device, device_on, device_with, on_server, quick, storage, texts};
 use mountli_files::{Files, Options};
-use mountli_storage::Error;
+use mountli_storage::{Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::TestServer;
 
 const DOCUMENT: &str = "/Meeting notes.docx";
@@ -38,6 +38,10 @@ async fn a_document_that_is_open_here_is_locked_for_others() {
         // Word writes the new version next to the old one, and then they swap their names.
         device.write("/~WRD0001.tmp", content).await.unwrap();
         device.rename(DOCUMENT, "/~WRL0001.tmp").await.unwrap();
+        // On a slow device, the old version may already have its other name on the server by then.
+        if content == "three" {
+            device.finish().await;
+        }
         device.rename("/~WRD0001.tmp", DOCUMENT).await.unwrap();
         device.remove("/~WRL0001.tmp").await.unwrap();
         device.finish().await;
@@ -151,4 +155,45 @@ async fn a_sign_in_the_folder_of_the_system_counts_as_well() {
     soon("it is locked", || server.control.locked().len() == 1).await;
     fs::remove_file(sign).unwrap();
     soon("it is free", || server.control.locked().is_empty()).await;
+}
+
+/// A Nextcloud gives a document another mark with every lock. A lock of this device must not look like the change of
+/// somebody else, and the lock of somebody else not like a new version.
+#[tokio::test]
+async fn a_lock_makes_no_second_version() {
+    let server = TestServer::empty().unwrap();
+    let top = "/remote.php/dav/files/ben";
+    for part in ["/remote.php", "/remote.php/dav", "/remote.php/dav/files", top] {
+        server.control.create_folder(part);
+    }
+    let there = format!("{top}{DOCUMENT}");
+    server.control.write(&there, "one");
+    server.control.know_locks();
+    let target = Target::new(Provider::WebDav, &[("address", &format!("{}{top}", server.address())), ("user", "ben")]);
+    let device = device_on(&server, Storage::new(&target, &Secrets::default()).unwrap(), quick());
+    assert_eq!(device.read(DOCUMENT).await.unwrap(), "one");
+    let sign = "/~$eting notes.docx";
+    for content in ["two", "three", "four"] {
+        device.write(sign, "ben").await.unwrap();
+        soon("it is locked", || server.control.locked().len() == 1).await;
+        device.write(DOCUMENT, content).await.unwrap();
+        device.remove(sign).await.unwrap();
+        soon("it is free", || server.control.locked().is_empty()).await;
+        device.finish().await;
+        assert_eq!(server.control.read(&there).unwrap(), content);
+    }
+    assert_eq!(device.names("/").await, ["Meeting notes.docx"]);
+
+    // What is here already is not loaded again only because somebody else opens it.
+    let before = server.control.asked(&there).len();
+    server.control.take(&there, "Anna");
+    soon("it is known", || device.files.status().unwrap().problems.is_empty()).await;
+    assert_eq!(device.files.at(DOCUMENT).await.unwrap().taken.as_deref(), Some("Anna"));
+    server.control.release(&there);
+    assert_eq!(device.read(DOCUMENT).await.unwrap(), "four");
+    assert_eq!(server.control.asked(&there).len(), before);
+    device.write(DOCUMENT, "five").await.unwrap();
+    device.finish().await;
+    assert_eq!(server.control.read(&there).unwrap(), "five");
+    assert_eq!(device.names("/").await, ["Meeting notes.docx"]);
 }

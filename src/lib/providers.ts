@@ -108,6 +108,20 @@ const s3 = (id: string, name: string, address: string, regions: string, extra?: 
 
 const plainChoices: Choice[] = [
   {
+    id: "local",
+    name: "Folder of this computer",
+    group: "servers",
+    provider: "local",
+    fields: [
+      {
+        name: "folder",
+        label: "Folder",
+        example: "/Volumes/Backup/Photos",
+        hint: "The whole path. Useful for a disk that you plug in, and for an encrypted folder that another program keeps in step.",
+      },
+    ],
+  },
+  {
     id: "sftp",
     name: "SFTP (SSH)",
     group: "servers",

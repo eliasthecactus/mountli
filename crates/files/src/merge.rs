@@ -210,6 +210,10 @@ impl Core {
                     Some(row) if row.folder == entry.folder => {
                         if !row.folder && !same(row.mark.as_ref(), entry.mark.as_ref()) {
                             self.newer(&row, entry, &mut changes, &mut old)?;
+                        } else if let (Some(known), Some(now)) = (&row.mark, &entry.mark)
+                            && now.renews(known)
+                        {
+                            self.db.set_mark(row.id, Some(now))?;
                         }
                         continue;
                     }

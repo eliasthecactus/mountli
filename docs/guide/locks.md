@@ -16,7 +16,7 @@ Mountli does this by itself for Word, Excel, PowerPoint and LibreOffice:
 | | |
 |---|---|
 | WebDAV | If the server knows locks, which means "class 2". Apache does if `DavLockDB` is set, and so do many others. |
-| Nextcloud | With the app [Temporary files lock](https://apps.nextcloud.com/apps/files_lock) on the server. Mountli also shows what somebody has locked on the page of the Nextcloud. |
+| Nextcloud | From version 34 on without doing anything. Before, with the app [Temporary files lock](https://apps.nextcloud.com/apps/files_lock) on the server. Mountli also shows what somebody has locked on the page of the Nextcloud. |
 | Network shares (SMB) | Not by Mountli itself. If a Windows computer has a document open there, your change waits until it is closed. |
 | Everything else | No. These services know no locks, or none that other programs can use. |
 | [Encrypted folders](/storage/encrypted) | Not yet |

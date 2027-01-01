@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
+    cloud,
     drive::Drive,
     http::{Extra, LATER, Transport, base64},
     locks::Locks,
@@ -218,7 +219,7 @@ impl Dal {
                 by = By::Etag;
                 Operator::new(services::Onedrive::default().access_token(LATER).root(&folder))?
             }
-            Provider::Sftp | Provider::Ftp | Provider::Smb => {
+            Provider::Sftp | Provider::Ftp | Provider::Smb | Provider::Local => {
                 return Err(Error::Address("this does not speak HTTP".to_owned()));
             }
         };
@@ -308,7 +309,18 @@ impl Dal {
         }
     }
 
+    /// A Nextcloud with locks, which needs more questions.
+    async fn cloud(&self) -> Result<Option<&Properties>> {
+        match (&self.properties, &self.locks) {
+            (Some(server), Some(locks)) if server.top().is_some() => Ok(locks.offered().await?.then_some(server)),
+            _ => Ok(None),
+        }
+    }
+
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        if let Some(server) = self.cloud().await? {
+            return cloud::list(server, folder).await;
+        }
         let folder = as_folder(folder);
         let mut entries = Vec::new();
         let mut exists = false;
@@ -331,6 +343,14 @@ impl Dal {
 
     pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
         let asked = if folder { as_folder(path) } else { path.to_owned() };
+        if let Some(server) = self.cloud().await? {
+            let entry = cloud::look(server, &asked).await?;
+            return if entry.folder == folder {
+                Ok(Entry { name: name(path).to_owned(), ..entry })
+            } else {
+                Err(Error::Absent)
+            };
+        }
         let about = match self.operator.stat(&asked).await.map_err(Error::from) {
             // Other programs create no folders in such a storage, only files that have a folder in their name.
             Err(Error::Absent) if folder && self.flat => {
@@ -346,7 +366,33 @@ impl Dal {
         Ok(self.entry(name(path), &about))
     }
 
+    /// The same version under the mark that it has now, if that is another one: somebody has locked the file, or given it
+    /// back.
+    async fn renewed(&self, file: &str, mark: &Mark) -> Option<Mark> {
+        mark.content()?;
+        self.look(file, false).await.ok()?.mark.filter(|now| now.renews(mark))
+    }
+
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        let Some(mark) = mark.filter(|mark| mark.content().is_some()) else {
+            return self.pieces(file, range, mark).await;
+        };
+        // Whether the server refuses it may only turn out with the first piece.
+        let first = async |mark| {
+            let mut pieces = self.pieces(file, range.clone(), Some(mark)).await?;
+            let first = pieces.next().await.transpose()?;
+            Ok(stream::iter(first.map(Ok)).chain(pieces).boxed())
+        };
+        match first(mark).await {
+            Err(Error::Changed) => match self.renewed(file, mark).await {
+                Some(now) => first(&now).await,
+                None => Err(Error::Changed),
+            },
+            answer => answer,
+        }
+    }
+
+    async fn pieces(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
         let can = self.operator.info().capability();
         let mut options = self.operator.reader_with(file);
         let mut compare = None;
@@ -444,7 +490,21 @@ impl Dal {
     }
 
     pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        let held = self.locks.as_ref().is_some_and(|locks| locks.token(file).is_some());
+        let renewed = match expect {
+            // The server would only refuse it after everything has arrived.
+            Expect::Same(mark) if held || source.size() > WORTH_ASKING => self.renewed(file, mark).await,
+            _ => None,
+        };
+        let renewed = renewed.map(Expect::Same);
+        let expect = renewed.as_ref().unwrap_or(expect);
         let mut answer = self.put(file, expect, source, progress).await;
+        if let (Err(Error::Changed), Expect::Same(mark)) = (&answer, expect)
+            && let Some(now) = self.renewed(file, mark).await
+        {
+            progress.restart();
+            answer = self.put(file, &Expect::Same(now), source, progress).await;
+        }
         if let Some(locks) = self.locks.as_ref().filter(|locks| locks.token(file).is_some())
             && matches!(answer, Err(Error::Changed | Error::Exists | Error::Locked(_)))
             && !locks.lasts(file).await
@@ -524,7 +584,9 @@ impl Dal {
         };
         let mut entry = self.arrived(file, source).await?;
         // Somebody may already have replaced it again. Then their mark must not be taken for ours.
-        if let Some(mark) = written.filter(Mark::strong) {
+        if let Some(mark) = written.filter(Mark::strong)
+            && entry.mark.as_ref().is_none_or(|found| found.bare() != mark.bare())
+        {
             entry.mark = Some(mark);
         }
         Ok(entry)
@@ -745,6 +807,11 @@ impl Dal {
 
     /// Only this version. If the server cannot compare, somebody has to look right before.
     async fn delete_exactly(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        let renewed = match mark {
+            Some(mark) => self.renewed(file, mark).await,
+            None => None,
+        };
+        let mark = renewed.as_ref().or(mark);
         let can = self.operator.info().capability();
         match mark {
             Some(mark) if mark.strong() && self.by == By::Etag && can.delete_with_if_match() => {

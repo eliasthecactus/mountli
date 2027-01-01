@@ -441,6 +441,23 @@ async fn whoever_may_only_look_changes_nothing() {
     cloud.end().await;
 }
 
+#[tokio::test]
+async fn nobody_opens_the_computer_behind_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = examples(public(dir.path()));
+    let form =
+        json!({ "name": "All", "provider": "local", "options": { "folder": "/" }, "secrets": {}, "readOnly": false });
+    let file =
+        json!({ "mountli": 1, "locations": [{ "name": "All", "provider": "local", "options": {}, "limit": 0 }] });
+    for params in [json!({ "form": form }), json!({ "text": file.to_string() })] {
+        assert_eq!(app.refuses("location.add", &params).unwrap().status(), StatusCode::FORBIDDEN, "{params}");
+    }
+    let other = json!({ "form": { "provider": "webdav", "options": { "folder": "local" } } });
+    assert!(app.refuses("location.add", &other).is_none());
+    let here = examples(Options::local(0));
+    assert!(here.refuses("location.add", &json!({ "form": form })).is_none(), "the same person sits at this computer");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_was_not_chosen_does_not_exist() {
     let cloud = Cloud::new(|options| options.only = vec!["Cloud".to_owned()]).await;

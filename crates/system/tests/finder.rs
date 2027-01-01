@@ -293,6 +293,31 @@ fn big_files_come_in_parts_and_can_stay() {
 
 #[test]
 #[ignore = "only inside the signed app, see scripts/apple.sh"]
+fn what_came_while_the_app_was_closed_is_fetched() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Notes");
+    server.control.write("/Notes/Old.txt", vec![1; 50_000]);
+    let mut mac = Mac::new("Mountli test six", server);
+    mac.files().keep(mac.known("Notes").id, true).unwrap();
+    soon("a kept folder is here", 30, || blocks(&mac.at("Notes/Old.txt")) > 0);
+    mac.stop();
+    mac.server.control.write("/Notes/Old.txt", vec![2; 150_000]);
+    mac.server.control.write("/Notes/New.txt", vec![3; 50_000]);
+    mac.server.control.create_folder("/Notes/More");
+    mac.server.control.write("/Notes/More/Inside.txt", vec![4; 50_000]);
+    mac.start();
+    // Nobody looks into the folder, and nobody opens a file. The next regular look would find it too, but only later.
+    let here = |path: &str, size: u64| mac.at(path).metadata().is_ok_and(|now| now.len() == size && now.blocks() > 0);
+    soon("the new version is here", 10, || here("Notes/Old.txt", 150_000));
+    soon("so is a new file", 10, || here("Notes/New.txt", 50_000));
+    soon("and a new folder with a file", 10, || here("Notes/More/Inside.txt", 50_000));
+    mac.server.control.fall_silent();
+    assert!(fs::read(mac.at("Notes/Old.txt")).unwrap() == vec![2; 150_000]);
+    mac.server.control.come_back();
+}
+
+#[test]
+#[ignore = "only inside the signed app, see scripts/apple.sh"]
 fn a_big_file_goes_to_the_server() {
     let mac = Mac::new("Mountli test five", TestServer::empty().unwrap());
     let (start, mut piece) = (Instant::now(), vec![0; 1 << 20]);

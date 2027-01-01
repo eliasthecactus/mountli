@@ -44,7 +44,8 @@ The dangerous moment is when Mountli replaces a file that somebody else has just
 |---|---|
 | Nextcloud, ownCloud, S3, Azure, Google Cloud Storage, OneDrive, Dropbox | **By the server.** It refuses to replace the file if it has changed. |
 | Other WebDAV servers, SFTP, FTP, network shares | **By a look right before.** The new version is complete next to the old one by then, and takes its place in one step. A tiny gap remains. |
-| Swift, Seafile, Koofr, pCloud, Google Drive | **By a look right before.** Most of these services keep the older version in their trash or history. |
+| Google Drive | **By a look right before.** With big files, Mountli looks again before the last piece. Google keeps the older version for 30 days. |
+| Swift, Seafile, Koofr, pCloud | **By a look right before.** Most of these services keep the older version in their trash or history. |
 
 ## How a folder is deleted
 

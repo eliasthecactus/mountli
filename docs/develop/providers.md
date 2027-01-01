@@ -34,7 +34,7 @@ A **mark** is whatever the storage uses to tell two versions apart: an ETag, a r
 There are two ways, and each provider takes the safest one that it has:
 
 1. **In one request**, with a condition such as `If-Match`. The server decides. This is how S3, Azure, Google Cloud Storage, OneDrive and Dropbox work.
-   Big files go to OneDrive and Dropbox in pieces. Dropbox decides when the last one is there. Microsoft only compares the version at the beginning, so Mountli looks again right before the last piece, which is smaller than 400 KB. Nobody sees the new file before that piece.
+   Big files go to OneDrive, Google Drive and Dropbox in pieces. Dropbox decides when the last one is there. Microsoft only compares the version at the beginning, and Google never does, so Mountli looks again right before the last piece, which is smaller than 400 KB. Nobody sees the new file before that piece.
 2. **Beside the old one.** The new version arrives under a hidden name that starts with `.mountli-`. When it is complete, it takes the place of the old one. This is how WebDAV, SFTP and FTP work.
 
 A hidden file that a broken connection left behind is removed after two days.

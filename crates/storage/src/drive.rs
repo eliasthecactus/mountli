@@ -58,8 +58,9 @@ impl Drive {
                 dropbox::content("download", &question).header(header::CONTENT_LENGTH, 0)
             }
             Provider::GoogleDrive => {
-                let (id, _) = self.google_file(file).await?;
-                let url = address(GOOGLE, &[&id, "revisions", &version.id], &[("alt", "media")])?;
+                let now = self.google_file(file).await?;
+                let id = now["id"].as_str().ok_or_else(nonsense)?;
+                let url = address(GOOGLE, &[id, "revisions", &version.id], &[("alt", "media")])?;
                 Request::get(url.as_str())
             }
             _ => {
@@ -97,15 +98,16 @@ impl Drive {
     }
 
     async fn of_google(&self, file: &str) -> Result<Vec<Version>> {
-        let (id, now) = self.google_file(file).await?;
+        let now = self.google_file(file).await?;
+        let (id, now) = (now["id"].as_str().ok_or_else(nonsense)?, now["headRevisionId"].as_str());
         let (mut versions, mut next) = (Vec::new(), None::<String>);
         for _ in 0..PAGES {
             let mut query = vec![("pageSize", "1000"), ("fields", "nextPageToken,revisions(id,size,modifiedTime)")];
             query.extend(next.as_deref().map(|next| ("pageToken", next)));
-            let url = address(GOOGLE, &[&id, "revisions"], &query)?;
+            let url = address(GOOGLE, &[id, "revisions"], &query)?;
             let answer = self.ask(Request::get(url.as_str()), Buffer::new()).await?;
             let found = list(&answer, "revisions")?.iter().filter_map(|item| version(item, "id", "modifiedTime"));
-            versions.extend(found.filter(|version| now.as_ref() != Some(&version.id)));
+            versions.extend(found.filter(|version| now != Some(version.id.as_str())));
             next = answer["nextPageToken"].as_str().map(str::to_owned);
             if next.is_none() {
                 break;
@@ -115,11 +117,12 @@ impl Drive {
     }
 
     /// Google knows files by a number, and a name can be there twice. The one that changed last counts, as everywhere
-    /// else. Also answers with the name of its newest version.
-    async fn google_file(&self, file: &str) -> Result<(String, Option<String>)> {
+    /// else.
+    pub async fn google_file(&self, file: &str) -> Result<Value> {
         let names = self.names(file);
-        let (mut id, mut now) = ("root".to_owned(), None);
+        let mut found = json!({ "id": "root" });
         for (place, name) in names.iter().enumerate() {
+            let id = found["id"].as_str().ok_or_else(nonsense)?;
             let name = name.replace('\\', r"\\").replace('\'', r"\'");
             let is = if place + 1 == names.len() { "!=" } else { "=" };
             let query =
@@ -128,17 +131,15 @@ impl Drive {
                 ("q", query.as_str()),
                 ("orderBy", "modifiedTime desc,createdTime desc"),
                 ("pageSize", "1"),
-                ("fields", "files(id,mimeType,headRevisionId)"),
+                ("fields", "files(id,mimeType,headRevisionId,size,modifiedTime)"),
                 ("supportsAllDrives", "true"),
                 ("includeItemsFromAllDrives", "true"),
             ];
             let url = address(GOOGLE, &[], &query)?;
             let answer = self.ask(Request::get(url.as_str()), Buffer::new()).await?;
-            let found = list(&answer, "files")?.first().ok_or(Error::Absent)?;
-            id = found["id"].as_str().ok_or_else(nonsense)?.to_owned();
-            now = found["headRevisionId"].as_str().map(str::to_owned);
+            found = list(&answer, "files")?.first().ok_or(Error::Absent)?.clone();
         }
-        Ok((id, now))
+        Ok(found)
     }
 
     pub fn names<'a>(&'a self, file: &'a str) -> Vec<&'a str> {
@@ -162,11 +163,14 @@ impl Drive {
     pub async fn fetch(&self, request: http::Result<Request<Buffer>>) -> Result<Response<HttpBody>> {
         let request = request.map_err(|error| Error::Here(error.to_string()))?;
         let answer = self.transport.fetch(request).await?;
-        if answer.status().is_success() {
+        // Google says with this redirect to nowhere that it waits for the next piece of a big file.
+        if answer.status().is_success() || answer.status() == StatusCode::PERMANENT_REDIRECT {
             return Ok(answer);
         }
         Err(match answer.status() {
             StatusCode::NOT_FOUND => Error::Absent,
+            // Only the address for the pieces of a big file ends at some time.
+            StatusCode::GONE => interrupted(),
             StatusCode::FORBIDDEN => Error::Refused("no permission".to_owned()),
             // The file is shorter than it was.
             StatusCode::RANGE_NOT_SATISFIABLE if self.provider == Provider::Dropbox => Error::Changed,
@@ -212,7 +216,7 @@ pub fn nonsense() -> Error {
     Error::Unreachable("the answer makes no sense".to_owned())
 }
 
-fn address(top: &str, names: &[&str], query: &[(&str, &str)]) -> Result<Url> {
+pub fn address(top: &str, names: &[&str], query: &[(&str, &str)]) -> Result<Url> {
     let mut url = Url::parse(top).map_err(|_| nonsense())?;
     // A name such as `..` would be left out, and the question would be another one.
     if names.iter().any(|name| matches!(*name, "" | "." | "..")) {
@@ -231,10 +235,13 @@ fn list<'a>(answer: &'a Value, name: &str) -> Result<&'a Vec<Value>> {
 
 /// Nothing for something without a size, such as a document of Google.
 fn version(item: &Value, id: &str, modified: &str) -> Option<Version> {
-    let size = &item["size"];
-    // Google writes numbers as text.
-    let size = size.as_u64().or_else(|| size.as_str()?.parse().ok())?;
+    let size = number(&item["size"])?;
     Some(Version { id: item[id].as_str()?.to_owned(), size, modified: time(&item[modified]) })
+}
+
+/// Google writes numbers as text.
+pub fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 pub fn time(text: &Value) -> Option<SystemTime> {

@@ -41,7 +41,7 @@ pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
         .route("/drive/v3/files/letter", get(google_look))
         .route("/drive/v3/files/letter/revisions", get(google_versions))
         .route("/drive/v3/files/letter/revisions/{version}", get(google_version))
-        .route("/upload/drive/v3/files/letter", patch(google_save))
+        .route("/upload/drive/v3/files/letter", patch(google_save).put(google_piece).delete(onedrive_cancel))
         .layer(DefaultBodyLimit::disable())
 }
 
@@ -398,8 +398,41 @@ async fn google_version(State(book): Shared, Path(version): Path<String>, RawQue
     version.and_then(|version| book.content(version)).map_or_else(nothing, |text| text.clone().into_response())
 }
 
-async fn google_save(State(book): Shared, body: Bytes) -> Json<Value> {
+/// Never compares a version, and does not always take everything that it gets.
+async fn google_piece(State(book): Shared, headers: HeaderMap, body: Bytes) -> Response {
+    const STEP: usize = 256 << 10;
+    let range = headers.get(header::CONTENT_RANGE).and_then(|range| range.to_str().ok()?.strip_prefix("bytes "));
+    let Some((range, size)) = range.and_then(|range| range.split_once('/')) else { return bad("no range") };
     let mut book = lock(&book);
+    if let Some(rival) = book.rival.take() {
+        book.letter.push(rival);
+    }
+    let Some(mut parts) = book.arrived() else { return StatusCode::GONE.into_response() };
+    if range != format!("{}-{}", parts.len(), parts.len() + body.len() - 1) {
+        return bad("this piece does not fit");
+    }
+    if size == (parts.len() + body.len()).to_string() {
+        parts.extend_from_slice(&body);
+        book.save(&parts.into());
+        return Json(google_letter(&book)).into_response();
+    }
+    if !body.len().is_multiple_of(STEP) {
+        return bad("a piece has the wrong size");
+    }
+    let taken = if parts.is_empty() && body.len() > STEP { body.len() - STEP } else { body.len() };
+    parts.extend_from_slice(&body[..taken]);
+    let range = format!("bytes=0-{}", parts.len() - 1);
+    book.parts = Some(parts);
+    (StatusCode::PERMANENT_REDIRECT, [(header::RANGE, range)]).into_response()
+}
+
+async fn google_save(State(book): Shared, RawQuery(query): RawQuery, body: Bytes) -> Response {
+    let mut book = lock(&book);
+    if word(&query.unwrap_or_default(), "uploadType") == "resumable" {
+        book.parts = Some(Vec::new());
+        let session = "https://www.googleapis.com/upload/drive/v3/files/letter?uploadType=resumable&upload_id=1";
+        return [(header::LOCATION, session)].into_response();
+    }
     book.save(&body);
-    Json(google_letter(&book))
+    Json(google_letter(&book)).into_response()
 }

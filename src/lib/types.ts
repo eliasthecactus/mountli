@@ -61,9 +61,15 @@ export type Form = {
   provider: Provider;
   options: Record<string, string>;
   secrets: Record<string, string>;
+  /** The number of a login in the browser. The engine keeps what came out of it. */
+  login?: string;
   readOnly: boolean;
   limit: number;
 };
+
+/** What the engine says about a login in the browser. */
+export type Login =
+  { state: "waiting" } | { state: "done"; user: string | null } | { state: "failed"; problem: Problem };
 
 export type Entry = {
   id: number;
@@ -89,10 +95,14 @@ export type Abilities = {
   limit: boolean;
 };
 
+/** `here`: the browser can lead back to Mountli. `known`: Mountli is registered with these services. */
+export type SignIn = { here: boolean; known: Provider[] };
+
 export type Overview = {
   version: string;
   examples: boolean;
   can: Abilities;
   settings: Settings;
+  signIn: SignIn;
   locations: Location[];
 };

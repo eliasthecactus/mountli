@@ -1,7 +1,7 @@
 import { ArrowLeft, Check, Cloud, FolderOpen, HardDrive, History } from "lucide-react";
 import { useState } from "react";
 import { inApp } from "../lib/engine";
-import { kindOf } from "../lib/providers";
+import { choice, kindOf } from "../lib/providers";
 import { toEdit, toLocations } from "../lib/route";
 import { decide, decideDeletions, openFolder, pause, remove, retry } from "../lib/store";
 import { detail, happened, placeOf, summary, text } from "../lib/text";
@@ -46,6 +46,11 @@ export function LocationView({ location, can, narrow }: Props) {
           <button type="button" className="main" onClick={() => void openFolder(id)}>
             <FolderOpen aria-hidden /> {text.actions.open}
           </button>
+        )}
+        {problem?.code === "login" && choice(location.options.preset ?? "")?.browser && (
+          <a className="main" href={toEdit(id)}>
+            {text.login.again}
+          </a>
         )}
         {(problem || location.place === "unreachable") && !paused && (
           <button type="button" onClick={() => void retry(id)}>

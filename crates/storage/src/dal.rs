@@ -7,7 +7,8 @@ use opendal::{Buffer, EntryMode, HttpTransporter, Metadata, Operator, services};
 
 use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Target, beside,
-    http::{Extra, Transport},
+    http::{Extra, LATER, Transport, base64},
+    oauth::{Access, Tokens},
 };
 
 /// Up to this size, a file is sent in one request.
@@ -47,7 +48,7 @@ impl std::fmt::Debug for Transport {
 }
 
 impl Dal {
-    pub fn new(target: &Target, secrets: &Secrets) -> Result<Self> {
+    pub fn new(target: &Target, secrets: &Secrets, access: &Access) -> Result<Self> {
         // Parts of a big file are sent next to each other, on the runtime that is already there.
         opendal::install_default();
         let folder = target.folder();
@@ -121,7 +122,8 @@ impl Dal {
                 }
                 service = match secrets.get("password") {
                     "" => service.skip_signature(),
-                    key => service.credential(&base64(key)),
+                    // The file that Google hands out is wanted in this form.
+                    key => service.credential(&base64(key.as_bytes())),
                 };
                 (by, flat) = (By::Number, true);
                 Operator::new(service)?
@@ -170,34 +172,18 @@ impl Dal {
                     .password(secrets.get("password"))
                     .root(&folder),
             )?,
-            Provider::Dropbox => Operator::new(
-                services::Dropbox::default()
-                    .refresh_token(secrets.get("refresh"))
-                    .client_id(target.need("client")?)
-                    .client_secret(secrets.get("client"))
-                    .root(&folder),
-            )?,
-            Provider::GoogleDrive => Operator::new(
-                services::Gdrive::default()
-                    .refresh_token(secrets.get("refresh"))
-                    .client_id(target.need("client")?)
-                    .client_secret(secrets.get("client"))
-                    .root(&folder),
-            )?,
+            // These three get their keys from `Tokens`.
+            Provider::Dropbox => Operator::new(services::Dropbox::default().access_token(LATER).root(&folder))?,
+            Provider::GoogleDrive => Operator::new(services::Gdrive::default().access_token(LATER).root(&folder))?,
             Provider::OneDrive => {
-                let mut service = services::Onedrive::default()
-                    .refresh_token(secrets.get("refresh"))
-                    .client_id(target.need("client")?)
-                    .root(&folder);
-                if !secrets.get("client").is_empty() {
-                    service = service.client_secret(secrets.get("client"));
-                }
                 by = By::Etag;
-                Operator::new(service)?
+                Operator::new(services::Onedrive::default().access_token(LATER).root(&folder))?
             }
             Provider::Sftp | Provider::Ftp => return Err(Error::Address("this does not speak HTTP".to_owned())),
         };
-        let transport = Transport::new()?;
+        let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
+        let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
+        let transport = Transport::new(tokens)?;
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
         Ok(Self { operator: operator.with_context(context), transport, by, beside, flat })
     }
@@ -500,30 +486,4 @@ fn as_folder(path: &str) -> String {
 
 fn name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
-}
-
-/// The key of a service account is given as the file that Google hands out, and wanted in this form.
-fn base64(text: &str) -> String {
-    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(text.len().div_ceil(3) * 4);
-    for three in text.as_bytes().chunks(3) {
-        let bits = three.iter().fold(0_u32, |bits, byte| bits << 8 | u32::from(*byte)) << (8 * (3 - three.len()));
-        for place in 0..4 {
-            let sign = SIGNS[(bits >> (18 - 6 * place)) as usize & 63] as char;
-            out.push(if place <= three.len() { sign } else { '=' });
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::base64;
-
-    #[test]
-    fn a_key_is_written_as_google_wants_it() {
-        for (plain, written) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
-            assert_eq!(base64(plain), written);
-        }
-    }
 }

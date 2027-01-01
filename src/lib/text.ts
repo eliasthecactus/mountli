@@ -89,7 +89,8 @@ export const text = {
     title: "Add a location",
     intro: "Where are your files?",
     groups: { servers: "Servers", clouds: "Clouds", buckets: "Buckets" },
-    soon: "Dropbox, Google Drive and OneDrive follow once Mountli is registered with them.",
+    elsewhere:
+      "Dropbox, Google Drive and OneDrive can only be added in the Mountli app on a computer, because the browser has to find its way back after the login.",
     name: "Name",
     nameHint: "The folder on this device gets this name.",
     optional: "optional",
@@ -108,6 +109,19 @@ export const text = {
       body: "It shows this key. Compare it with the one that the person who runs the server gave you. Mountli remembers it and stops if it ever changes.",
       yes: "Yes, connect",
     },
+  },
+  login: {
+    browser: "Sign in with the browser",
+    again: "Sign in again",
+    byHand: "Use an app password instead",
+    byBrowser: "Sign in with the browser instead",
+    waiting: "Waiting for your browser…",
+    waitingHint: "Confirm the login on the page that has opened. Mountli then goes on by itself.",
+    open: "Open the page again",
+    signedIn: (user: string | null) => (user ? `Signed in as ${user}.` : "Signed in."),
+    ownApp: (name: string) =>
+      `Mountli is not registered with ${name} yet, so it needs a key of your own. You create it once, in a few minutes.`,
+    how: "Show me how",
   },
   actions: {
     open: "Open the folder",

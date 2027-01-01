@@ -8,7 +8,9 @@ use std::{
 };
 
 use futures_util::{StreamExt, stream};
-use mountli_storage::{Entry, Error, Expect, Guard, Progress, Provider, Secrets, Source, Storage, Target};
+use mountli_storage::{
+    Entry, Error, Expect, Guard, Progress, Provider, Secrets, Source, Storage, Target, nextcloud::Visit,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -66,6 +68,13 @@ async fn check(server: Server) {
         wrong.0 = BTreeMap::from([("password".to_owned(), "d3Jvbmc=".to_owned())]);
         let answer = Storage::new(&target, &wrong).unwrap().list("/").await;
         assert_eq!(answer, Err(Error::Login), "{name}");
+    }
+
+    if name == "Nextcloud" {
+        // The page and the place for the answer belong to this server, and nobody has confirmed anything yet.
+        let visit = Visit::start(target.get("address")).await.unwrap();
+        assert!(visit.address().contains("/login/v2/flow/"));
+        assert!(visit.ask().await.unwrap().is_none());
     }
 
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();

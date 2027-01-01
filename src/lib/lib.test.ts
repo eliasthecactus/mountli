@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ago, bytes } from "./format";
-import { choice, choices, forEditing, kindOf, toForm } from "./providers";
+import { choice, choices, forEditing, keepsLogin, kindOf, needed, toForm } from "./providers";
 import { parse, toChoice, toEdit, toLocation, toSettings } from "./route";
 import { detail, happened, summary } from "./text";
 import type { Location } from "./types";
@@ -74,6 +74,29 @@ describe("providers", () => {
       port: "23",
     });
   });
+  it("asks only for what a login in the browser does not bring", () => {
+    const names = (id: string, byHand: boolean, known: Parameters<typeof needed>[2] = []) =>
+      needed(choice(id)!, byHand, known).map((field) => field.name);
+    expect(names("nextcloud", false)).toEqual(["address"]);
+    expect(names("nextcloud", true)).toEqual(["address", "user", "password"]);
+    expect(names("googledrive", false)).toEqual(["client", "clientSecret", "folder"]);
+    expect(names("dropbox", false)).toEqual(["client", "folder"]);
+    expect(names("dropbox", false, ["dropbox"])).toEqual(["folder"]);
+    // The engine has an option and a secret of the same name.
+    expect(form("googledrive", { client: "me", clientSecret: "x" })).toEqual({
+      provider: "googledrive",
+      options: { client: "me", preset: "googledrive" },
+      secrets: { client: "x" },
+    });
+  });
+  it("keeps a stored login only for the same server", () => {
+    const old = { address: "https://a.example", user: "anna", preset: "nextcloud" };
+    const same = (typed: Record<string, string>) => keepsLogin(old, { ...old, ...typed }, choice("webdav")!);
+    expect(same({ folder: "/photos", password: "" })).toBe(true);
+    expect(same({ address: "https://b.example" })).toBe(false);
+    expect(same({ user: "" })).toBe(false);
+  });
+
   it.each(choices.map((each) => [each.id, each] as const))("%s can be changed later", (id, each) => {
     expect(forEditing(each.provider)).toBeDefined();
     expect(kindOf(each.provider, { preset: id })).toBe(each.name);

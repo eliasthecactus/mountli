@@ -7,6 +7,7 @@ mod engine;
 mod error;
 mod examples;
 mod locations;
+mod login;
 mod model;
 mod store;
 pub mod system;

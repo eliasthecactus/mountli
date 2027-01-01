@@ -9,7 +9,7 @@ use std::{
 };
 
 use mountli_files::{Answer, Files, Item, Link, Look, Options, State, Status, Wish};
-use mountli_storage::{Secrets, Storage};
+use mountli_storage::{Access, Secrets, Storage};
 use tokio::runtime::Handle;
 
 use crate::{
@@ -70,9 +70,15 @@ pub fn dir(data: &Path, id: &str) -> PathBuf {
 
 impl Running {
     /// Never fails as a whole: a location with a problem is still there, and says what is wrong.
-    pub fn start(data: &Path, saved: &Saved, secrets: Result<Secrets>, system: &dyn System, runtime: &Handle) -> Self {
+    pub fn start(
+        data: &Path,
+        saved: &Saved,
+        login: Result<(Secrets, Access)>,
+        system: &dyn System,
+        runtime: &Handle,
+    ) -> Self {
         let mut running = Self { files: None, shown: None, problem: None };
-        let started = secrets.and_then(|secrets| {
+        let started = login.and_then(|(secrets, access)| {
             let _inside = runtime.enter();
             let Saved { id, name, target, read_only, .. } = saved;
             let order = Order { id, name, read_only: *read_only, target, secrets: &secrets };
@@ -85,7 +91,7 @@ impl Running {
             let system_keeps = system.keeps_files();
             let limit = if system_keeps { 0 } else { saved.limit };
             let options = Options { limit, read_only: saved.read_only, system_keeps, ..Options::default() };
-            let storage = Storage::new(&saved.target, &secrets)?;
+            let storage = Storage::with(&saved.target, &secrets, &access)?;
             let files = open(&dir(data, &saved.id), storage, options)?;
             running.files = Some(Source::Here(files.clone()));
             let setup = Setup { id: &saved.id, name: &saved.name, read_only: saved.read_only, files };

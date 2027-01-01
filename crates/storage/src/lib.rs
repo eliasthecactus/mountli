@@ -8,6 +8,8 @@ mod error;
 mod ftp;
 mod http;
 mod mark;
+pub mod nextcloud;
+pub mod oauth;
 mod reader;
 mod sftp;
 mod target;
@@ -28,6 +30,7 @@ use futures_util::Stream;
 
 pub use error::{Error, Result};
 pub use mark::Mark;
+pub use oauth::Access;
 pub use reader::Reader;
 pub use target::{Provider, Secrets, Target};
 pub use upload::{Progress, Source};
@@ -139,10 +142,15 @@ pub struct Storage {
 impl Storage {
     /// Prepares everything. Nothing is sent before the first question.
     pub fn new(target: &Target, secrets: &Secrets) -> Result<Self> {
+        Self::with(target, secrets, &Access::default())
+    }
+
+    /// The same for somebody who can store a login that changes while it is used.
+    pub fn with(target: &Target, secrets: &Secrets, access: &Access) -> Result<Self> {
         let service = match target.provider {
             Provider::Sftp => Service::Sftp(Box::new(sftp::Sftp::new(target, secrets)?)),
             Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
-            _ => Service::Dal(Box::new(dal::Dal::new(target, secrets)?)),
+            _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
         Ok(Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default() })
     }

@@ -1,17 +1,21 @@
 import { ArrowLeft, Cloud, Database, Server } from "lucide-react";
-import { choice, choices, type Group } from "../lib/providers";
+import { type Choice, choice, choices, type Group } from "../lib/providers";
 import { toChoice, toLocations } from "../lib/route";
 import { text } from "../lib/text";
-import type { Abilities } from "../lib/types";
+import type { Abilities, SignIn } from "../lib/types";
 import { FormView } from "./FormView";
 
 const groups: Group[] = ["clouds", "servers", "buckets"];
 export const groupIcons: Record<Group, typeof Cloud> = { clouds: Cloud, servers: Server, buckets: Database };
 
+type Props = { chosen: string | null; can: Abilities; signIn: SignIn };
+
 /** First what kind of storage it is, then how to reach it. */
-export function AddView({ chosen, can }: { chosen: string | null; can: Abilities }) {
+export function AddView({ chosen, can, signIn }: Props) {
+  const works = (each: Choice) => signIn.here || each.browser !== "service";
   const found = chosen ? choice(chosen) : undefined;
-  if (found) return <FormView key={found.id} chosen={found} location={null} can={can} />;
+  if (found && works(found))
+    return <FormView key={found.id} chosen={found} location={null} can={can} signIn={signIn} />;
   return (
     <article className="page">
       <a className="back" href={toLocations}>
@@ -28,7 +32,7 @@ export function AddView({ chosen, can }: { chosen: string | null; can: Abilities
             <h2 id={group}>{text.add.groups[group]}</h2>
             <ul>
               {choices
-                .filter((each) => each.group === group)
+                .filter((each) => each.group === group && works(each))
                 .map((each) => (
                   <li key={each.id}>
                     <a href={toChoice(each.id)}>
@@ -40,7 +44,7 @@ export function AddView({ chosen, can }: { chosen: string | null; can: Abilities
           </section>
         );
       })}
-      <p className="hint">{text.add.soon}</p>
+      {!signIn.here && <p className="hint">{text.add.elsewhere}</p>}
     </article>
   );
 }

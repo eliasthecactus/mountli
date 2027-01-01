@@ -1,19 +1,20 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use mountli_files::{Answer, Choice, Files, Wish};
-use mountli_storage::{Secrets, Storage, Target};
+use mountli_storage::{Access, Provider, Secrets, Storage, Target, oauth::Keeper};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::{
-    Abilities, Error, Form, Listing, Location, Overview, Result, Settings, Step, VERSION, examples,
+    Abilities, Error, Form, Listing, Location, Overview, Result, Settings, SignIn, Step, VERSION, examples,
     locations::{self, Running, Source},
+    login::{self, Logins},
     store::{Saved, Store},
     system::{Nothing, System},
     vault::{Safe, Vault},
@@ -25,7 +26,8 @@ const PATIENCE: Duration = Duration::from_secs(25);
 pub struct Engine {
     data: PathBuf,
     system: Box<dyn System>,
-    vault: Mutex<Vault>,
+    vault: Arc<Mutex<Vault>>,
+    logins: Logins,
     state: Mutex<State>,
     /// Does everything that waits for a server. Taken out at the end.
     runtime: Option<Runtime>,
@@ -63,10 +65,31 @@ impl Engine {
         Ok(Self {
             data: data.to_owned(),
             system,
-            vault: Mutex::new(vault),
+            vault: Arc::new(Mutex::new(vault)),
+            logins: Logins::new(),
             state: Mutex::new(State { store, examples, running: BTreeMap::new() }),
             runtime: Some(runtime),
         })
+    }
+
+    /// Whoever calls this has the person in front of it, on this computer. A browser here finds the way back to Mountli
+    /// after a login, which a browser on another device does not.
+    #[must_use]
+    pub fn with_browser(mut self) -> Self {
+        self.logins.browser = true;
+        self
+    }
+
+    /// The page of a login that waits. The window knows only the number, and never opens an address of its own choice.
+    pub fn login_page(&self, login: &str) -> Result<String> {
+        self.logins.address(login)
+    }
+
+    /// The login of a location, and the way to store it again if it changes.
+    fn login(&self, id: &str, provider: Provider) -> Result<(Secrets, Access)> {
+        let secrets = lock(&self.vault).get(id)?;
+        let keeper = InVault { vault: self.vault.clone(), id: id.to_owned() };
+        Ok((secrets, self.logins.kept_by(provider, Arc::new(keeper))))
     }
 
     fn runtime(&self) -> Result<&Runtime> {
@@ -86,12 +109,12 @@ impl Engine {
 
     /// Starts a location, or starts it again with what is new about it.
     fn run(&self, saved: &Saved) -> Result<()> {
-        let secrets = lock(&self.vault).get(&saved.id);
+        let login = self.login(&saved.id, saved.target.provider);
         let mut state = lock(&self.state);
         if let Some(old) = state.running.remove(&saved.id) {
             old.end()?;
         }
-        let running = Running::start(&self.data, saved, secrets, &*self.system, self.runtime()?.handle());
+        let running = Running::start(&self.data, saved, login, &*self.system, self.runtime()?.handle());
         state.running.insert(saved.id.clone(), running);
         Ok(())
     }
@@ -118,6 +141,7 @@ impl Engine {
                 limit: !self.system.keeps_files(),
             },
             settings: state.store.settings()?,
+            sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },
             locations: match state.examples {
                 true => examples::locations(),
                 false => state.store.locations()?.into_iter().map(describe).collect::<Result<Vec<Location>>>()?,
@@ -143,6 +167,19 @@ impl Engine {
             // The interface says that it is on the screen. The smoke test waits for this line.
             "ready" => {
                 tracing::info!("interface ready");
+                return Ok(Value::Null);
+            }
+            "login.begin" if examples => return Err(Error::Examples),
+            "login.begin" => {
+                let form: Form = read(call, "form", params.clone())?;
+                let id: Option<String> = read(call, "id", params)?;
+                let (target, secrets) = self.complete(&form, id.as_deref())?;
+                let (login, address) = self.logins.begin(self.runtime()?, &target, &secrets)?;
+                return Ok(json!({ "login": login, "address": address }));
+            }
+            "login.state" => return Ok(json!(self.logins.state(&read::<String>(call, "login", params)?)?)),
+            "login.cancel" => {
+                self.logins.cancel(self.runtime()?, &read::<String>(call, "login", params)?);
                 return Ok(Value::Null);
             }
             "files.list" if examples => return Ok(json!(examples::listing())),
@@ -225,22 +262,41 @@ impl Engine {
 
     /// What is in the form, together with the secrets that are known already and were not filled in again.
     fn complete(&self, form: &Form, id: Option<&str>) -> Result<(Target, Secrets)> {
-        let mut secrets = match id {
-            Some(id) => lock(&self.vault).get(id)?,
-            None => Secrets::default(),
-        };
         let given = form.secrets.iter().filter(|(_, value)| !value.is_empty());
-        secrets.0.extend(given.map(|(name, value)| (name.clone(), value.clone())));
+        let mut secrets = Secrets(given.map(|(name, value)| (name.clone(), value.clone())).collect());
         let options = form.options.iter().map(|(name, value)| (name.clone(), value.trim().to_owned()));
-        let options = options.filter(|(_, value)| !value.is_empty()).collect();
-        Ok((Target { provider: form.provider, options }, secrets))
+        let mut options: BTreeMap<_, _> = options.filter(|(_, value)| !value.is_empty()).collect();
+        if let Some(number) = &form.login {
+            let known = self.logins.result(number, form.provider)?;
+            options.extend(known.options);
+            secrets = known.secrets;
+        }
+        let target = Target { provider: form.provider, options };
+        // A new location is not stored yet.
+        let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
+        if let Some(old) = old.filter(|_| form.login.is_none()) {
+            let known = lock(&self.vault).get(&old.id)?;
+            if target.may_use_login_of(&old.target) {
+                for (name, value) in known.0 {
+                    secrets.0.entry(name).or_insert(value);
+                }
+            } else if secrets.0.is_empty() && !known.0.is_empty() {
+                return Err(Error::Again);
+            }
+        }
+        Ok((target, secrets))
     }
 
     /// Asks the server whether this location works. Changes nothing.
     fn test(&self, form: &Form, id: Option<&str>) -> Result<()> {
         let (target, secrets) = self.complete(form, id)?;
+        let access = match (&form.login, id) {
+            (Some(number), _) => self.logins.access(target.provider, number),
+            (None, Some(id)) => self.login(id, target.provider)?.1,
+            (None, None) => Access::default(),
+        };
         let answer = self.runtime()?.block_on(async {
-            let storage = Storage::new(&target, &secrets)?;
+            let storage = Storage::with(&target, &secrets, &access)?;
             let late = || mountli_storage::Error::Unreachable("it does not answer".to_owned());
             tokio::time::timeout(PATIENCE, storage.list("/")).await.unwrap_or_else(|_| Err(late()))
         });
@@ -270,6 +326,9 @@ impl Engine {
         let saved = Saved { id, name, target, read_only: form.read_only, paused, limit: form.limit };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
+        if let Some(number) = &form.login {
+            self.logins.used(number);
+        }
         if paused { Ok(()) } else { self.run(&saved) }
     }
 
@@ -331,8 +390,8 @@ impl Engine {
 
     /// How many changes a location has that is not running.
     fn look_at(&self, saved: &Saved) -> Result<usize> {
-        let secrets = lock(&self.vault).get(&saved.id);
-        Running::start(&self.data, saved, secrets, &Nothing, self.runtime()?.handle()).waiting()
+        let login = self.login(&saved.id, saved.target.provider);
+        Running::start(&self.data, saved, login, &Nothing, self.runtime()?.handle()).waiting()
     }
 
     fn pause(&self, id: &str, paused: bool) -> Result<()> {
@@ -350,18 +409,36 @@ impl Engine {
 
     fn retry(&self, id: &str) -> Result<()> {
         let saved = lock(&self.state).store.location(id)?;
-        let secrets = lock(&self.vault).get(id)?;
+        let (secrets, access) = self.login(id, saved.target.provider)?;
         match self.files(id) {
             Ok(files) => {
                 let storage = {
                     let _inside = self.runtime()?.enter();
-                    Storage::new(&saved.target, &secrets)?
+                    Storage::with(&saved.target, &secrets, &access)?
                 };
                 files.set_storage(storage);
                 Ok(())
             }
             Err(_) => self.run(&saved),
         }
+    }
+}
+
+/// The login of a location that changes while it is used.
+struct InVault {
+    vault: Arc<Mutex<Vault>>,
+    id: String,
+}
+
+impl Keeper for InVault {
+    fn latest(&self) -> Option<String> {
+        Some(lock(&self.vault).get(&self.id).ok()?.get("refresh").to_owned())
+    }
+
+    fn replace(&self, old: &str, new: &str) -> bool {
+        let mut vault = lock(&self.vault);
+        let Ok(mut secrets) = vault.get(&self.id) else { return false };
+        login::renew(&mut secrets, old, new) && vault.set(&self.id, Some(secrets)).is_ok()
     }
 }
 
@@ -415,7 +492,9 @@ fn read<T: DeserializeOwned>(call: &str, name: &str, mut params: Value) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use mountli_testserver::TestServer;
+    use std::io::{Read, Write};
+
+    use mountli_testserver::{TestServer, accounts::Accounts};
 
     use super::*;
     use crate::vault::KeyFile;
@@ -543,6 +622,27 @@ mod tests {
     }
 
     #[test]
+    fn a_password_never_follows_to_another_server() {
+        let (server, other) = (TestServer::empty().unwrap(), TestServer::empty().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let engine = open(dir.path());
+        let added = engine.call("location.add", json!({ "form": form(&server) })).unwrap();
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let mut changed = form(&other);
+        changed["secrets"] = json!({});
+        for call in ["location.test", "location.change"] {
+            let refused = json!(engine.call(call, json!({ "id": id, "form": changed })).unwrap_err());
+            assert_eq!(refused["code"], "login-again", "{call}");
+        }
+        assert_eq!(other.control.listed(), 0);
+        engine.call("location.change", json!({ "id": id, "form": form(&other) })).unwrap();
+        // Another folder on the same server needs no password.
+        changed["options"]["folder"] = json!("/photos");
+        engine.call("location.change", json!({ "id": id, "form": changed })).unwrap();
+        assert_eq!(engine.vault.lock().unwrap().get(&id).unwrap().get("password"), "secret");
+    }
+
+    #[test]
     fn a_form_says_what_is_wrong_with_it() {
         let dir = tempfile::tempdir().unwrap();
         let engine = open(dir.path());
@@ -553,6 +653,265 @@ mod tests {
         let nobody = json!({ "name": "", "provider": "webdav", "options": { "address": "http://127.0.0.1:9" } });
         assert_eq!(code(nobody), "unreachable");
         assert!(engine.overview().unwrap().locations.is_empty());
+    }
+
+    /// Asks until the login is over, one way or the other.
+    fn ended(engine: &Engine, login: &Value) -> Value {
+        for _ in 0..200 {
+            let state = engine.call("login.state", json!({ "login": login })).unwrap();
+            if state["state"] != "waiting" {
+                return state;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the login never ends");
+    }
+
+    /// What a browser does: one request, and the whole answer.
+    fn get(address: &str) -> String {
+        let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut stream = std::net::TcpStream::connect(host.replace("localhost", "127.0.0.1")).unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    fn cloud_form(server: &TestServer) -> Value {
+        json!({ "name": "Cloud", "provider": "webdav", "options": { "address": server.address() } })
+    }
+
+    fn with_login(mut form: Value, login: &Value) -> Value {
+        form["login"] = login.clone();
+        json!({ "form": form })
+    }
+
+    #[test]
+    fn a_nextcloud_is_added_without_typing_a_password() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let form = cloud_form(&server);
+        let begun = engine.call("login.begin", json!({ "form": form })).unwrap();
+        let login = &begun["login"];
+        assert!(begun["address"].as_str().unwrap().starts_with(&server.address()), "{begun}");
+        assert_eq!(engine.login_page(login.as_str().unwrap()).unwrap(), begun["address"]);
+        assert_eq!(engine.call("login.state", json!({ "login": login })).unwrap(), json!({ "state": "waiting" }));
+        // Nobody can use it before a person has agreed.
+        let early = json!(engine.call("location.add", with_login(form.clone(), login)).unwrap_err());
+        assert_eq!(early["code"], "login-over");
+
+        server.control.confirm(begun["address"].as_str().unwrap());
+        // The interface hears who it is, and nothing else.
+        assert_eq!(ended(&engine, login), json!({ "state": "done", "user": "anna@example.ch" }));
+        engine.call("location.test", with_login(form.clone(), login)).unwrap();
+        let added = engine.call("location.add", with_login(form.clone(), login)).unwrap();
+        assert!(!added.to_string().contains("invented"), "{added}");
+        let options = &added["locations"][0]["options"];
+        assert_eq!(options["address"], format!("{}/remote.php/dav/files/anna", server.address()));
+        let id = added["locations"][0]["id"].clone();
+        let listing = engine.call("files.list", json!({ "id": id })).unwrap();
+        assert_eq!(listing["entries"][0]["name"], "Welcome.txt");
+
+        // It is used once. After a restart, the location still has it.
+        assert_eq!(json!(engine.call("location.add", with_login(form, login)).unwrap_err())["code"], "login-over");
+        engine.call("login.cancel", json!({ "login": login })).unwrap();
+        drop(engine);
+        let engine = open(dir.path());
+        assert_eq!(engine.call("files.list", json!({ "id": id })).unwrap(), listing);
+        assert_eq!(server.control.passwords(), 1);
+    }
+
+    #[test]
+    fn a_nextcloud_cannot_send_a_person_to_somebody_else() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let begin = || engine.call("login.begin", json!({ "form": cloud_form(&server) }));
+        let evil = "http://evil.example";
+        for (page, poll) in [(Some(evil), None), (None, Some(evil)), (Some("https://127.0.0.1:1"), None)] {
+            server.control.lead_astray(page, poll);
+            let refused = json!(begin().unwrap_err());
+            assert_eq!(refused["code"], "address");
+            assert!(!refused.to_string().contains("evil"), "{refused}");
+        }
+        server.control.lead_astray(None, None);
+        begin().unwrap();
+        // Something else than a Nextcloud.
+        let nobody = TestServer::empty().unwrap();
+        let wrong = json!({ "name": "", "provider": "webdav", "options": { "address": format!("{}/nothing", nobody.address()) } });
+        assert_eq!(json!(engine.call("login.begin", json!({ "form": wrong })).unwrap_err())["code"], "address");
+    }
+
+    #[test]
+    fn a_login_that_nobody_wants_any_more_is_over_and_given_back() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let mut engine = open(dir.path());
+        let begin = |engine: &Engine| {
+            let begun = engine.call("login.begin", json!({ "form": cloud_form(&server) })).unwrap();
+            (begun["login"].clone(), begun["address"].as_str().unwrap().to_owned())
+        };
+        let code = |engine: &Engine, login: &Value| {
+            json!(engine.call("login.state", json!({ "login": login })).unwrap_err())["code"].clone()
+        };
+        let (login, _) = begin(&engine);
+        assert_eq!(engine.call("login.cancel", json!({ "login": login })).unwrap(), Value::Null);
+        assert_eq!(code(&engine, &login), "login-over");
+        assert!(engine.login_page(login.as_str().unwrap()).is_err());
+
+        let (login, page) = begin(&engine);
+        server.control.confirm(&page);
+        ended(&engine, &login);
+        assert_eq!(server.control.passwords(), 1);
+        engine.call("login.cancel", json!({ "login": login })).unwrap();
+        for _ in 0..100 {
+            if server.control.passwords() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(server.control.passwords(), 0);
+
+        engine.logins.lasts = Duration::from_millis(100);
+        let (login, _) = begin(&engine);
+        let late = ended(&engine, &login);
+        assert_eq!((&late["state"], &late["problem"]["code"]), (&json!("failed"), &json!("login-late")));
+    }
+
+    /// An engine for which an imitation takes the place of all three services.
+    fn open_with(accounts: &Accounts, dir: &Path) -> Engine {
+        let mut engine = Engine::open(dir, Box::new(Nothing), Box::new(KeyFile(dir.join("vault.key")))).unwrap();
+        engine.logins.imitate(&accounts.address());
+        engine.start().unwrap();
+        engine.with_browser()
+    }
+
+    fn service_form(provider: &str) -> Value {
+        json!({ "name": "Drive", "provider": provider, "options": { "client": "mountli" } })
+    }
+
+    #[test]
+    fn a_service_is_added_through_its_own_page_and_survives_new_keys() {
+        for provider in ["onedrive", "dropbox", "googledrive"] {
+            let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+            let engine = open_with(&accounts, dir.path());
+            let begun = engine.call("login.begin", json!({ "form": service_form(provider) })).unwrap();
+            let (login, page) = (&begun["login"], begun["address"].as_str().unwrap());
+            let back = accounts.visit(page, true);
+
+            // Somebody else on this computer knocks, and so does the browser itself, for its little picture.
+            let (here, _) = back.split_once('?').unwrap();
+            for wrong in ["?code=stolen&state=guessed", "?code=stolen", "?error=access_denied", "favicon.ico", ""] {
+                let answer = get(&format!("{here}{wrong}"));
+                assert!(answer.starts_with("HTTP/1.1 404") && !answer.contains("stolen"), "{answer}");
+            }
+            assert_eq!(engine.call("login.state", json!({ "login": login })).unwrap()["state"], "waiting");
+            assert!(accounts.asked().is_empty(), "nothing may be traded for a wrong state");
+
+            let answer = get(&back);
+            assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("go back to Mountli"), "{answer}");
+            assert!(!answer.contains("invented"), "the page repeats nothing");
+            assert_eq!(ended(&engine, login), json!({ "state": "done", "user": null }), "{provider}");
+            // Nobody listens any more.
+            let port = here.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+
+            // Every key works once in this imitation, so this fails if any of them gets lost on the way.
+            let form = with_login(service_form(provider), login);
+            let tried = engine.call("location.test", form.clone());
+            tried.unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()));
+            let added = engine.call("location.add", form).unwrap();
+            assert!(!added.to_string().contains("invented"), "{added}");
+            let id = added["locations"][0]["id"].clone();
+            let list = |engine: &Engine| engine.call("files.list", json!({ "id": id })).unwrap();
+            assert_eq!(list(&engine)["entries"][0]["name"], "Letter.txt", "{provider}");
+            drop(engine);
+            for _ in 0..2 {
+                let engine = open_with(&accounts, dir.path());
+                assert_eq!(list(&engine)["entries"][0]["name"], "Letter.txt");
+                assert_eq!(lock(&engine.vault).get(id.as_str().unwrap()).unwrap().get("refresh"), accounts.lasting());
+            }
+            let asked = accounts.asked();
+            assert!(asked.iter().filter(|each| *each == "refresh_token").count() >= 3, "{asked:?}");
+            assert!(!asked.iter().any(|each| each.ends_with("401")), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_no_in_the_browser_is_a_no() {
+        let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open_with(&accounts, dir.path());
+        let begun = engine.call("login.begin", json!({ "form": service_form("googledrive") })).unwrap();
+        let answer = get(&accounts.visit(begun["address"].as_str().unwrap(), false));
+        assert!(answer.contains("Not signed in"), "{answer}");
+        assert_eq!(ended(&engine, &begun["login"])["problem"]["code"], "login-declined");
+        assert!(accounts.asked().is_empty());
+    }
+
+    #[test]
+    fn a_secret_is_only_sent_if_there_is_one() {
+        let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open_with(&accounts, dir.path());
+        accounts.want_secret("not so secret");
+        let sign_in = |form: &Value| {
+            let begun = engine.call("login.begin", json!({ "form": form })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            (ended(&engine, &begun["login"]), begun["login"].clone())
+        };
+        let mut form = service_form("googledrive");
+        assert_eq!(sign_in(&form).0["problem"]["code"], "address");
+        form["secrets"] = json!({ "client": "not so secret" });
+        let (state, login) = sign_in(&form);
+        assert_eq!(state["state"], "done");
+        engine.call("location.test", with_login(service_form("googledrive"), &login)).unwrap();
+    }
+
+    #[test]
+    fn what_a_service_takes_back_is_noticed() {
+        let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open_with(&accounts, dir.path());
+        let sign_in = || {
+            let begun = engine.call("login.begin", json!({ "form": service_form("dropbox") })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            ended(&engine, &begun["login"]);
+            begun["login"].clone()
+        };
+        let login = sign_in();
+        let added = engine.call("location.add", with_login(service_form("dropbox"), &login)).unwrap();
+        let id = added["locations"][0]["id"].clone();
+        let works = || engine.call("location.test", json!({ "form": service_form("dropbox"), "id": id }));
+        works().unwrap();
+        // The key for an hour ends early. Nobody has to hear about that.
+        let files = engine.files(id.as_str().unwrap()).unwrap();
+        accounts.end_key();
+        engine.runtime().unwrap().block_on(files.list(Files::ROOT)).unwrap();
+        // The whole login is taken back. Only a person can help.
+        accounts.end_login();
+        assert_eq!(json!(works().unwrap_err())["code"], "login");
+        let login = sign_in();
+        let mut form = with_login(service_form("dropbox"), &login);
+        form["id"] = id.clone();
+        engine.call("location.change", form).unwrap();
+        works().unwrap();
+    }
+
+    #[test]
+    fn a_page_cannot_come_back_from_another_computer() {
+        let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+        let mut engine = open_with(&accounts, dir.path());
+        let begin = |engine: &Engine, form: Value| engine.call("login.begin", json!({ "form": form }));
+        // Without a client ID, there is nothing to sign in with.
+        let without = json!({ "name": "", "provider": "onedrive" });
+        assert_eq!(json!(begin(&engine, without.clone()).unwrap_err())["code"], "address");
+        assert_eq!(engine.overview().unwrap().sign_in, SignIn { here: true, known: vec![] });
+        // A second login with the same service takes the place of the first one, because there is only one port.
+        let first = begin(&engine, service_form("dropbox")).unwrap();
+        begin(&engine, service_form("dropbox")).unwrap();
+        assert!(engine.call("login.state", json!({ "login": first["login"] })).is_err());
+
+        engine.logins.browser = false;
+        assert_eq!(json!(begin(&engine, service_form("dropbox")).unwrap_err())["code"], "login-elsewhere");
+        assert!(!engine.overview().unwrap().sign_in.here);
+        let examples = Engine::with_examples().unwrap();
+        assert_eq!(json!(begin(&examples, without).unwrap_err())["code"], "examples");
     }
 
     #[test]

@@ -1,17 +1,22 @@
 import { ArrowLeft } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { bytes } from "../lib/format";
-import { type Choice, type Field, toForm } from "../lib/providers";
+import { links } from "../lib/links";
+import { useLogin } from "../lib/login";
+import { type Choice, choice, type Field, keepsLogin, needed, toForm } from "../lib/providers";
 import { toAdd, toLocation } from "../lib/route";
 import { save } from "../lib/store";
 import { text } from "../lib/text";
-import type { Abilities, Location, Problem } from "../lib/types";
+import type { Abilities, Form, Location, Problem, SignIn } from "../lib/types";
+import { Link } from "../ui/Link";
 
 const GB = 1_000_000_000;
 const limits = [1, 5, 10, 20, 50, 100, 500].map((count) => count * GB);
 
+type Props = { chosen: Choice; location: Location | null; can: Abilities; signIn: SignIn };
+
 /** For a new location, and for changing one. Secrets that are known already are not shown, only that they are. */
-export function FormView({ chosen, location, can }: { chosen: Choice; location: Location | null; can: Abilities }) {
+export function FormView({ chosen, location, can, signIn }: Props) {
   const [typed, setTyped] = useState<Record<string, string>>(() => ({
     ...Object.fromEntries(chosen.fields.flatMap((field) => (field.value ? [[field.name, field.value]] : []))),
     ...location?.options,
@@ -22,22 +27,53 @@ export function FormView({ chosen, location, can }: { chosen: Choice; location: 
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const back = location ? toLocation(location.id) : toAdd;
+  const id = location?.id ?? null;
 
-  async function submit(fingerprint?: string) {
+  // A location of a Nextcloud is changed like every other WebDAV server, and can still sign in on its page.
+  const page = (location ? choice(location.options.preset ?? "") : undefined)?.browser ?? chosen.browser;
+  const inBrowser = page === "server" || (page === "service" && signIn.here);
+  const [byHand, setByHand] = useState(!inBrowser);
+  const fields = needed(chosen, byHand || location !== null, signIn.known);
+  const known = location !== null && keepsLogin(location.options, typed, chosen);
+  const ownApp = fields.some((field) => field.ownApp);
+  const login = useLogin((number) => void submit({ login: number }), setProblem);
+  const visit = login.visit;
+  const first = inBrowser && !byHand && !location && !visit?.done;
+
+  function form(more: Record<string, string> = {}): Form {
+    const shown = new Set(fields.map((field) => field.name));
+    const answers = location ? typed : Object.fromEntries(Object.entries(typed).filter(([name]) => shown.has(name)));
+    // What is changed is already complete, so nothing is added to it again.
+    const form = toForm(chosen, { ...answers, ...more }, location ? (options) => options : undefined);
+    if (location?.options.preset) form.options.preset = location.options.preset;
+    return { ...form, name: name.trim() || chosen.name, readOnly, limit };
+  }
+
+  async function submit({ fingerprint, login }: { fingerprint?: string; login?: string } = {}) {
     setBusy(true);
     setProblem(null);
-    const answers = fingerprint ? { ...typed, fingerprint } : typed;
-    // What is changed is already complete, so nothing is added to it again.
-    const form = toForm(chosen, answers, location ? (options) => options : undefined);
-    if (location?.options.preset) form.options.preset = location.options.preset;
-    const wrong = await save({ ...form, name: name.trim() || chosen.name, readOnly, limit }, location?.id ?? null);
+    const number = login ?? (visit?.done ? visit.login : undefined);
+    const wrong = await save({ ...form(fingerprint ? { fingerprint } : {}), login: number }, id);
     setProblem(wrong);
+    setBusy(false);
+  }
+
+  async function begin() {
+    setBusy(true);
+    setProblem(null);
+    await login.begin(form(), id);
     setBusy(false);
   }
 
   const send = (event: FormEvent) => {
     event.preventDefault();
-    void submit();
+    void (first ? begin() : submit());
+  };
+
+  const turn = () => {
+    login.end();
+    setProblem(null);
+    setByHand(!byHand);
   };
 
   return (
@@ -48,13 +84,18 @@ export function FormView({ chosen, location, can }: { chosen: Choice; location: 
       <header>
         <h1>{location ? text.add.change : chosen.name}</h1>
         {chosen.note && !location && <p>{chosen.note}</p>}
+        {ownApp && (
+          <p>
+            {text.login.ownApp(chosen.name)} <Link to={links.ownApp(chosen.id)}>{text.login.how}</Link>
+          </p>
+        )}
       </header>
       <form onSubmit={send}>
-        {chosen.fields.map((field) => (
+        {fields.map((field) => (
           <Input
             key={field.name}
             field={field}
-            known={location !== null}
+            known={known}
             value={typed[field.name] ?? ""}
             onChange={(value) => setTyped({ ...typed, [field.name]: value })}
           />
@@ -90,7 +131,7 @@ export function FormView({ chosen, location, can }: { chosen: Choice; location: 
             <code>{problem.detail}</code>
             <p>{text.add.key.body}</p>
             <div className="buttons">
-              <button type="button" className="main" onClick={() => void submit(problem.detail ?? "")}>
+              <button type="button" className="main" onClick={() => void submit({ fingerprint: problem.detail ?? "" })}>
                 {text.add.key.yes}
               </button>
               <button type="button" onClick={() => setProblem(null)}>
@@ -98,8 +139,22 @@ export function FormView({ chosen, location, can }: { chosen: Choice; location: 
               </button>
             </div>
           </section>
+        ) : visit && !visit.done ? (
+          <section className="notice calm" aria-live="polite">
+            <b>{text.login.waiting}</b>
+            <p>{text.login.waitingHint}</p>
+            <div className="buttons">
+              <button type="button" onClick={login.openAgain}>
+                {text.login.open}
+              </button>
+              <button type="button" onClick={login.end}>
+                {text.add.cancel}
+              </button>
+            </div>
+          </section>
         ) : (
           <>
+            {visit && <p aria-live="polite">{text.login.signedIn(visit.user)}</p>}
             {problem && (
               <p className="wrong" role="alert">
                 {problem.message}
@@ -107,8 +162,18 @@ export function FormView({ chosen, location, can }: { chosen: Choice; location: 
             )}
             <div className="buttons">
               <button type="submit" className="main" disabled={busy}>
-                {busy ? text.add.connecting : location ? text.add.save : text.add.connect}
+                {busy ? text.add.connecting : first ? text.login.browser : location ? text.add.save : text.add.connect}
               </button>
+              {inBrowser && (location || visit) && (
+                <button type="button" disabled={busy} onClick={() => void begin()}>
+                  {text.login.again}
+                </button>
+              )}
+              {page === "server" && !location && !visit && (
+                <button type="button" className="link" disabled={busy} onClick={turn}>
+                  {byHand ? text.login.byBrowser : text.login.byHand}
+                </button>
+              )}
             </div>
           </>
         )}

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { parse, type Route, toLocation, toLocations } from "./route";
-import type { Form, Listing, Overview, Problem, Theme } from "./types";
+import type { Form, Listing, Login, Overview, Problem, Theme } from "./types";
 
 type Store = { overview: Overview | null; problem: Problem | null; route: Route };
 
@@ -90,6 +90,17 @@ export async function save(form: Form, id: string | null): Promise<Problem | nul
     return toProblem(reason);
   }
 }
+
+/** Starts a login in the browser. `address` is the page for it. */
+export const beginLogin = (form: Form, id: string | null) =>
+  call<{ login: string; address: string }>("login.begin", { form, id });
+export const loginState = (login: string) => call<Login>("login.state", { login });
+export const cancelLogin = (login: string) => call("login.cancel", { login });
+/** The app opens the page itself, so that no window can send a person anywhere else. */
+export const openLogin = async (login: string, address: string) => {
+  if (inApp) await call("login.open", { login });
+  else window.open(address, "_blank", "noopener,noreferrer");
+};
 
 export async function start(): Promise<void> {
   paint();

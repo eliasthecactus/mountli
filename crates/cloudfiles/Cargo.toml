@@ -14,6 +14,8 @@ cloud-filter = "0.1"
 mountli-storage.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
+# The same as in cloud-filter.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_CloudFilters"] }
 
 [lints]
 workspace = true

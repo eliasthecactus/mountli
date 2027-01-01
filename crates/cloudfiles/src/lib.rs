@@ -6,6 +6,7 @@
 #![cfg(windows)]
 
 mod files;
+mod native;
 
 use std::{
     io,
@@ -51,15 +52,19 @@ impl Mount {
 pub fn remove(folder: &Path) -> io::Result<()> {
     let folder = absolute(folder)?;
     if registered(&folder) == Some(true) {
-        SyncRootId::from_path(&folder)?.unregister()?;
+        id(&folder)?.unregister()?;
     }
     Ok(())
 }
 
 /// Whether Windows knows this folder, and whether it is one of Mountli's.
 fn registered(folder: &Path) -> Option<bool> {
-    let id = SyncRootId::from_path(folder).ok()?;
-    Some(id.to_components().0.to_string_lossy() == PROVIDER)
+    native::provider(folder).map(|provider| provider == PROVIDER)
+}
+
+fn id(folder: &Path) -> io::Result<SyncRootId> {
+    let user = SecurityId::current_user()?;
+    Ok(SyncRootIdBuilder::new(PROVIDER).user_security_id(user).account_name(account(folder)).build())
 }
 
 fn register(folder: &Path) -> io::Result<()> {
@@ -72,15 +77,13 @@ fn register(folder: &Path) -> io::Result<()> {
         .with_display_name(name)
         .with_icon(r"%SystemRoot%\system32\imageres.dll,-1043")
         .with_version(env!("CARGO_PKG_VERSION"))
-        // Only the parts that a program reads are fetched, not the whole file.
-        .with_hydration_type(HydrationType::Partial)
+        // A program gets the first byte of a file when all of it is here. `Progressive` would hand over each part at
+        // once, but then most programs cannot copy a file (error 379), and the process of a Mountli that is ended
+        // during a transfer does not disappear.
+        .with_hydration_type(HydrationType::Full)
         .with_population_type(PopulationType::Full)
         .with_path(folder)?;
-    let id = SyncRootIdBuilder::new(PROVIDER)
-        .user_security_id(SecurityId::current_user()?)
-        .account_name(account(folder))
-        .build();
-    id.register(info).map_err(|error| io::Error::other(format!("Windows does not accept the folder: {error}")))
+    id(folder)?.register(info).map_err(|error| io::Error::other(format!("Windows does not accept the folder: {error}")))
 }
 
 /// Windows wants a name for each folder that stays the same, and that contains no `!`.

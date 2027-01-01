@@ -1,9 +1,8 @@
 //! The answers to Windows. It asks on several threads of its own, and each of them may wait for the server.
 
 use std::{
-    collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use cloud_filter::{
@@ -13,56 +12,60 @@ use cloud_filter::{
     placeholder_create_info::PlaceholderCreateInfo,
     utility::{FileTime, WriteAt},
 };
-use mountli_storage::{Entry, Error, Reader, Storage};
+use mountli_storage::{Entry, Error, Storage};
 use tokio::runtime::Handle;
 
 /// Windows takes content only in multiples of this.
 const PAGE: u64 = 4096;
-/// Content is handed over in pieces of this size, so that Windows sees that it goes on.
-const PIECE: u64 = 1 << 20;
+/// Content is handed over in pieces. Windows often refuses smaller ones, with a different error each time. Bigger ones
+/// take less work, but after a minute without any, Windows gives up. So they only grow while they arrive quickly.
+const SMALLEST: u64 = 1 << 20;
+const BIGGEST: u64 = 4 << 20;
+const QUICK: Duration = Duration::from_millis(200);
+const SLOW: Duration = Duration::from_secs(2);
 /// Windows itself refuses more than 4 KiB of notes for each entry.
 const LONGEST_PATH: usize = 4096;
 /// Entries for which Windows gets its answer at once.
 const BATCH: usize = 256;
 const READ_ONLY: u32 = 0x1;
 
-type Open = Arc<Mutex<Reader>>;
-
 pub struct Files {
     storage: Storage,
     runtime: Handle,
-    /// By the number that Windows gives to a file.
-    open: Mutex<HashMap<i64, Open>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Files {
     pub fn new(storage: Storage, runtime: Handle) -> Self {
-        Self { storage, runtime, open: Mutex::default() }
+        Self { storage, runtime }
     }
 
-    fn send(&self, path: &str, file: i64, size: u64, ticket: &ticket::FetchData, range: Range<u64>) -> CResult<()> {
-        let reader =
-            lock(&self.open).entry(file).or_insert_with(|| Arc::new(Mutex::new(self.storage.open(path, size)))).clone();
-        let mut reader = lock(&reader);
-        tracing::debug!(file, ?range, "Windows asks for content");
-        let mut at = range.start / PAGE * PAGE;
-        let end = range.end.next_multiple_of(PAGE).min(size);
+    fn send(&self, path: &str, size: u64, ticket: &ticket::FetchData, wanted: Range<u64>) -> CResult<()> {
+        let mut reader = self.storage.open(path, size, None);
+        let mut at = wanted.start / PAGE * PAGE;
+        let end = wanted.end.next_multiple_of(PAGE).min(size);
+        let mut piece = SMALLEST;
         while at < end {
-            let next = (at + PIECE).min(end);
+            let start = Instant::now();
+            // Without a small rest at the end.
+            let next = if end - at < piece + SMALLEST { end } else { at + piece };
             let bytes = self.runtime.block_on(reader.read(at..next)).map_err(|error| refuse(&error))?;
             if bytes.len() as u64 != next - at {
                 tracing::warn!("a part of a file has the wrong length");
                 return Err(CloudErrorKind::Unsuccessful);
             }
             if let Err(error) = ticket.write_at(&bytes, at) {
-                tracing::warn!(file, at, "Windows does not take a part of a file: {error}");
+                // This is also how Windows says that the program is gone.
+                tracing::debug!("Windows does not take a part of a file: {error}");
                 return Err(CloudErrorKind::RequestAborted);
             }
             at = next;
+            // For the sign in Explorer. Nothing depends on it.
+            let _ = ticket.report_progress(size, at);
+            match start.elapsed() {
+                took if took < QUICK => piece = (piece * 2).min(BIGGEST),
+                took if took > SLOW => piece = (piece / 2).max(SMALLEST),
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -71,7 +74,7 @@ impl Files {
 impl SyncFilter for Files {
     fn fetch_data(&self, request: Request, ticket: ticket::FetchData, info: info::FetchData) -> CResult<()> {
         let path = path(&request)?;
-        self.send(&path, request.file_id(), request.file_size(), &ticket, info.required_file_range())
+        self.send(&path, request.file_size(), &ticket, info.required_file_range())
     }
 
     fn fetch_placeholders(
@@ -94,12 +97,6 @@ impl SyncFilter for Files {
             })?;
         }
         Ok(())
-    }
-
-    /// The last program closed the file.
-    fn closed(&self, request: Request, _: info::Closed) {
-        tracing::debug!(file = request.file_id(), "closed");
-        lock(&self.open).remove(&request.file_id());
     }
 }
 
@@ -146,10 +143,11 @@ fn refuse(error: &Error) -> CloudErrorKind {
     let (reason, kind) = match error {
         Error::Absent => ("it is not there", CloudErrorKind::NotInSync),
         Error::Login => ("the login is not accepted", CloudErrorKind::AuthenticationFailed),
-        Error::Refused => ("the server refuses", CloudErrorKind::AccessDenied),
+        Error::Refused(_) => ("the server refuses", CloudErrorKind::AccessDenied),
         Error::Unreachable(_) | Error::Address(_) => {
             ("the server is not reachable", CloudErrorKind::NetworkUnavailable)
         }
+        _ => ("something else is wrong", CloudErrorKind::Unsuccessful),
     };
     tracing::warn!("something cannot be read: {reason}");
     kind

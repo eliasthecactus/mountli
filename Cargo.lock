@@ -3239,6 +3239,7 @@ dependencies = [
  "mountli-storage",
  "tokio",
  "tracing",
+ "windows",
 ]
 
 [[package]]

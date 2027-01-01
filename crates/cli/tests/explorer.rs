@@ -466,6 +466,31 @@ fn many_new_files_arrive() {
 }
 
 #[test]
+fn a_folder_is_kept_with_everything_in_it() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["/Work", "/Work/Deep"] {
+        server.control.create_folder(folder);
+        server.control.write(&format!("{folder}/Letter.txt"), folder);
+    }
+    let windows = Windows::new(server);
+    assert_eq!(windows.names(""), ["Work"]);
+    attrib(&["+P"], &windows.at("Work"));
+    let asked = |path| !windows.server.control.asked(path).is_empty();
+    soon("everything is fetched", 40, || asked("/Work/Letter.txt") && asked("/Work/Deep/Letter.txt"));
+    thread::sleep(Duration::from_secs(1));
+    windows.server.control.fall_silent();
+    windows.has("Work/Letter.txt", "/Work");
+    windows.has("Work/Deep/Letter.txt", "/Work/Deep");
+    windows.server.control.come_back();
+    // What comes later belongs to it as well.
+    windows.server.control.write("/Work/Deep/New.txt", "new");
+    soon("a new file is fetched, too", 60, || asked("/Work/Deep/New.txt"));
+    attrib(&["-P", "+U"], &windows.at("Work/Letter.txt"));
+    soon("one of them makes room", 20, || space(&windows.at("Work/Letter.txt")) == 0);
+    windows.has("Work/Letter.txt", "/Work");
+}
+
+#[test]
 fn a_big_file_goes_to_the_server() {
     let windows = Windows::new(TestServer::empty().unwrap());
     let (start, mut piece) = (Instant::now(), vec![0; 1 << 20]);

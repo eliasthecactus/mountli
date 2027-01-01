@@ -630,9 +630,17 @@ impl Keeper {
         let path = self.shared.at(&entry.path);
         disk::agree(&path, true, &Note::of(&item), 0)?;
         self.shared.index().set(Note::of(&item), true);
-        self.shared.index().fill(item.id);
         tracing::debug!("a new folder is taken over");
-        let inside: Vec<_> = fs::read_dir(&path)?.flatten().map(|found| entry.path.join(found.file_name())).collect();
+        if !entry.found.whole {
+            // Windows asks for what is in it when somebody looks.
+            return Ok(());
+        }
+        self.shared.index().fill(item.id);
+        let mut inside: Vec<_> =
+            fs::read_dir(&path)?.flatten().map(|found| entry.path.join(found.file_name())).collect();
+        // If there was another folder with this name, whatever was in it is gone as well.
+        let before = self.shared.index().children(item.id);
+        inside.extend(before.into_iter().filter_map(|id| self.path(id)));
         self.go_through(inside);
         if !matches!(item.state, State::Waiting | State::Here) {
             // The server may have something in it.

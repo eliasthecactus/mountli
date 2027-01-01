@@ -295,7 +295,13 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
     }
     let method = request.method().as_str().to_owned();
     if matches!(method.as_str(), "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY") {
-        let to = request.headers().get("destination").and_then(|to| to.to_str().ok()).map(plain).unwrap_or_default();
+        let to = request.headers().get("destination").and_then(|to| to.to_str().ok()).unwrap_or_default();
+        // Apache knows a folder only by the slash at the end, in both addresses.
+        let slashes = request.uri().path().ends_with('/') && to.ends_with('/');
+        if method == "MOVE" && !slashes && matches!(lock(&control.files).get(&path), Some(None)) {
+            return StatusCode::MOVED_PERMANENTLY.into_response();
+        }
+        let to = plain(to);
         let (known, line) = (control.clone(), format!("{method} {path} {to}"));
         let slow = lock(&known.faults).front() == Some(&Fault::SlowMove);
         let from = path.clone();

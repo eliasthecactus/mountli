@@ -4,6 +4,7 @@
 use std::{
     collections::BTreeMap,
     path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -22,6 +23,16 @@ struct Server {
     /// Whether it keeps earlier versions.
     #[serde(default)]
     versions: bool,
+    /// A test server that compares first and deletes a moment later. The real one does both in one step.
+    #[serde(default)]
+    gap: bool,
+}
+
+/// Several tests use the same server at the same time, and some clocks give them the same time.
+fn unique() -> String {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    format!("{time} {} {}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))
 }
 
 const NAMES: [&str; 9] = [
@@ -87,7 +98,7 @@ async fn check_encrypted(server: Server) {
 }
 
 async fn check(server: Server) {
-    let Server { name, mut target, secrets, versions } = server;
+    let Server { name, mut target, secrets, versions, gap } = server;
     let start = Instant::now();
     let mut storage = Storage::new(&target, &secrets).unwrap();
     if target.provider == Provider::Sftp && target.get("fingerprint").is_empty() {
@@ -112,8 +123,7 @@ async fn check(server: Server) {
         assert!(visit.ask().await.unwrap().is_none());
     }
 
-    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let top = format!("/Test {time}");
+    let top = format!("/Test {}", unique());
     storage.create_folder(&top).await.unwrap();
     storage.create_folder(&top).await.unwrap();
     assert!(names(storage.list("/").await.unwrap()).contains(&top[1..].to_owned()));
@@ -258,7 +268,7 @@ async fn check(server: Server) {
     storage.delete_folder(&many).await.unwrap();
     assert_eq!(names(storage.list(&top).await.unwrap()), ["Big file.bin", "Moved"]);
 
-    folders_move_completely(&storage, &format!("{top}/Moves")).await;
+    folders_move_completely(&storage, &format!("{top}/Moves"), gap).await;
 
     storage.delete_folder(&top).await.unwrap();
     assert_eq!(storage.list(&top).await, Err(Error::Absent));
@@ -271,7 +281,7 @@ async fn check(server: Server) {
 }
 
 /// Some storages have no real folders. Then every file moves by itself, which takes a while and can stop halfway.
-async fn folders_move_completely(storage: &Storage, top: &str) {
+async fn folders_move_completely(storage: &Storage, top: &str, gap: bool) {
     let (from, to) = (format!("{top}/From"), format!("{top}/To"));
     storage.create_folder(top).await.unwrap();
     storage.create_folder(&from).await.unwrap();
@@ -285,7 +295,7 @@ async fn folders_move_completely(storage: &Storage, top: &str) {
         // A server with real folders may refuse the move while somebody writes.
         for number in 0..if storage.moves_folders() { 0 } else { 12 } {
             let (name, expect) = match storage.look(&format!("{from}/{number}.txt"), false).await {
-                Ok(entry) if number % 2 == 0 => (format!("{number}.txt"), Expect::Same(entry.mark.unwrap())),
+                Ok(entry) if number % 2 == 0 && !gap => (format!("{number}.txt"), Expect::Same(entry.mark.unwrap())),
                 _ => (format!("new {number}.txt"), Expect::Absent),
             };
             if put(storage, &format!("{from}/{name}"), expect, content(number, 11)).await.is_ok() {
@@ -309,6 +319,7 @@ async fn folders_move_completely(storage: &Storage, top: &str) {
     let other = format!("{top}/Other");
     storage.create_folder(&other).await.unwrap();
     assert_eq!(storage.rename(&other, &to, true).await, Err(Error::Exists));
+    assert_eq!(storage.list(&other).await.unwrap(), []);
     if storage.moves_folders() {
         return;
     }
@@ -352,8 +363,7 @@ fn servers() -> impl Iterator<Item = Server> {
 async fn a_saved_file_keeps_its_tags() {
     for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
         let storage = Storage::new(&target, &secrets).unwrap();
-        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let name = format!("Tags {time}.txt");
+        let name = format!("Tags {}.txt", unique());
         let path = format!("/{name}");
         let entry = put(&storage, &path, Expect::Absent, content(1, 10)).await.unwrap();
 
@@ -398,8 +408,8 @@ async fn a_server_names_its_shared_folders() {
 async fn nobody_waits_for_somebody_who_is_reading() {
     for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
         let storage = Storage::new(&target, &secrets).unwrap();
-        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = format!("/Film {time}.mp4");
+        let unique = unique();
+        let path = format!("/Film {unique}.mp4");
         let film = content(1, 9_000_000);
         let entry = put(&storage, &path, Expect::Absent, film.clone()).await.unwrap();
         let mut watching = storage.stream(&path, 0..entry.size, entry.mark.as_ref()).await.unwrap();
@@ -417,7 +427,7 @@ async fn nobody_waits_for_somebody_who_is_reading() {
         drop((watching, also));
         storage.delete_file(&path, None).await.unwrap();
         let left = names(storage.list("/").await.unwrap());
-        assert!(!left.iter().any(|name| name.contains(&time.to_string())), "{left:?}");
+        assert!(!left.iter().any(|name| name.contains(&unique)), "{left:?}");
     }
 }
 

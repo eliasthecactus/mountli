@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use opendal::{Buffer, EntryMode, HttpTransporter, Metadata, Operator, services};
+use opendal::{Buffer, EntryMode, ErrorKind, HttpTransporter, Metadata, Operator, services};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -379,10 +379,8 @@ impl Dal {
             Expect::Same(mark) if mark.strong() && self.by == By::Etag => Some(mark.quoted()),
             _ => None,
         };
-        let extra = Extra { progress: progress.clone(), modified: source.modified, only_if };
-        let transport = HttpTransporter::new(self.transport.with(extra));
         let operator =
-            self.operator.clone().with_context(self.operator.context().clone().with_http_transport(transport));
+            self.with(Extra { progress: progress.clone(), modified: source.modified, only_if, folder: false });
         let written = if self.beside {
             let new = beside(file);
             let result = self.swap(&operator, &new, file, expect, source).await;
@@ -422,6 +420,11 @@ impl Dal {
         Ok(entry)
     }
 
+    fn with(&self, extra: Extra) -> Operator {
+        let transport = HttpTransporter::new(self.transport.with(extra));
+        self.operator.clone().with_context(self.operator.context().clone().with_http_transport(transport))
+    }
+
     async fn swap(&self, operator: &Operator, new: &str, file: &str, expect: &Expect, source: &Source) -> Result<()> {
         send(operator, new, None, self.by, source).await?;
         if self.look(new, false).await?.size != source.size() {
@@ -449,8 +452,18 @@ impl Dal {
                 Err(error) => return Err(error),
             }
         }
-        let result = self.operator.rename_with(from, to).if_not_exists(can.rename_with_if_not_exists()).await;
+        let operator = self.with(Extra { folder, ..Extra::default() });
+        let result = operator.rename_with(from, to).if_not_exists(can.rename_with_if_not_exists()).await;
         result.map_err(|error| Expect::Absent.meant(error))
+    }
+
+    /// If somebody saves another version at this moment, there is no copy, and the answer is [`Error::Changed`].
+    async fn copy(&self, from: &str, to: &str) -> Result<()> {
+        match self.operator.copy(from, to).await {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::Conflict => Err(Error::Changed),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// A copy, and then the old one goes. Only the version that was copied, because somebody else may save another one
@@ -459,7 +472,7 @@ impl Dal {
         let before = self.look(from, false).await?;
         let mark = before.mark.as_ref();
         match self.look(to, false).await {
-            Err(Error::Absent) => drop(self.operator.copy(from, to).await?),
+            Err(Error::Absent) => self.copy(from, to).await?,
             // An earlier attempt has come this far. And if not, nobody can tell them apart.
             Ok(there)
                 if self.by == By::Etag
@@ -528,17 +541,20 @@ impl Dal {
                 .into_iter()
                 .filter(|(name, entry)| missing(name, entry))
                 .map(|(name, entry)| {
-                    let (operator, from, to) = (self.operator.clone(), format!("{old}{name}"), format!("{new}{name}"));
+                    let (this, from, to) = (self.clone(), format!("{old}{name}"), format!("{new}{name}"));
                     async move {
-                        match operator.copy(&from, &to).await.map_err(Error::from) {
+                        match this.copy(&from, &to).await {
                             // Somebody has just deleted it.
-                            Ok(_) | Err(Error::Absent) => Ok((name, entry.mark)),
+                            Ok(()) | Err(Error::Absent) => Ok(Some((name, entry.mark))),
+                            // The next round copies what is there then.
+                            Err(Error::Changed) => Ok(None),
                             Err(error) => Err(error),
                         }
                     }
                 })
                 .collect();
-            copied.extend(stream::iter(copies).buffer_unordered(AT_ONCE).try_collect::<Vec<_>>().await?);
+            let done = stream::iter(copies).buffer_unordered(AT_ONCE).try_collect::<Vec<_>>().await?;
+            copied.extend(done.into_iter().flatten());
             inside = self.everything(&old).await?;
             let missing = |name: &String, entry: &Entry| copied.get(name) != Some(&entry.mark) && !stay.contains(name);
             if round < ROUNDS && inside.iter().any(|(name, entry)| !entry.folder && missing(name, entry)) {

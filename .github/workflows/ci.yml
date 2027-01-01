@@ -161,12 +161,38 @@ jobs:
       - run: npm run icons
       # The real app, with its part for the Files app inside.
       - run: scripts/apple.sh app
-      # An app in the simulator changes files in the folder, and asks a server each time whether it arrived.
-      - name: Use the folder in the simulator
+
+  # An app in the simulator changes files in the folder, and asks a server each time whether it arrived. Once with the
+  # newest iOS, and once with an older one.
+  iphone-files:
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup target add aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: command -v xcodegen || brew install xcodegen
+      - run: scripts/apple.sh phone
+      - run: cargo build -p mountli-testserver --locked
+      # A new simulator is busy with itself for about ten minutes. Until then, it can take iOS longer than any patience
+      # to tell Mountli about a new file, or to add the folder at all.
+      - name: Start the simulator, and wait until it is quiet
         run: |
           phone=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
+          echo "MOUNTLI_SIMULATOR=$phone" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$phone" -b
-          MOUNTLI_SIMULATOR="$phone" scripts/apple.sh check
+          for _ in $(seq 60); do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            echo "load $load"
+            [ "$load" -ge 20 ] || break
+            sleep 20
+          done
+      - run: scripts/apple.sh check
 
   # The real app on Android, with its locations in the list of other apps.
   android:
@@ -250,7 +276,7 @@ jobs:
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, servers, windows-share, vault, browser, container, iphone, android, android-files, windows-files]
+    needs: [interface, documentation, engine, servers, windows-share, vault, browser, container, iphone, iphone-files, android, android-files, windows-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

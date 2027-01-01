@@ -2,7 +2,7 @@
 
 <Status is="partly">
 
-Works in the simulator, in the app that you [build yourself](/develop/start#on-an-iphone). Nobody has used it on a real iPhone yet.
+Works in the simulator with iOS 18 and iOS 26, in the app that you [build yourself](/develop/start#on-an-iphone). Nobody has used it on a real iPhone yet.
 
 </Status>
 

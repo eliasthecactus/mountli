@@ -30,7 +30,8 @@ A replicated extension (`NSFileProviderReplicatedExtension`) in Swift, almost th
 - **The service of macOS can crash:** `fileproviderd` did so once in our tests, right after a folder was removed, and macOS started it again within seconds. Until then, every call fails with the Cocoa errors 4097 or 4099, so Mountli tries again.
 - **Local copies on the Mac:** an entry has to say that its copy may be removed (`contentPolicy`). Otherwise macOS keeps every copy of a file that can only be read, and the disk fills up.
 - **One file:** the engine has to be linked into the extension. A library next to it works in the simulator and nowhere else. `scripts/apple.sh` checks this.
-- **Simulator:** it refuses entries that can only be read, and the folder stays empty. `apple/Files/Folders.swift` therefore allows writing there, and only there.
+- **Simulator:** it refuses entries that can only be read, and the folder stays empty. `apple/Files/FileItem.swift` therefore allows writing there, and only there.
+- **Simulator, the first minutes:** after its first start, it is busy with itself. On the small computers of GitHub that takes about ten minutes, and until then iOS can need longer than four minutes to tell Mountli about a new file. So the test waits until the computer is quiet.
 - **Locks:** iOS ends a process that is put to sleep while it holds a lock on a file in a shared folder. So the database is in the folder of the extension, where no other process gets to.
 - **Signing:** the app and the extension share a folder, an app group. On a Mac, a name for this folder that begins with the number of the team works without a profile from Apple, tried with an “Apple Development” certificate. Whether the same is true for a “Developer ID”, which a download needs, is [reported differently](https://developer.apple.com/forums/thread/773094) and not tried yet.
 

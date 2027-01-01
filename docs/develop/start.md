@@ -61,7 +61,7 @@ npm run icons
 npm run tauri android dev
 ```
 
-The script makes the project for Android and puts the [documents provider](/systems/android) from `android/files` into it. Run it again after a change in `crates/ffi`.
+The script makes the project for Android and puts the window from `android/app` and the [documents provider](/systems/android) from `android/files` into it. Run it again after a change in `android/app` or `crates/ffi`.
 
 ## The icon
 

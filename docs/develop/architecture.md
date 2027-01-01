@@ -42,7 +42,7 @@ crates/
   vault/        planned: logins, taken over from Postern
   crypt/        planned: the encryption format of rclone
 apple/          File Provider for Mac and iPhone, in Swift
-android/        documents provider, in Kotlin
+android/        the window and the documents provider for Android, in Kotlin
 src-tauri/      the app: window, later tray and updates
 src/            the interface, in React
 tests/          the real interface, and the start of the app

@@ -19,6 +19,8 @@ const dark = window.matchMedia("(prefers-color-scheme: dark)");
 function paint(): void {
   const theme = useStore.getState().overview?.settings.theme ?? "system";
   document.documentElement.dataset.theme = theme === "system" ? (dark.matches ? "dark" : "light") : theme;
+  // The bars of Android around the page take its colour.
+  window.android?.paint(getComputedStyle(document.body).backgroundColor);
 }
 
 let changes = 0;

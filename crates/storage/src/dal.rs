@@ -202,7 +202,9 @@ impl Dal {
                 by = By::Etag;
                 Operator::new(services::Onedrive::default().access_token(LATER).root(&folder))?
             }
-            Provider::Sftp | Provider::Ftp => return Err(Error::Address("this does not speak HTTP".to_owned())),
+            Provider::Sftp | Provider::Ftp | Provider::Smb => {
+                return Err(Error::Address("this does not speak HTTP".to_owned()));
+            }
         };
         let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };

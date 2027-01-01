@@ -121,6 +121,35 @@ export const choices: Choice[] = [
     ],
   },
   {
+    id: "smb",
+    name: "Network share (SMB)",
+    group: "servers",
+    provider: "smb",
+    fields: [
+      { name: "host", label: "Server", example: "nas.local" },
+      {
+        name: "share",
+        label: "Shared folder",
+        hint: "Leave it empty, and Mountli says which ones there are.",
+        example: "photos",
+        optional: true,
+      },
+      { ...user, hint: "In a company, with the domain in front: OFFICE\\anna", optional: true },
+      { ...password, optional: true },
+      { ...port("445") },
+      {
+        name: "encryption",
+        label: "Encryption",
+        value: "offered",
+        choices: [
+          ["offered", "If the server offers it (usual)"],
+          ["always", "Always. Old servers cannot do this"],
+        ],
+      },
+      folder,
+    ],
+  },
+  {
     id: "webdav",
     name: "WebDAV",
     group: "servers",
@@ -398,7 +427,7 @@ export function kindOf(provider: Provider, options: Record<string, string>): str
 export const needed = (chosen: Choice, byHand: boolean, known: Provider[]): Field[] =>
   chosen.fields.filter((field) => !(field.byHand && !byHand) && !(field.ownApp && known.includes(chosen.provider)));
 
-const inside = ["folder", "bucket", "container", "library", "fingerprint", "preset"];
+const inside = ["folder", "share", "bucket", "container", "library", "fingerprint", "preset"];
 
 /** Whether a stored login still fits. The engine decides the same way and never sends it to another server. */
 export function keepsLogin(old: Record<string, string>, typed: Record<string, string>, chosen: Choice): boolean {

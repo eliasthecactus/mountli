@@ -30,7 +30,7 @@ Free and open source, without an account and without a server in between.
 - **Fetch files when you open them.** A folder with a terabyte takes almost no room.
 - **Never lose a save.** A change waits in an outbox on your device until the server has confirmed it. It survives a crash and a week without network.
 - **Never overwrite in silence.** When a file changed in two places, you get both versions.
-- **Work with what you have**: Nextcloud and WebDAV, SFTP, FTP, S3, Azure, Google Cloud Storage and more. OneDrive, Google Drive and Dropbox are built, and still need testers.
+- **Work with what you have**: Nextcloud and WebDAV, SFTP, network shares (SMB), FTP, S3, Azure, Google Cloud Storage and more. OneDrive, Google Drive and Dropbox are built, and still need testers.
 - **Open in a browser**, served by your own NAS or home server, for devices where you cannot install anything.
 
 | | Release |

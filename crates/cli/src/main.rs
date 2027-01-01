@@ -44,8 +44,8 @@ enum Command {
         data: Data,
         /// Its name, and the name of its folder
         name: String,
-        /// webdav, sftp, ftp, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also dropbox,
-        /// googledrive or onedrive
+        /// webdav, sftp, ftp, smb, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also
+        /// dropbox, googledrive or onedrive
         provider: String,
         /// How to reach it, each as name=value. The documentation lists the names for every provider
         #[arg(value_name = "NAME=VALUE")]

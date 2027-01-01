@@ -12,6 +12,7 @@ Mountli speaks the languages of storage. Most services use one of them, so the f
 |---|---|---|
 | [Nextcloud, ownCloud, WebDAV](./webdav) | Address, user name, app password | Nextcloud, Apache |
 | [SFTP](./sftp) | Any server you reach with SSH | OpenSSH |
+| [Network shares (SMB)](./smb) | Server, shared folder, user name, password | Samba, Windows |
 | [FTP](./ftp) | Address, user name, password | vsftpd, ProFTPD |
 | [S3 and compatible](./s3) | Bucket and access key | RustFS, SeaweedFS |
 | [Azure Blob Storage](./more#azure-blob-storage) | Container, and a key or SAS token | Azurite, the server of Microsoft for tests |
@@ -42,7 +43,7 @@ The dangerous moment is when Mountli replaces a file that somebody else has just
 | Storage | Protection |
 |---|---|
 | Nextcloud, ownCloud, S3, Azure, Google Cloud Storage, OneDrive | **By the server.** It refuses to replace the file if it has changed. |
-| Other WebDAV servers, SFTP, FTP | **By a look right before.** The new version is complete next to the old one by then, and takes its place in one step. A tiny gap remains. |
+| Other WebDAV servers, SFTP, FTP, network shares | **By a look right before.** The new version is complete next to the old one by then, and takes its place in one step. A tiny gap remains. |
 | Swift, Seafile, Koofr, pCloud, Google Drive, Dropbox | **By a look right before.** Most of these services keep the older version in their trash or history. |
 
 ## How a folder is deleted

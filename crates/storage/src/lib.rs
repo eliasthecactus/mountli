@@ -15,6 +15,7 @@ pub mod nextcloud;
 pub mod oauth;
 mod reader;
 mod sftp;
+mod smb;
 mod speed;
 mod target;
 mod upload;
@@ -121,6 +122,7 @@ enum Service {
     Dal(Box<dal::Dal>),
     Sftp(Box<sftp::Sftp>),
     Ftp(Box<ftp::Ftp>),
+    Smb(Box<smb::Smb>),
 }
 
 /// Calls the same function of whatever service it is.
@@ -130,6 +132,7 @@ macro_rules! service {
             Service::Dal(service) => service.$name($($argument),*).await,
             Service::Sftp(service) => service.$name($($argument),*).await,
             Service::Ftp(service) => service.$name($($argument),*).await,
+            Service::Smb(service) => service.$name($($argument),*).await,
         }
     };
 }
@@ -158,6 +161,7 @@ impl Storage {
         let service = match target.provider {
             Provider::Sftp => Service::Sftp(Box::new(sftp::Sftp::new(target, secrets)?)),
             Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
+            Provider::Smb => Service::Smb(Box::new(smb::Smb::new(target, secrets)?)),
             _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
         Ok(Self {
@@ -172,14 +176,14 @@ impl Storage {
     pub fn moves_folders(&self) -> bool {
         match self.service.as_ref() {
             Service::Dal(service) => service.moves_folders(),
-            Service::Sftp(_) | Service::Ftp(_) => true,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) => true,
         }
     }
 
     pub fn guard(&self) -> Guard {
         match self.service.as_ref() {
             Service::Dal(service) => service.guard(),
-            Service::Sftp(_) | Service::Ftp(_) => Guard::Look,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) => Guard::Look,
         }
     }
 
@@ -257,6 +261,7 @@ impl Storage {
     pub async fn space(&self) -> Result<Option<Space>> {
         match self.service.as_ref() {
             Service::Sftp(service) => service.space().await,
+            Service::Smb(service) => service.space().await,
             Service::Dal(_) | Service::Ftp(_) => Ok(None),
         }
     }

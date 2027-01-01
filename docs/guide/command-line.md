@@ -25,6 +25,7 @@ Adds a location. The first word is its name, the second one the kind of storage,
 ```bash
 mountli add Cloud webdav address=https://cloud.example.ch/remote.php/dav/files/anna user=anna
 mountli add Server sftp host=server.example.ch user=anna folder=/srv/files
+mountli add NAS smb host=nas.local share=photos user=anna
 mountli add Backups s3 address=https://s3.example.ch bucket=backups user=ACCESSKEY
 ```
 

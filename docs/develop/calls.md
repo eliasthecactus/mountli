@@ -78,6 +78,7 @@ The stored login only belongs to the server it was entered for. If the address o
 | `webdav` | `address`, `user` | `password` |
 | `sftp` | `host`, `port`, `user`, `folder`, `fingerprint` | `password`, or `key` and `passphrase` |
 | `ftp` | `host`, `port`, `user`, `folder`, `encryption`: `asked`, `always` or `none` | `password` |
+| `smb` | `host`, `port`, `share`, `user`, `folder`, `encryption`: `offered` or `always` | `password` |
 | `s3` | `address`, `region`, `bucket`, `folder`, `style`, `user` | `password` |
 | `azure` | `account`, `container`, `folder`, `address` | `password` |
 | `gcs` | `bucket`, `folder`, `address` | `password` |
@@ -125,7 +126,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 }
 ```
 
-- `provider` is `webdav`, `sftp`, `ftp`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
+- `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
 - `place` is where the files are: `both`, `sending`, `server`, `conflict` or `unreachable`. The interface draws it as [two dots](/guide/two-dots).
 - `folder` is where it is on this device, `null` if the system shows it in another way.
 - `problem` is what keeps the whole location from working, `refused` single changes that the server does not take.

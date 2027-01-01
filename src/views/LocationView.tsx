@@ -1,9 +1,9 @@
 import { ArrowLeft, Check, Cloud, FolderOpen, HardDrive, History } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { inApp } from "../lib/engine";
 import { choice, kindOf } from "../lib/providers";
 import { toEdit, toLocations } from "../lib/route";
-import { decide, decideDeletions, openFolder, pause, remove, retry } from "../lib/store";
+import { decide, decideDeletions, openFolder, pause, remove, retry, room } from "../lib/store";
 import { detail, happened, placeOf, summary, text } from "../lib/text";
 import type { Abilities, Conflict, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
@@ -17,7 +17,21 @@ type Props = { location: Location; can: Abilities; narrow: boolean };
 export function LocationView({ location, can, narrow }: Props) {
   const [tab, setTab] = useState<Tab>("activity");
   const [removing, setRemoving] = useState(false);
+  const [free, setFree] = useState<number | null>(null);
   const { id, paused, problem } = location;
+  const away = paused || problem !== null || location.place === "unreachable";
+  useEffect(() => {
+    let current = true;
+    setFree(null);
+    const ask = async () => {
+      const found = await room(id).catch(() => null);
+      if (current) setFree(found?.free ?? null);
+    };
+    if (!away) void ask();
+    return () => {
+      current = false;
+    };
+  }, [id, away]);
   const all = (Object.keys(tabs) as Tab[]).filter((name) => name !== "here" || can.keep);
   return (
     <article className="page">
@@ -31,6 +45,7 @@ export function LocationView({ location, can, narrow }: Props) {
         <p>
           {kindOf(location.provider, location.options)}, {location.address}
           {location.readOnly && `, ${text.readOnly.toLowerCase()}`}
+          {free !== null && `, ${text.free(free)}`}
         </p>
         {location.folder && !inApp && <p className="path">{location.folder}</p>}
       </header>

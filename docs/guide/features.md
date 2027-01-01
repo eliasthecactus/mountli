@@ -40,7 +40,8 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | A stored login is never sent to another server | Yes |
 | File locks for Office | 0.6 |
 | [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3 and Google Cloud Storage |
-| Encrypted folders, Cryptomator and rclone crypt | 0.5 |
+| [Encrypted folders](/storage/encrypted) in the format of Cryptomator | Yes, not tried on the iPhone |
+| Encrypted folders in the format of rclone crypt | 0.5 |
 
 ## Storage
 
@@ -56,6 +57,7 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 | [Command line](./command-line) for servers without a screen | Yes |
 | A sign in the menu bar or tray, and a start at login | Yes |
 | Searching for files and folders by their name, in the app and in a browser | Yes, in folders that were opened before |
+| How much room the server has | Yes, for Nextcloud and WebDAV, SFTP and network shares, if the server says it |
 | [Your files in a browser](/web-client/), from any device | Yes, with a password and HTTPS. A container image to download comes with 0.3 |
 | Light and dark | Yes |
 | A limit for the speed of uploads and downloads | Yes, except on iPhone |
@@ -70,4 +72,4 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 - **A save never fails in silence.** The outbox, the check before replacing and the second question afterwards are the core, not an option.
 - **It is free and completely open.** There is no licence key, and no part that you cannot read.
 
-What Mountain Duck has and Mountli does not have yet: locks, Cryptomator and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.
+What Mountain Duck has and Mountli does not have yet: file locks and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.

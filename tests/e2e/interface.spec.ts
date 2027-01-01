@@ -16,6 +16,7 @@ test("a computer shows the list and a location, a phone one after the other", as
   await expect(page.getByRole("heading", { name: "NAS at home" })).toBeVisible();
   await expect(page.getByText("1 file changed in two places").last()).toBeVisible();
   await expect(page.getByText("Floor plan.dwg", { exact: true })).toBeVisible();
+  await expect(page.getByText("431 GB free")).toBeVisible();
 
   if (isPhone(page)) {
     await expect(list).toBeHidden();

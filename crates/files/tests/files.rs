@@ -4,11 +4,13 @@
 mod common;
 
 use std::{
-    iter,
+    env, fs, iter,
+    path::Path,
+    process::{Command, Stdio},
     time::{Duration, Instant, SystemTime},
 };
 
-use common::{device, device_with, on_server, quick, storage, texts};
+use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
 use mountli_files::{Change, Choice, Files, Link, Options, State};
 use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
@@ -974,4 +976,89 @@ async fn an_earlier_version_comes_back_and_the_last_one_becomes_an_earlier_one()
     plain.finish().await;
     let id = plain.files.at("/Letter.txt").await.unwrap().id;
     assert!(matches!(plain.files.versions(id).await, Err(Error::Refused(_))));
+}
+
+/// Most servers create what is missing on the way to a new folder. In an encrypted one, nothing like that is possible.
+#[tokio::test]
+async fn a_new_folder_brings_back_the_one_around_it() {
+    let server = TestServer::empty().unwrap();
+    let other = encrypted(&server, false);
+    other.create_vault().await.unwrap();
+    other.create_folder("/Trip").await.unwrap();
+    // Nobody looks at the server without a reason.
+    let options = Options { fresh: Duration::from_secs(600), ..quick() };
+    let device = device_on(&server, encrypted(&server, false), options);
+    assert_eq!(device.names("/").await, ["Trip"]);
+    other.delete_folder("/Trip").await.unwrap();
+    let trip = device.files.at("/Trip").await.unwrap().id;
+    let photos = device.files.create_folder(trip, "Photos").unwrap().id;
+    drop(device.files.create_file(photos, "a.txt").unwrap());
+    device.finish().await;
+    let there = on_storage(&encrypted(&server, false)).await;
+    assert_eq!(there, texts(&[("/Trip/", ""), ("/Trip/Photos/", ""), ("/Trip/Photos/a.txt", "")]));
+}
+
+#[tokio::test]
+async fn a_move_into_a_folder_that_is_gone_comes_to_an_end() {
+    let server = TestServer::empty().unwrap();
+    let other = encrypted(&server, false);
+    other.create_vault().await.unwrap();
+    other.create_folder("/Trip").await.unwrap();
+    other.create_folder("/Letters").await.unwrap();
+    let options = Options { fresh: Duration::from_secs(600), ..quick() };
+    let device = device_on(&server, encrypted(&server, false), options);
+    device.write("/Letters/a.txt", "one").await.unwrap();
+    device.finish().await;
+    assert_eq!(device.names("/").await, ["Letters", "Trip"]);
+    other.delete_folder("/Trip").await.unwrap();
+    device.rename("/Letters/a.txt", "/Trip/a.txt").await.unwrap();
+    device.finish().await;
+    let there = on_storage(&encrypted(&server, false)).await;
+    assert_eq!(there, texts(&[("/Letters/", ""), ("/Trip/", ""), ("/Trip/a.txt", "one")]));
+}
+
+/// A program that is killed cleans up nothing. So this test starts itself once more, as a program of its own.
+#[tokio::test]
+async fn a_killed_program_leaves_no_encrypted_copy_behind() {
+    let text = "a long letter ".repeat(300_000);
+    if let (Ok(address), Ok(dir)) = (env::var("MOUNTLI_TEST_ADDRESS"), env::var("MOUNTLI_TEST_DIR")) {
+        let files = Files::open(Path::new(&dir), encrypted_at(&address), quick()).unwrap();
+        let handle = files.create_file(Files::ROOT, "Letter.txt").unwrap();
+        files.write(&handle, 0, text.as_bytes()).await.unwrap();
+        drop(handle);
+        return tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    let server = TestServer::empty().unwrap();
+    encrypted(&server, false).create_vault().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "a_killed_program_leaves_no_encrypted_copy_behind"])
+        .envs([("MOUNTLI_TEST_ADDRESS", server.address().as_ref()), ("MOUNTLI_TEST_DIR", dir.path().as_os_str())])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let copy = || {
+        let all = fs::read_dir(dir.path().join("content")).into_iter().flatten().flatten();
+        all.map(|file| file.path()).find(|path| path.file_name().unwrap().to_str().unwrap().starts_with(".mountli-"))
+    };
+    let start = Instant::now();
+    while copy().is_none() && start.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // From here on, the upload never ends.
+    server.control.fall_silent();
+    let complete = || copy().is_some_and(|path| fs::metadata(path).unwrap().len() > text.len() as u64);
+    while !complete() && start.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    program.kill().unwrap();
+    program.wait().unwrap();
+    assert!(complete());
+    let copy = copy().unwrap();
+
+    server.control.come_back();
+    let files = Files::open(dir.path(), encrypted(&server, false), quick()).unwrap();
+    assert!(!copy.exists());
+    tokio::time::timeout(Duration::from_secs(30), files.finished()).await.unwrap().unwrap();
+    assert_eq!(on_storage(&encrypted(&server, false)).await, texts(&[("/Letter.txt", &text)]));
 }

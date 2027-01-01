@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, VAULT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,7 +56,7 @@ impl Secrets {
 }
 
 /// The options that say which files of a server belong to a location.
-const PLACE: [&str; 5] = ["folder", "share", "bucket", "container", "library"];
+const PLACE: [&str; 6] = ["folder", "share", "bucket", "container", "library", VAULT];
 
 impl Target {
     pub fn new(provider: Provider, options: &[(&str, &str)]) -> Self {

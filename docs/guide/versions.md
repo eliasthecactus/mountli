@@ -20,6 +20,8 @@ The old content becomes the newest version of the file, on all your devices. The
 | WebDAV, SFTP, FTP, network shares | No. These servers only have the newest version. |
 | Dropbox, Google Drive, OneDrive | Not yet. Their websites show the versions. |
 
+An [encrypted folder](/storage/encrypted) on one of these servers has them as well. The server keeps the encrypted files, and your device opens them.
+
 ## Good to know
 
 - Mountli restores nothing while your own changes of this file are still on their way, or while somebody else has just changed it. It says so, and you try again a moment later.

@@ -73,7 +73,7 @@ async fn tell(files: Files, kernel: Notifier) {
         let told = tokio::task::spawn_blocking(move || match change {
             Change::Name { parent, name } => kernel.inval_entry(INodeNo(parent), OsStr::new(&name)),
             Change::Content { id } => kernel.inval_inode(INodeNo(id), 0, 0),
-            Change::Status => Ok(()),
+            Change::Free { .. } | Change::Status => Ok(()),
         });
         // An error only means that the kernel did not know it.
         let _ = told.await;

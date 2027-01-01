@@ -43,20 +43,14 @@ impl Running {
     pub fn start(data: &Path, saved: &Saved, secrets: Result<Secrets>, system: &dyn System, runtime: &Handle) -> Self {
         let mut running = Self { files: None, shown: None, problem: None };
         let started = secrets.and_then(|secrets| {
-            if !system.keeps_files() {
-                let _inside = runtime.enter();
-                let options = Options { limit: saved.limit, read_only: saved.read_only, ..Options::default() };
-                let storage = Storage::new(&saved.target, &secrets)?;
-                running.files = Some(open(&dir(data, &saved.id), storage, options)?);
-            }
-            let setup = Setup {
-                id: &saved.id,
-                name: &saved.name,
-                read_only: saved.read_only,
-                target: &saved.target,
-                secrets: &secrets,
-                files: running.files.clone(),
-            };
+            let _inside = runtime.enter();
+            let system_keeps = system.keeps_files();
+            let limit = if system_keeps { 0 } else { saved.limit };
+            let options = Options { limit, read_only: saved.read_only, system_keeps, ..Options::default() };
+            let storage = Storage::new(&saved.target, &secrets)?;
+            let files = open(&dir(data, &saved.id), storage, options)?;
+            running.files = Some(files.clone());
+            let setup = Setup { id: &saved.id, name: &saved.name, read_only: saved.read_only, files };
             running.shown = Some(system.show(setup, runtime).map_err(Error::System)?);
             Ok(())
         });
@@ -190,7 +184,9 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         kept: Vec::new(),
     };
     let Some(running) = running else { return Ok(location) };
-    location.problem = running.problem.clone();
+    let waits = running.shown.as_ref().and_then(|shown| shown.problem());
+    let waits = waits.map(|message| Problem::from(&Error::System(message)));
+    location.problem = running.problem.clone().or(waits);
     let folder = running.shown.as_ref().and_then(|shown| shown.folder());
     location.folder = folder.map(|folder| folder.display().to_string());
     let Some(files) = &running.files else {

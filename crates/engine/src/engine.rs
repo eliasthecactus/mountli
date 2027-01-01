@@ -293,7 +293,6 @@ impl Engine {
         if !force {
             // A location that is paused has to start once more, so that it can say what it has.
             let waiting = match state.running.get(id) {
-                _ if self.system.keeps_files() => 0,
                 Some(running) => running.waiting()?,
                 None => self.look_at(&saved)?,
             };
@@ -302,10 +301,18 @@ impl Engine {
             }
         }
         match state.running.remove(id) {
-            Some(running) => running.remove(&self.data, id)?,
-            None => locations::clean(&locations::dir(&self.data, id)),
+            Some(running) => {
+                running.remove(&self.data, id)?;
+                state.store.remove_location(id)?;
+            }
+            None => {
+                locations::clean(&locations::dir(&self.data, id));
+                state.store.remove_location(id)?;
+                // While it is paused, a system may still show its folder.
+                let all = state.store.locations()?;
+                self.system.only(&all.iter().map(|saved| saved.id.as_str()).collect::<Vec<_>>());
+            }
         }
-        state.store.remove_location(id)?;
         drop(state);
         lock(&self.vault).set(id, None)
     }

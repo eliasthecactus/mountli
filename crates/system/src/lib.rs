@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +20,7 @@ const KEY_FILE: &str = "MOUNTLI_KEY_FILE";
 
 /// The engine with everything that this system offers.
 pub fn open(data: &Path) -> Result<Engine> {
-    Engine::open(data, system(), safe(data))
+    Engine::open(data, system(data), safe(data))
 }
 
 /// The same without folders, to look at what is there.
@@ -26,9 +28,14 @@ pub fn look(data: &Path) -> Result<Engine> {
     Engine::open(data, Box::new(Nothing), safe(data))
 }
 
-fn system() -> Box<dyn System> {
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables, reason = "only the Mac has to tell two copies apart"))]
+fn system(data: &Path) -> Box<dyn System> {
     #[cfg(target_os = "linux")]
     return Box::new(linux::Folders::new());
+    #[cfg(target_os = "macos")]
+    if let Some(finder) = mac::Finder::new(data) {
+        return Box::new(finder);
+    }
     #[cfg(not(target_os = "linux"))]
     Box::new(Nothing)
 }

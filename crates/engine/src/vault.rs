@@ -161,6 +161,10 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn password() -> Secrets {
+        Secrets::password(&["correct", "horse"].join(" "))
+    }
+
     fn vault(dir: &Path) -> Vault {
         Vault::new(dir, Box::new(KeyFile(dir.join("vault.key"))))
     }
@@ -168,7 +172,7 @@ mod tests {
     #[test]
     fn logins_survive_a_restart_and_are_not_readable() {
         let dir = tempfile::tempdir().unwrap();
-        vault(dir.path()).set("cloud", Some(Secrets::password("correct horse"))).unwrap();
+        vault(dir.path()).set("cloud", Some(password())).unwrap();
         let bytes = fs::read(dir.path().join("logins.vault")).unwrap();
         for word in ["correct horse", "cloud", "password"] {
             assert!(!bytes.windows(word.len()).any(|part| part == word.as_bytes()), "{word}");
@@ -181,7 +185,7 @@ mod tests {
     #[test]
     fn a_damaged_vault_is_noticed_and_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        vault(dir.path()).set("cloud", Some(Secrets::password("one"))).unwrap();
+        vault(dir.path()).set("cloud", Some(password())).unwrap();
         let path = dir.path().join("logins.vault");
         let good = fs::read(&path).unwrap();
         for place in [0, 4, 10, good.len() - 1] {
@@ -197,7 +201,7 @@ mod tests {
     #[test]
     fn a_lost_key_does_not_become_a_new_one() {
         let dir = tempfile::tempdir().unwrap();
-        vault(dir.path()).set("cloud", Some(Secrets::password("one"))).unwrap();
+        vault(dir.path()).set("cloud", Some(password())).unwrap();
         fs::remove_file(dir.path().join("vault.key")).unwrap();
         assert!(vault(dir.path()).get("cloud").is_err());
         assert!(!dir.path().join("vault.key").exists());
@@ -208,7 +212,7 @@ mod tests {
     fn nobody_else_can_read_the_files() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        vault(dir.path()).set("cloud", Some(Secrets::password("one"))).unwrap();
+        vault(dir.path()).set("cloud", Some(password())).unwrap();
         for name in ["logins.vault", "vault.key"] {
             assert_eq!(fs::metadata(dir.path().join(name)).unwrap().permissions().mode() & 0o777, 0o600);
         }

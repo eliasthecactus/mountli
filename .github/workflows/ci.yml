@@ -95,7 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci && npm run build
       - run: npx playwright install --with-deps --only-shell chromium
-      - run: cargo build -p mountli --locked
+      - run: cargo build -p mountli -p mountli-testserver --locked
       - run: npm run test:e2e
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -115,10 +115,13 @@ jobs:
       - run: npm run tauri ios init -- --ci --skip-targets-install
       - run: npm run icons
       - run: npm run tauri ios build -- --ci --debug --target aarch64-sim
-      - name: Build the File Provider extension
+      # An app in the simulator changes files in the folder, and asks a server each time whether it arrived.
+      - name: Use the folder in the simulator
         run: |
           command -v xcodegen || brew install xcodegen
-          scripts/apple.sh phone
+          phone=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$phone" -b
+          MOUNTLI_SIMULATOR="$phone" scripts/apple.sh check
 
   android:
     runs-on: ubuntu-24.04

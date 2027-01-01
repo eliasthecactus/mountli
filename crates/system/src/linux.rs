@@ -31,9 +31,8 @@ struct Folder {
 impl System for Folders {
     fn show(&self, setup: Setup<'_>, runtime: &Handle) -> Result<Box<dyn Shown>, String> {
         let root = self.root.as_ref().ok_or("this user has no home folder")?;
-        let files = setup.files.ok_or("there are no files to show")?;
         let path = root.join(setup.name);
-        let mount = Mount::new(files, setup.name, &path, setup.read_only, runtime.clone());
+        let mount = Mount::new(setup.files, setup.name, &path, setup.read_only, runtime.clone());
         let mount = mount.map_err(|error| explain(&error, &path))?;
         Ok(Box::new(Folder { path, mount }))
     }

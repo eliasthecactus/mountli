@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cli", "crates/cloudfiles", "crates/engine", "crates/ffi", "crates/files", "crates/fuse", "crates/storage", "crates/system", "crates/testserver", "crates/web", "src-tauri"]
+members = ["crates/apple", "crates/cli", "crates/cloudfiles", "crates/engine", "crates/ffi", "crates/files", "crates/fuse", "crates/storage", "crates/system", "crates/testserver", "crates/web", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ homepage = "https://eliasthecactus.github.io/mountli/"
 publish = false
 
 [workspace.dependencies]
+mountli-apple = { path = "crates/apple" }
 mountli-engine = { path = "crates/engine" }
 mountli-cloudfiles = { path = "crates/cloudfiles" }
 mountli-files = { path = "crates/files" }

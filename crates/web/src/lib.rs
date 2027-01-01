@@ -38,7 +38,7 @@ use guard::Site;
 use sessions::{Sessions, Tries};
 
 /// What somebody may ask who may only look.
-const LOOKING: [&str; 4] = ["files.list", "files.versions", "overview", "ready"];
+const LOOKING: [&str; 5] = ["files.find", "files.list", "files.versions", "overview", "ready"];
 /// What belongs to no location and is open to everybody who is signed in.
 const OPEN: [&str; 2] = ["overview", "ready"];
 /// Checking a password takes memory and time, so there are never more at once.

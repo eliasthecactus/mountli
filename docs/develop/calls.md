@@ -23,6 +23,7 @@ The interface, the web client and the command line use the engine through one fu
 | `location.deletions` | `{ "id": "…", "agree": true }` | Decides about many deletions at once |
 | `conflict.decide` | `{ "id": "…", "file": 7, "choice": "both" }` | `both`, `mine` or `other` |
 | `files.list` | `{ "id": "…", "folder": 7 }` | What is in a folder. Without `folder`, the first one. |
+| `files.find` | `{ "id": "…", "text": "letter" }` | Everything that is known and has this text in its name, at most 200, the newest first. Each with the number and the path of its folder. |
 | `files.keep` | `{ "id": "…", "file": 7, "keep": true }` | Keeps a file on this device |
 | `files.free` | `{ "id": "…", "file": 7 }` | Frees the space of a file |
 | `files.create` | `{ "id": "…", "folder": 7, "name": "…" }` | A new folder. Without `folder`, in the first one. |
@@ -34,7 +35,7 @@ The interface, the web client and the command line use the engine through one fu
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |
 
-Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test` and `login.cancel` answer with `null`, `files.list` with the folder, and `files.versions` with a list.
+Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, and `files.versions` with a list.
 
 ## Overview
 

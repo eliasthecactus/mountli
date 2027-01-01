@@ -4,7 +4,7 @@ Mountli shows files that live somewhere else, on your NAS, your Nextcloud, a ser
 
 <Status is="partly">
 
-The app, its interface and the web server exist. Showing real storage as a folder is what gets built next. The [roadmap](/project/roadmap) says when.
+Folders can be written to on all five systems, and you can add your own storage. There is no download yet, and nobody has used it for everyday work. Keep a backup. [What it can do](./features)
 
 </Status>
 
@@ -24,6 +24,7 @@ The app, its interface and the web server exist. Showing real storage as a folde
 
 ## Where to go from here
 
-- [Try it today](./try-it), with made-up locations
+- [What Mountli can do](./features), feature by feature
+- [Try it today](./try-it)
 - [What each system can do](/systems/)
 - [Which storage works](/storage/)

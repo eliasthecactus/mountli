@@ -1,30 +1,41 @@
 # Nextcloud and WebDAV
 
-<Status is="planned" in="0.1" />
+<Status is="works" />
 
-Works with Nextcloud, ownCloud, and every other server that speaks WebDAV.
+Works with Nextcloud, ownCloud, and every other server that speaks WebDAV. The tests run against Nextcloud and Apache.
 
 ## Nextcloud
 
 1. In Nextcloud, open **Settings**, then **Security**, and create an **app password** named Mountli. It can be withdrawn later without changing your real password.
-2. In Mountli, choose **Nextcloud, WebDAV** and enter the address you also use in the browser, such as `https://cloud.example.ch`.
+2. In Mountli, choose **Nextcloud** and enter the address you also use in the browser, such as `https://cloud.example.ch`.
 3. Enter your user name and the app password.
 
 Mountli finds the right path by itself. If your account has two-factor login, the app password is the only one that works.
 
 ## Other servers
 
-Enter the full address of the WebDAV folder. Mountli tries whether files can be read, written and protected, and shows the result.
+Choose **WebDAV** and enter the full address of the folder. Mountli tries the login before it stores the location.
 
 ## What Mountli uses
 
 | | Nextcloud, ownCloud | Others |
 |---|---|---|
-| Replace only if unchanged | Yes, `If-Match` | If the server supports it |
-| Big files in pieces | Yes | No, an interrupted transfer starts again |
-| Checksum after a transfer | Yes | Size only |
-| Fast look for changes | Yes, folders carry a mark that changes with their content | Every open folder is listed |
+| Replace only if unchanged | Yes, `If-Match` | A look right before |
+| How a file is replaced | By the server itself, which never shows half a file | Written under a hidden name that starts with `.mountli-`, then moved into place |
+| Time of the change | Kept, `X-OC-Mtime` | If the server supports it |
+| Moving and renaming | One step, and it stays the same file with its history and shares | One step |
+| Free space | Shown | If the server says it |
+
+A big file goes to the server as one request. If the connection breaks, it starts again from the beginning. Sending in pieces that continue comes later.
 
 ## Certificates
 
-An address with `http://` is only accepted inside your own network, after a warning. If your server uses a certificate of its own, Mountli shows its fingerprint once and remembers it. A changed certificate is never accepted in silence.
+An address with `http://` works, but everybody on the way can read your password. Use it only inside your own network.
+
+Mountli trusts the certificates your system trusts. If your server uses one of its own, add its authority to the system: Keychain Access on a Mac, the certificate manager on Windows, `update-ca-certificates` on Linux. On Android, added certificates do not count yet.
+
+## On the command line
+
+```bash
+mountli add Cloud webdav address=https://cloud.example.ch/remote.php/dav/files/anna user=anna
+```

@@ -39,16 +39,17 @@ npm run tauri build
 
 ## On an iPhone
 
-You need a Mac with Xcode, [CocoaPods](https://cocoapods.org) and the Rust targets:
+You need a Mac with Xcode, [CocoaPods](https://cocoapods.org), [XcodeGen](https://github.com/yonaskolb/XcodeGen) and the Rust targets:
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-npm run tauri ios init
 npm run icons
-npm run tauri ios dev
+scripts/apple.sh app
 ```
 
-The simulator needs no account. For a real iPhone, set `APPLE_DEVELOPMENT_TEAM` to the ID of your own team. Apple gives one to every Apple Account, free of charge.
+This builds Mountli for the simulator, together with the part for the Files app. Tauri wants a simulator with the same version as Xcode. If it says that one is missing, install it in the settings of Xcode under **Components**.
+
+`npm run tauri ios dev` is quicker while you work on the interface, and it has no part for the Files app before `scripts/apple.sh app` has run once. For a real iPhone, set `APPLE_DEVELOPMENT_TEAM` to the ID of your own team. Apple gives one to every Apple Account, free of charge.
 
 ## On Android
 

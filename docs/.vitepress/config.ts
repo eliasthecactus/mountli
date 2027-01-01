@@ -38,6 +38,7 @@ export default defineConfig({
         text: "Getting started",
         items: [
           { text: "What Mountli is", link: "/guide/what-is-mountli" },
+          { text: "What it can do", link: "/guide/features" },
           { text: "Try it today", link: "/guide/try-it" },
           { text: "Install", link: "/guide/install" },
           { text: "The two dots", link: "/guide/two-dots" },
@@ -63,7 +64,9 @@ export default defineConfig({
           { text: "Compared", link: "/storage/" },
           { text: "Nextcloud and WebDAV", link: "/storage/webdav" },
           { text: "SFTP", link: "/storage/sftp" },
+          { text: "FTP", link: "/storage/ftp" },
           { text: "S3", link: "/storage/s3" },
+          { text: "More storage", link: "/storage/more" },
           { text: "Cloud accounts", link: "/storage/cloud-accounts" },
           { text: "Encrypted folders", link: "/storage/encrypted" },
           { text: "Moving from rclone", link: "/storage/rclone" },

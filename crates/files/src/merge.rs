@@ -6,13 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mountli_storage::{Entry, Error, Mark, Result};
+use mountli_storage::{AWAY, Entry, Error, Mark, Result};
 
 use crate::{
     Change, Core, Link, Shared,
     content::here,
     db::{ROOT, Row},
-    names,
 };
 
 /// A folder that is known is shown after this time at the latest. What the server says then comes later.
@@ -54,16 +53,35 @@ impl Shared {
     pub(crate) async fn look_at(self: Arc<Self>, folder: i64, fresh: Duration) -> Result<()> {
         // Many programs ask at the same time. One question is enough. The number keeps it apart from the file itself.
         let _gate = self.gate(-folder).lock_owned().await;
-        let (storage, path, clock) = {
+        let changes = loop {
+            if let Some(changes) = self.list_and_merge(folder, fresh).await? {
+                break changes;
+            }
+        };
+        let news = !changes.is_empty();
+        for change in changes {
+            self.announce(change);
+        }
+        if news {
+            self.wake.notify_one();
+        }
+        let storage = self.core().storage.clone();
+        self.spawn(async move { storage.sweep().await });
+        Ok(())
+    }
+
+    /// Answers with nothing if this has to be done once more.
+    async fn list_and_merge(self: &Arc<Self>, folder: i64, fresh: Duration) -> Result<Option<Vec<Change>>> {
+        let (storage, path, clock, vanished) = {
             let mut core = self.core();
             if core.seen.get(&folder).is_some_and(|seen| seen.elapsed() < fresh) {
-                return Ok(());
+                return Ok(Some(Vec::new()));
             }
             let path = core.db.server_path(folder)?;
             core.listings += 1;
-            (core.storage.clone(), path, core.clock)
+            (core.storage.clone(), path, core.clock, core.vanished)
         };
-        let listing = Listing(self.clone());
+        let _listing = Listing(self.clone());
         let mut answer = storage.list(&path).await;
         if answer.as_ref().is_ok_and(Vec::is_empty) && self.core().db.children_on_server(folder)?.len() > SUSPICIOUS {
             // A disk that is not mounted looks exactly like this.
@@ -83,18 +101,8 @@ impl Shared {
             }
             Err(error) => return Err(error),
         };
-        let changes = self.core().merge(&self, folder, &entries, clock)?;
-        drop(listing);
-        let news = !changes.is_empty();
-        for change in changes {
-            self.announce(change);
-        }
-        if news {
-            self.wake.notify_one();
-        }
-        let storage = storage.clone();
-        self.spawn(async move { storage.sweep().await });
-        Ok(())
+        let mut core = self.core();
+        if core.vanished != vanished { Ok(None) } else { core.merge(self, folder, &entries, clock).map(Some) }
     }
 }
 
@@ -146,6 +154,7 @@ impl Core {
             known.into_iter().filter_map(|row| Some((row.there.clone()?.1, row))).collect();
         // All or nothing. The content files are only touched after that.
         let mut old = Vec::new();
+        let mut vanished = false;
         self.db.change(|_| {
             for entry in entries {
                 let row = known.remove(&entry.name);
@@ -159,7 +168,10 @@ impl Core {
                         }
                         continue;
                     }
-                    Some(row) => self.vanish(&row, &mut changes, &mut old)?,
+                    Some(row) => {
+                        vanished |= row.folder;
+                        self.vanish(&row, &mut changes, &mut old)?;
+                    }
                     None => {}
                 }
                 if !gone {
@@ -167,12 +179,16 @@ impl Core {
                 }
             }
             for (name, row) in known {
-                if !names::stays_here(&name) && !self.outdated(folder, &name, clock) {
+                // It has a name for a moment that nobody is shown, or it is just getting one.
+                let hidden = name.starts_with(AWAY) && (row.parent != Some(folder) || row.name != name);
+                if !hidden && row.leaves.is_none() && !self.outdated(folder, &name, clock) {
+                    vanished |= row.folder;
                     self.vanish(&row, &mut changes, &mut old)?;
                 }
             }
             self.db.set_listed(folder)
         })?;
+        self.vanished += u64::from(vanished);
         for row in old {
             self.contents.remove(&row.id);
             self.discard(shared, row.id, row.store);
@@ -213,8 +229,13 @@ impl Core {
         Ok(())
     }
 
+    /// Whether this folder is still on the server, as far as this device knows.
+    pub(crate) fn reaches(&self, folder: i64) -> bool {
+        self.db.get(folder).is_ok_and(|row| row.on_server())
+    }
+
     /// Something is not on the server any more.
-    fn vanish(&self, row: &Row, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
+    pub(crate) fn vanish(&self, row: &Row, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
         if !row.folder {
             return self.vanish_file(row, changes, old);
         }

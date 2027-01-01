@@ -1,15 +1,19 @@
 #![allow(dead_code)]
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use mountli_files::{Files, Item, Options};
 use mountli_storage::{Provider, Result, Secrets, Storage, Target};
-use mountli_testserver::TestServer;
+use mountli_testserver::{Control, TestServer};
 use tempfile::TempDir;
 
 /// A device with its own data, and the server it talks to.
 pub struct Device {
     pub files: Files,
+    control: Arc<Control>,
     pub dir: TempDir,
     pub options: Options,
     storage: Storage,
@@ -42,17 +46,17 @@ pub fn device_with(server: &TestServer, direct: bool, options: Options) -> Devic
     let dir = tempfile::tempdir().unwrap();
     let storage = storage(server, direct);
     let files = Files::open(dir.path(), storage.clone(), options.clone()).unwrap();
-    Device { files, dir, options, storage }
+    Device { files, control: server.control.clone(), dir, options, storage }
 }
 
 impl Device {
     /// As if the program had ended and was started again.
     pub async fn restart(self) -> Self {
-        let Self { files, dir, options, storage } = self;
+        let Self { files, control, dir, options, storage } = self;
         drop(files);
         for _ in 0..200 {
             if let Ok(files) = Files::open(dir.path(), storage.clone(), options.clone()) {
-                return Self { files, dir, options, storage };
+                return Self { files, control, dir, options, storage };
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -110,20 +114,33 @@ impl Device {
         format!("\nid folder parent name above called version sent mark size problem\n{}", rows.join("\n"))
     }
 
+    /// Everything is in a folder that exists, here and on the server.
+    pub fn check(&self) {
+        let db = rusqlite::Connection::open(self.dir.path().join("files.db")).unwrap();
+        let query = "SELECT count(*) FROM item WHERE
+            (above IS NOT NULL AND above NOT IN (SELECT id FROM item WHERE id = 1 OR above IS NOT NULL))
+            OR (parent IS NOT NULL AND parent NOT IN (SELECT id FROM item))";
+        let lost: u32 = db.query_row(query, [], |row| row.get(0)).unwrap();
+        assert_eq!(lost, 0, "something points nowhere: {}", self.rows());
+    }
+
     /// Everything that was done here is on the server.
     pub async fn finish(&self) {
         let start = Instant::now();
         loop {
             self.files.wake();
             let finished = tokio::time::timeout(Duration::from_millis(500), self.files.finished()).await;
+            self.check();
             if matches!(finished, Ok(Ok(()))) {
                 return;
             }
             assert!(
                 start.elapsed() < Duration::from_secs(20),
-                "not finished: {:?}{}",
+                "not finished: {:?}{}\nThe server has {:?}\nIts last changes: {:?}",
                 self.files.status(),
-                self.rows()
+                self.rows(),
+                self.control.all().keys(),
+                self.control.changed().iter().rev().take(12).collect::<Vec<_>>()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

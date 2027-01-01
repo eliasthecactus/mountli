@@ -25,6 +25,8 @@ const STEPS: &[&str] = &["
         -- The place on the server: in which folder, and how it is called there. Empty if the server does not have it.
         above INTEGER,
         called TEXT,
+        -- The hidden name that it is getting on the server. Until the answer is here, it may have either of the two.
+        leaves TEXT,
         folder INTEGER NOT NULL,
         size INTEGER NOT NULL DEFAULT 0,
         -- Milliseconds since 1970.
@@ -45,7 +47,9 @@ const STEPS: &[&str] = &["
         -- For folders: whether everything in it is known.
         listed INTEGER NOT NULL DEFAULT 0,
         -- Why the last attempt failed.
-        problem TEXT
+        problem TEXT,
+        -- Goes up whenever the content is another one, no matter who changed it.
+        edition INTEGER NOT NULL DEFAULT 1
     ) STRICT;
     CREATE UNIQUE INDEX item_here ON item (parent, name) WHERE parent IS NOT NULL;
     CREATE UNIQUE INDEX item_there ON item (above, called) WHERE above IS NOT NULL;
@@ -55,11 +59,26 @@ const STEPS: &[&str] = &["
     -- Two versions of the same file, until somebody has decided.
     CREATE TABLE conflict (mine INTEGER PRIMARY KEY, other INTEGER NOT NULL, time INTEGER NOT NULL) STRICT;
     CREATE TABLE number (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
-    INSERT INTO number VALUES ('store', 0);
+    INSERT INTO number VALUES ('store', 0), ('forgotten', 0);
+    -- What happened, in order, for systems that keep a list of their own. Only the last news about each item.
+    CREATE TABLE news (number INTEGER PRIMARY KEY AUTOINCREMENT, item INTEGER NOT NULL UNIQUE, gone INTEGER NOT NULL)
+        STRICT;
+    CREATE TRIGGER item_new AFTER INSERT ON item BEGIN
+        INSERT OR REPLACE INTO news (item, gone) VALUES (new.id, new.parent IS NULL);
+    END;
+    CREATE TRIGGER item_changed AFTER UPDATE OF parent, name, above, size, modified, version, sent, kept, edition
+        ON item WHEN new.id != 1 AND (new.parent, new.name, new.above, new.size, new.modified, new.version, new.sent,
+            new.kept, new.edition) IS NOT (old.parent, old.name, old.above, old.size, old.modified, old.version,
+            old.sent, old.kept, old.edition) BEGIN
+        INSERT OR REPLACE INTO news (item, gone) VALUES (new.id, new.parent IS NULL);
+    END;
+    CREATE TRIGGER item_gone AFTER DELETE ON item BEGIN
+        INSERT OR REPLACE INTO news (item, gone) VALUES (old.id, 1);
+    END;
 "];
 
 const COLUMNS: &str = "id, parent, name, above, called, folder, size, modified, mark, version, sent, store, blocks, \
-                       here, kept, listed, problem, safe";
+                       here, kept, listed, problem, safe, edition, leaves";
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -68,6 +87,7 @@ pub struct Row {
     pub name: String,
     /// Folder and name on the server.
     pub there: Option<(i64, String)>,
+    pub leaves: Option<String>,
     pub folder: bool,
     pub size: u64,
     pub modified: u64,
@@ -81,6 +101,7 @@ pub struct Row {
     pub listed: bool,
     pub problem: Option<String>,
     pub safe: i64,
+    pub edition: i64,
 }
 
 impl Row {
@@ -104,6 +125,8 @@ impl Row {
             listed: row.get(15)?,
             problem: row.get(16)?,
             safe: row.get(17)?,
+            edition: row.get(18)?,
+            leaves: row.get(19)?,
         })
     }
 
@@ -302,6 +325,16 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_leaves(&self, id: i64, name: Option<&str>) -> Result<()> {
+        self.run("UPDATE item SET leaves = ?2 WHERE id = ?1", params![id, name])?;
+        Ok(())
+    }
+
+    /// Everything that may already have a hidden name on the server.
+    pub fn leaving(&self) -> Result<Vec<Row>> {
+        self.rows("WHERE leaves IS NOT NULL AND above IS NOT NULL", [])
+    }
+
     pub fn set_mark(&self, id: i64, mark: Option<&Mark>) -> Result<()> {
         self.run("UPDATE item SET mark = ?2 WHERE id = ?1", params![id, mark.map(Mark::as_str)])?;
         Ok(())
@@ -319,8 +352,8 @@ impl Db {
     /// Takes what the server has. The old content here is worth nothing any more.
     pub fn adopt(&self, id: i64, entry: &Entry) -> Result<()> {
         self.run(
-            "UPDATE item SET size = :size, modified = :modified, mark = :mark, sent = version, store = 0,
-                blocks = NULL, here = 0, problem = NULL WHERE id = :id",
+            "UPDATE item SET size = :size, modified = :modified, mark = :mark, sent = version, edition = edition + 1,
+                store = 0, blocks = NULL, here = 0, problem = NULL WHERE id = :id",
             named_params! {
                 ":id": id,
                 ":size": entry.size,
@@ -334,7 +367,8 @@ impl Db {
     /// A program is about to change the content.
     pub fn set_changed(&self, id: i64, store: i64) -> Result<()> {
         self.run(
-            "UPDATE item SET version = version + 1, store = ?2, blocks = x'', problem = NULL WHERE id = ?1",
+            "UPDATE item SET version = version + 1, edition = edition + 1, store = ?2, blocks = x'', problem = NULL
+                WHERE id = ?1",
             params![id, store],
         )?;
         Ok(())
@@ -398,6 +432,56 @@ impl Db {
         let read = || {
             let mut query = self.0.prepare("SELECT store FROM item WHERE store != 0")?;
             query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()
+        };
+        read().map_err(here)
+    }
+
+    /// A new file whose content is already complete.
+    pub fn insert_whole(&self, parent: i64, name: &str, store: i64, size: u64, modified: u64) -> Result<i64> {
+        self.run(
+            "INSERT INTO item (parent, name, folder, size, modified, version, safe, store, blocks, here)
+             VALUES (?1, ?2, 0, ?4, ?5, 1, 1, ?3, x'', ?4)",
+            params![parent, name, store, size, modified],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// The number of the last news.
+    pub fn latest(&self) -> Result<u64> {
+        Ok(self.one("SELECT coalesce(max(number), 0) FROM news", [])?.unwrap_or(0))
+    }
+
+    /// Number, item and whether it is gone. `None` if that was too long ago to know everything.
+    pub fn news(&self, since: u64, count: usize) -> Result<Option<Vec<(u64, i64, bool)>>> {
+        let forgotten: u64 = self.one("SELECT value FROM number WHERE name = 'forgotten'", [])?.unwrap_or(0);
+        if since < forgotten || since > self.latest()? {
+            return Ok(None);
+        }
+        let read = || {
+            let text = "SELECT number, item, gone FROM news WHERE number > ?1 ORDER BY number LIMIT ?2";
+            let mut query = self.0.prepare_cached(text)?;
+            let rows = query.query_map(params![since, count], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        };
+        read().map(Some).map_err(here)
+    }
+
+    /// Nobody needs to know for ever what was deleted once.
+    pub fn forget_news(&self, keep: u64) -> Result<()> {
+        let last = self.latest()?.saturating_sub(keep);
+        if self.run("DELETE FROM news WHERE gone AND number <= ?1", [last])? > 0 {
+            self.run("UPDATE number SET value = ?1 WHERE name = 'forgotten'", [last])?;
+        }
+        Ok(())
+    }
+
+    /// Folders that somebody has looked into, the ones of today first.
+    pub fn visited(&self, count: usize) -> Result<Vec<i64>> {
+        let read = || {
+            let text = "SELECT id FROM item WHERE folder AND listed AND (above IS NOT NULL OR id = 1)
+                AND (parent IS NOT NULL OR id = 1) ORDER BY used DESC LIMIT ?1";
+            let mut query = self.0.prepare_cached(text)?;
+            query.query_map([count], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()
         };
         read().map_err(here)
     }

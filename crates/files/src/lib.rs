@@ -12,6 +12,7 @@ mod sync;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, TryLockError},
+    io::{Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -19,7 +20,8 @@ use std::{
 };
 
 use bytes::Bytes;
-use mountli_storage::{Error, Progress, Result, Space, Storage};
+use futures_util::StreamExt;
+use mountli_storage::{AWAY, Error, Progress, Result, Space, Storage};
 use tokio::{
     sync::{Notify, broadcast},
     task::{AbortHandle, JoinHandle},
@@ -27,6 +29,7 @@ use tokio::{
 
 use content::{Content, here};
 use db::{Db, ROOT, Row, millis, moment};
+pub use names::stays_here;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -41,6 +44,9 @@ pub struct Options {
     pub fresh: Duration,
     /// Nothing here ever changes anything on the server.
     pub read_only: bool,
+    /// The system has its own copies, as Finder does. Then only changes are stored here, and folders that somebody has
+    /// looked into are looked at again from time to time, because the system never asks twice.
+    pub system_keeps: bool,
 }
 
 impl Default for Options {
@@ -51,6 +57,7 @@ impl Default for Options {
             quiet: Duration::from_millis(1_500),
             fresh: Duration::from_secs(5),
             read_only: false,
+            system_keeps: false,
         }
     }
 }
@@ -82,6 +89,20 @@ pub struct Item {
     pub state: State,
     /// Marked by a person: always keep this on the device.
     pub kept: bool,
+    /// Another number means other content.
+    pub edition: u64,
+}
+
+/// What happened since a system asked the last time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct News {
+    /// Ask with this the next time.
+    pub until: u64,
+    pub changed: Vec<Item>,
+    /// A folder takes everything in it along.
+    pub gone: Vec<u64>,
+    /// There is more to ask for.
+    pub more: bool,
 }
 
 /// What a system has to hear, because it remembers names and content on its own.
@@ -91,6 +112,8 @@ pub enum Change {
     Name { parent: u64, name: String },
     /// The file has other content now.
     Content { id: u64 },
+    /// Nobody needs this file or folder on this device any more. For systems with copies of their own.
+    Free { id: u64 },
     /// Worth asking for the status again.
     Status,
 }
@@ -220,11 +243,16 @@ struct Core {
     touched: HashMap<(i64, String), u64>,
     clock: u64,
     listings: usize,
+    /// How often folders have disappeared from the server. What was listed before that may be about an older folder
+    /// with the same path.
+    vanished: u64,
     link: Link,
     since: SystemTime,
     saved: VecDeque<(i64, SystemTime)>,
     again: Instant,
     pause: Duration,
+    /// Folders that the server does not let go. They are deleted where they are.
+    rooted: HashSet<i64>,
     /// A person agreed to delete this many things.
     agreed: usize,
     asked: usize,
@@ -276,11 +304,13 @@ impl Files {
             touched: HashMap::new(),
             clock: 0,
             listings: 0,
+            vanished: 0,
             link: Link::Unknown,
             since: SystemTime::now(),
             saved: VecDeque::new(),
             again: Instant::now(),
             pause: Duration::ZERO,
+            rooted: HashSet::new(),
             agreed: 0,
             asked: 0,
             space: None,
@@ -297,7 +327,11 @@ impl Files {
             _lock: lock,
         });
         shared.spawn(sync::run(shared.clone()));
-        shared.spawn(sync::keep(shared.clone()));
+        if shared.options.system_keeps {
+            shared.spawn(sync::watch(shared.clone()));
+        } else {
+            shared.spawn(sync::keep(shared.clone()));
+        }
         shared.spawn(sync::tidy(shared.clone()));
         Ok(Self { shared: shared.clone(), _tasks: Arc::new(Tasks(shared)) })
     }
@@ -305,6 +339,10 @@ impl Files {
     pub const ROOT: u64 = ROOT as u64;
     /// What [`Files::open`] says while somebody else has the same folder open.
     pub const IN_USE: &str = "another Mountli already works with this location";
+
+    pub fn read_only(&self) -> bool {
+        self.shared.options.read_only
+    }
 
     pub fn changes(&self) -> broadcast::Receiver<Change> {
         self.shared.changes.subscribe()
@@ -315,6 +353,9 @@ impl Files {
         let folder = folder as i64;
         self.shared.refresh(folder, self.shared.options.fresh, merge::FOR_A_FOLDER).await?;
         let core = self.shared.core();
+        if self.shared.options.system_keeps {
+            core.db.use_now(folder)?;
+        }
         Ok(core.db.children(folder)?.into_iter().map(|row| core.item(row)).collect())
     }
 
@@ -338,6 +379,13 @@ impl Files {
     pub fn about(&self, id: u64) -> Result<Item> {
         let core = self.shared.core();
         core.db.get(id as i64).map(|row| core.item(row))
+    }
+
+    /// The same, but something that was deleted here is gone, even if the server does not know yet.
+    pub fn there(&self, id: u64) -> Result<Item> {
+        let core = self.shared.core();
+        let row = core.db.get(id as i64)?;
+        if row.parent.is_none() && row.id != ROOT { Err(Error::Absent) } else { Ok(core.item(row)) }
     }
 
     /// What is known about a folder, without asking anybody.
@@ -416,23 +464,163 @@ impl Files {
         if handle.write { self.shared.save(handle.id) } else { Ok(()) }
     }
 
-    /// Replaces the whole content with that of another file on this device. For systems that write into files of their
-    /// own.
-    pub async fn take(&self, id: u64, from: &Path, modified: SystemTime) -> Result<()> {
-        let handle = self.open_file(id, true)?;
-        let _gate = self.shared.gate(handle.id).lock_owned().await;
-        let store = self.shared.core().db.next_store()?;
-        let (from, to) = (from.to_owned(), self.shared.content_path(store));
-        let size = tokio::task::spawn_blocking(move || {
-            let size = fs::copy(from, &to)?;
-            File::options().write(true).open(&to)?.sync_data()?;
-            Ok::<_, std::io::Error>(size)
-        });
-        let size = size.await.map_err(here)?.map_err(here_or_full)?;
-        let mut core = self.shared.core();
-        core.start_change(&self.shared, handle.id, Some(store))?;
-        core.ready.insert(handle.id, millis(modified));
-        core.db.set_about(handle.id, size, millis(modified))
+    /// Creates a file with the content of another file on this device. What has the name already stays, and the new one
+    /// gets another, unless both are the same.
+    pub async fn add(&self, folder: u64, name: &str, from: &Path, modified: SystemTime) -> Result<Item> {
+        self.shared.may_change()?;
+        check(name)?;
+        let (store, size) = self.shared.copy_in(from).await?;
+        let (item, old) = {
+            let mut core = self.shared.core();
+            let free = core.free(folder as i64, name);
+            let old = core.db.child(folder as i64, name)?;
+            match (free, &old) {
+                (Ok(()), _) | (Err(Error::Exists), Some(_)) => {}
+                (answer, _) => {
+                    core.discard(&self.shared, 0, store);
+                    return Err(answer.err().unwrap_or(Error::Absent));
+                }
+            }
+            let same = |row: &Row| !row.folder && row.size == size && row.modified.abs_diff(millis(modified)) < 2_000;
+            if let Some(row) = old.clone().filter(same) {
+                core.discard(&self.shared, 0, store);
+                return Ok(core.item(row));
+            }
+            let name = if old.is_some() { core.second_name(folder as i64, name)? } else { name.to_owned() };
+            let id = core.db.insert_whole(folder as i64, &name, store, size, millis(modified))?;
+            if let Some(old) = old.as_ref().filter(|old| !old.folder) {
+                core.db.add_conflict(id, old.id)?;
+            }
+            core.wait(id, self.shared.options.quiet);
+            (core.item(core.db.get(id)?), old)
+        };
+        drop(old);
+        self.shared.announce_name(folder as i64, &item.name);
+        self.shared.wake.notify_one();
+        Ok(item)
+    }
+
+    /// Replaces the whole content with that of another file on this device. `edition` is the one that was changed. If
+    /// there is a newer one by now, both are kept.
+    pub async fn take(&self, id: u64, edition: u64, from: &Path, modified: SystemTime) -> Result<Item> {
+        self.shared.may_change()?;
+        let id = id as i64;
+        let _gate = self.shared.gate(id).lock_owned().await;
+        let (store, size) = self.shared.copy_in(from).await?;
+        let item = {
+            let mut core = self.shared.core();
+            let row = match core.db.get(id) {
+                Ok(row) if !row.folder && row.parent.is_some() => row,
+                answer => {
+                    core.discard(&self.shared, 0, store);
+                    return Err(answer.err().unwrap_or(Error::Absent));
+                }
+            };
+            core.start_change(&self.shared, id, Some(store))?;
+            core.ready.remove(&id);
+            core.db.change(|db| {
+                if !row.changed() && (edition as i64) < row.edition && row.mark.is_some() {
+                    // No server has this version, so the upload finds out that there are two.
+                    db.set_mark(id, Some(&mountli_storage::Mark::from("outdated".to_owned())))?;
+                }
+                db.set_about(id, size, millis(modified))?;
+                db.set_safe(id, db.get(id)?.version)
+            })?;
+            core.wait(id, self.shared.options.quiet);
+            core.item(core.db.get(id)?)
+        };
+        self.shared.announce(Change::Status);
+        self.shared.wake.notify_one();
+        Ok(item)
+    }
+
+    /// Writes a part of a file into another file on this device, at the same place, without keeping it. Returns what
+    /// the file was when that began.
+    pub async fn copy_out(&self, id: u64, range: Range<u64>, to: &Path, arrived: impl Fn(u64)) -> Result<Item> {
+        let (item, source) = {
+            let core = self.shared.core();
+            let row = core.db.get(id as i64)?;
+            let item = core.item(row.clone());
+            let whole = row.store != 0 && row.blocks.as_ref().is_some_and(Vec::is_empty);
+            let path = if whole || row.size == 0 { String::new() } else { core.db.server_path(row.id)? };
+            let store = if whole { Some(self.shared.content_path(row.store)) } else { None };
+            (item, (store, core.storage.clone(), path, row.mark))
+        };
+        let range = range.start.min(item.size)..range.end.min(item.size);
+        let (store, storage, path, mark) = source;
+        if let Some(store) = store {
+            let (to, all, part) = (to.to_owned(), range == (0..item.size), range.clone());
+            let copy = move || if all { fs::copy(store, to).map(drop) } else { copy_part(&store, &to, part) };
+            tokio::task::spawn_blocking(copy).await.map_err(here)?.map_err(here_or_full)?;
+            arrived(range.end - range.start);
+            return Ok(item);
+        }
+        let mut target = File::options().create(true).truncate(false).write(true).open(to).map_err(here)?;
+        target.seek(SeekFrom::Start(range.start)).map_err(here)?;
+        if range.is_empty() {
+            return Ok(item);
+        }
+        let mut missing = range.end - range.start;
+        let answer = async {
+            let mark = mark.as_ref().ok_or(Error::Changed)?;
+            let mut pieces = storage.stream(&path, range, Some(mark)).await?;
+            while let Some(piece) = pieces.next().await {
+                let piece = piece?;
+                target.write_all(&piece).map_err(here_or_full)?;
+                missing = missing.saturating_sub(piece.len() as u64);
+                arrived(piece.len() as u64);
+            }
+            if missing > 0 {
+                return Err(Error::Unreachable("the transfer ended early".to_owned()));
+            }
+            Ok(())
+        };
+        let answer = answer.await;
+        self.shared.heard(&answer);
+        if matches!(answer, Err(Error::Changed | Error::Absent)) {
+            // There is a newer version. The next look at the folder finds it.
+            self.shared.core().seen.remove(&(item.parent as i64));
+            let _ = self.shared.refresh(item.parent as i64, Duration::ZERO, Duration::from_secs(20)).await;
+        }
+        answer.map(|()| item)
+    }
+
+    /// Gives something a new place. What has the name already stays, and this one gets another.
+    pub fn place(&self, id: u64, folder: u64, name: &str) -> Result<Item> {
+        match self.rename(id, folder, name, false) {
+            Err(Error::Exists) => {
+                let name = self.shared.core().second_name(folder as i64, name)?;
+                self.rename(id, folder, &name, false)?;
+            }
+            answer => answer?,
+        }
+        self.about(id)
+    }
+
+    /// The number of the last news, to ask from there on.
+    pub fn latest(&self) -> Result<u64> {
+        self.shared.core().db.latest()
+    }
+
+    /// What happened since `since`. `None` means that nobody knows any more, and that everything has to be listed again.
+    pub fn news(&self, since: u64) -> Result<Option<News>> {
+        const MOST: usize = 500;
+        let core = self.shared.core();
+        let Some(found) = core.db.news(since, MOST)? else { return Ok(None) };
+        let mut news = News {
+            until: found.last().map_or(since, |(number, ..)| *number),
+            changed: Vec::new(),
+            gone: Vec::new(),
+            more: found.len() == MOST,
+        };
+        for (_, id, gone) in found {
+            match core.db.get(id) {
+                Ok(row) if !gone => news.changed.push(core.item(row)),
+                Ok(_) | Err(Error::Absent) => news.gone.push(id as u64),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(news))
     }
 
     /// Gives something a new place. With `replace`, a file there disappears, in the one step that programs rely on.
@@ -465,6 +653,7 @@ impl Files {
             core.forget_content(&self.shared, &row)?;
         }
         drop(core);
+        self.shared.announce(Change::Free { id });
         self.shared.announce(Change::Status);
         Ok(())
     }
@@ -600,6 +789,20 @@ impl Shared {
         content_path(&self.dir, store)
     }
 
+    /// Copies a file into the store and makes sure that it stays. On most disks that needs no space.
+    async fn copy_in(&self, from: &Path) -> Result<(i64, u64)> {
+        let store = self.core().db.next_store()?;
+        let (from, to) = (from.to_owned(), self.content_path(store));
+        let size = tokio::task::spawn_blocking(move || {
+            let copied = fs::copy(from, &to).and_then(|size| {
+                File::options().write(true).open(&to)?.sync_data()?;
+                Ok(size)
+            });
+            copied.inspect_err(|_| drop(fs::remove_file(&to)))
+        });
+        Ok((store, size.await.map_err(here)?.map_err(here_or_full)?))
+    }
+
     fn announce(&self, change: Change) {
         // Nobody has to listen.
         let _ = self.changes.send(change);
@@ -723,8 +926,11 @@ impl Shared {
     }
 
     fn reader(&self, row: &Row, content: &Content) -> Result<mountli_storage::Reader> {
+        // Parts of two versions do not fit together. Without a mark nobody knows which version the server has.
+        let same = row.store == content.store;
+        let mark = row.mark.clone().filter(|_| same).ok_or(Error::Changed)?;
         let core = self.core();
-        Ok(core.storage.open(&core.db.server_path(row.id)?, content.size(), row.mark.clone()))
+        Ok(core.storage.open(&core.db.server_path(row.id)?, content.size(), Some(mark)))
     }
 
     /// Makes a file ready to be changed. `needed` is how much of the old content has to stay.
@@ -891,6 +1097,13 @@ impl Shared {
     }
 }
 
+fn copy_part(from: &Path, to: &Path, range: Range<u64>) -> std::io::Result<()> {
+    let (mut from, mut to) = (File::open(from)?, File::options().create(true).truncate(false).write(true).open(to)?);
+    from.seek(SeekFrom::Start(range.start))?;
+    to.seek(SeekFrom::Start(range.start))?;
+    std::io::copy(&mut from.take(range.end - range.start), &mut to).map(drop)
+}
+
 /// Names that no system could show, or that would lead somewhere else.
 fn check(name: &str) -> Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) || name.len() > 255 {
@@ -907,6 +1120,7 @@ impl Core {
     /// After a crash or a normal end: looks at what is really on the disk.
     fn recover(&mut self, dir: &Path) -> Result<()> {
         self.db.delete_ghosts()?;
+        self.db.forget_news(100_000)?;
         for row in self.db.waiting()? {
             let path = content_path(dir, row.store);
             let Ok(about) = fs::metadata(&path) else {
@@ -963,6 +1177,7 @@ impl Core {
             size: row.size,
             modified: moment(row.modified),
             kept: row.kept,
+            edition: row.edition as u64,
         };
         if row.version != row.sent
             && let Some(last) = self.ready.get(&row.id)
@@ -1170,12 +1385,23 @@ impl Core {
 
     /// Something that was deleted here comes back, because the server has something newer.
     fn revive(&mut self, row: &Row, above: i64, called: &str) -> Result<()> {
+        // Deleted in the middle of a swap of names, when it had none on the server.
+        let called = if called.starts_with(AWAY) { &row.name } else { called };
         let name = match self.db.child(above, called)? {
             None => called.to_owned(),
             Some(_) => self.second_name(above, called)?,
         };
         self.db.set_place(row.id, Some((above, &name)))?;
         self.seen.remove(&above);
+        // What was here is gone, also of everything that was deleted together with a folder. The next listing brings
+        // what the server has.
+        let inside = if row.folder { self.db.below_on_server(row.id)? } else { vec![self.db.get(row.id)?] };
+        for item in inside.iter().filter(|item| !item.folder && item.store == 0) {
+            if let Some((above, _)) = item.there.as_ref().filter(|(above, _)| item.parent == Some(*above)) {
+                self.db.set_mark(item.id, None)?;
+                self.seen.remove(above);
+            }
+        }
         Ok(())
     }
 }

@@ -4,12 +4,12 @@
 //! takes the next step that is possible: first new folders, then new names, then deletions. Uploads run next to that.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
 
 use futures_util::{StreamExt, stream};
-use mountli_storage::{Entry, Error, Expect, Mark, Progress, Result, Source, Storage};
+use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source, Storage, away};
 use tokio::sync::Notify;
 
 use crate::{
@@ -24,8 +24,6 @@ const UPLOADS: usize = 4;
 const PAUSES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)];
 /// Until something that the server refuses is tried again.
 const REFUSED: Duration = Duration::from_secs(300);
-/// How the names of files start that are only in between two places.
-const ASIDE: &str = ".mountli-";
 const IDLE: Duration = Duration::from_secs(3_600);
 
 enum Step {
@@ -105,7 +103,17 @@ impl Shared {
             let places = step.places();
             let (id, answer) = match step {
                 Step::Create { id, place, path } => (id, self.create(&storage, id, place, &path).await),
-                Step::Move { row, place, from, to } => (row.id, self.shift(&storage, &row, place, &from, &to).await),
+                Step::Move { row, place, from, to } => {
+                    let answer = self.shift(&storage, &row, place, &from, &to).await;
+                    let only_to_delete = row.parent.is_none() && matches!(answer, Err(Error::Refused(_)));
+                    if only_to_delete {
+                        let mut core = self.core();
+                        core.rooted.insert(row.id);
+                        (row.id, core.db.set_leaves(row.id, None))
+                    } else {
+                        (row.id, answer)
+                    }
+                }
                 Step::Delete { row, place, path } => (row.id, self.delete(&storage, &row, place, &path).await),
             };
             self.core().end(&places);
@@ -137,6 +145,9 @@ impl Shared {
         match storage.create_folder(path).await {
             Ok(()) => {
                 let core = self.core();
+                if !core.reaches(place.0) {
+                    return Err(Error::Absent);
+                }
                 core.db.change(|db| {
                     db.set_there(id, Some((place.0, &place.1)))?;
                     db.set_problem(id, None)
@@ -161,12 +172,12 @@ impl Shared {
     ) -> Result<()> {
         let same = |entry: &Entry| matches!((&entry.mark, &row.mark), (Some(new), Some(old)) if new.same(old));
         // Some servers give a file a new mark when it moves. Only who looks before knows whose change that is.
-        let known = if row.folder {
-            true
+        let before = if row.folder {
+            None
         } else {
             match storage.look(from, false).await {
-                Ok(entry) => same(&entry),
-                Err(Error::Absent) => false,
+                Ok(entry) => same(&entry).then_some(entry.size),
+                Err(Error::Absent) => None,
                 Err(error) => return Err(error),
             }
         };
@@ -177,11 +188,21 @@ impl Shared {
             Err(_) => Err(Error::Absent),
         };
         match (answer, there) {
-            (Ok(()), there) => self.moved(row, place, there.ok(), known),
+            (Ok(()), there) => {
+                // Somebody may have replaced it right after it arrived.
+                let known = there.as_ref().is_ok_and(|entry| row.folder || before == Some(entry.size) || same(entry));
+                self.moved(row, place, there.ok(), known)
+            }
             (Err(Error::Absent), Ok(entry)) if row.folder || same(&entry) => self.moved(row, place, Some(entry), true),
+            // Nobody else uses such a name, so an earlier attempt has arrived. Whatever is in the old place now is new.
+            (Err(Error::Absent | Error::Exists), Ok(entry)) if place.1.starts_with(AWAY) => {
+                let known = same(&entry);
+                self.moved(row, place, Some(entry), known)
+            }
             (Err(Error::Exists), Ok(entry)) => self.step_aside(row.id, &place, &entry),
             (Err(Error::Absent), _) => {
                 // Somebody else has moved or deleted it. A look into the old folder shows what remains.
+                self.core().db.set_leaves(row.id, None)?;
                 if let Some((above, _)) = &row.there {
                     self.look_again(*above);
                 }
@@ -203,7 +224,11 @@ impl Shared {
     /// `known` says that the file on the server was still the one that this device knows, right before it moved.
     fn moved(&self, row: &Row, place: (i64, String), entry: Option<Entry>, known: bool) -> Result<()> {
         let mut core = self.core();
+        core.db.set_leaves(row.id, None)?;
         let current = core.db.get(row.id)?;
+        if !core.reaches(place.0) {
+            return self.nowhere(core, &current);
+        }
         core.db.set_there(row.id, Some((place.0, &place.1)))?;
         core.db.set_problem(row.id, None)?;
         let Some(entry) = entry.filter(|_| !row.folder) else { return Ok(()) };
@@ -223,6 +248,19 @@ impl Shared {
         Ok(())
     }
 
+    /// While something arrived in a folder, somebody else has moved or deleted that folder with everything in it.
+    fn nowhere(&self, mut core: MutexGuard<'_, Core>, row: &Row) -> Result<()> {
+        let (mut changes, mut old) = (Vec::new(), Vec::new());
+        core.vanish(row, &mut changes, &mut old)?;
+        for row in old {
+            core.contents.remove(&row.id);
+            core.discard(self, row.id, row.store);
+        }
+        drop(core);
+        changes.into_iter().for_each(|change| self.announce(change));
+        Ok(())
+    }
+
     /// The name is taken on the server, so the one here gets another.
     fn step_aside(&self, id: i64, place: &(i64, String), entry: &Entry) -> Result<()> {
         let mut changes = Vec::new();
@@ -235,7 +273,7 @@ impl Shared {
                 changes.push(Change::Name { parent: place.0 as u64, name });
             }
             let entry = Entry { name: place.1.clone(), ..entry.clone() };
-            if core.db.at_server(place.0, &place.1)?.is_none() {
+            if core.reaches(place.0) && core.db.at_server(place.0, &place.1)?.is_none() {
                 core.appear(place.0, &entry, &mut changes)?;
             }
             core.later.remove(&id);
@@ -269,10 +307,6 @@ impl Shared {
             Err(Error::Changed) => {
                 // Somebody has worked on it. That is worth more than a deletion.
                 core.revive(row, place.0, &place.1)?;
-                if !row.folder {
-                    // It gets the new content with the next listing.
-                    core.db.set_mark(row.id, None)?;
-                }
                 for item in core.db.below_on_server(row.id)?.iter().filter(|item| item.parent.is_none()) {
                     if let Some((above, called)) = &item.there {
                         core.revive(item, *above, called)?;
@@ -331,6 +365,12 @@ impl Shared {
                 wait = wait.min(more);
                 continue;
             }
+            // Further up, a folder may just have disappeared. Then that one is created again first.
+            let path = match core.db.server_path(parent) {
+                Ok(path) => join(&path, &row.name),
+                Err(Error::Absent) => continue,
+                Err(error) => return Err(error),
+            };
             let place = (parent, row.name.clone());
             let mut mark = row.mark.clone();
             match &row.there {
@@ -370,8 +410,6 @@ impl Shared {
             core.uploads.insert(row.id, upload);
             core.ready.remove(&row.id);
             core.begin(std::slice::from_ref(&place));
-            let path = core.db.server_path(parent)?;
-            let path = format!("{}/{}", path.trim_end_matches('/'), row.name);
             let (shared, storage) = (self.clone(), core.storage.clone());
             self.spawn(async move {
                 let (id, version, store) = (row.id, row.version, row.store);
@@ -459,6 +497,11 @@ impl Shared {
                 core.saved.retain(|(known, _)| *known != id);
                 core.saved.push_front((id, SystemTime::now()));
                 core.saved.truncate(SOME);
+                if !core.reaches(place.0) {
+                    return self.nowhere(guard, &row);
+                }
+                // Changed once more and then deleted: nobody has that content any more, so it is not waiting either.
+                let version = if row.changed() { version } else { row.version };
                 core.db.change(|db| {
                     db.set_there(id, Some((place.0, &place.1)))?;
                     db.set_sent(id, version, entry.mark.as_ref())
@@ -573,21 +616,31 @@ impl Core {
     }
 
     fn next_step(&mut self, shared: &Shared, wait: &mut Duration) -> Result<Option<Step>> {
+        // After a lost answer, and perhaps after a restart, nobody knows where these are. Nothing else makes sense before.
+        for row in self.db.leaving()? {
+            if let Some(more) = self.not_yet(row.id) {
+                *wait = (*wait).min(more);
+            } else if let Some((above, _)) = row.there.clone().filter(|_| !self.sending_in(row.id).unwrap_or(true)) {
+                return self.step_away(row, above).map(Some);
+            }
+        }
         let mut stuck = None;
         // One that has already left its place would not help anybody by leaving again.
-        let can_leave = |row: &Row| row.there.as_ref().is_some_and(|(_, called)| !called.starts_with(ASIDE));
+        let can_leave = |row: &Row| row.there.as_ref().is_some_and(|(_, called)| !called.starts_with(AWAY));
         for row in self.db.new_folders()? {
             let Some(parent) = row.parent.filter(|_| !names::stays_here(&row.name)) else { continue };
             if let Some(more) = self.not_yet(row.id) {
                 *wait = (*wait).min(more);
             } else if let Some(old) = self.db.at_server(parent, &row.name)? {
+                if let Some(more) = self.not_yet(old.id) {
+                    *wait = (*wait).min(more);
+                    continue;
+                }
                 if let Some(step) = self.make_room(&old)? {
                     return Ok(Some(step));
                 }
-                // The old folder may be on its way into this new one.
-                if old.parent.is_some_and(|parent| Some(parent) != row.parent || old.name != row.name)
-                    && can_leave(&old)
-                {
+                // The old folder may be on its way into this new one, or something in it is.
+                if (old.parent != row.parent || old.name != row.name) && can_leave(&old) {
                     stuck = stuck.or(Some(old));
                 }
             } else {
@@ -606,6 +659,10 @@ impl Core {
                 continue;
             }
             if let Some(old) = self.db.at_server(parent, &row.name)? {
+                if let Some(more) = self.not_yet(old.id) {
+                    *wait = (*wait).min(more);
+                    continue;
+                }
                 match self.make_room(&old)? {
                     Some(step) => return Ok(Some(step)),
                     None => stuck = stuck.or(Some(row).filter(can_leave)),
@@ -619,8 +676,7 @@ impl Core {
             && self.uploads.is_empty()
         {
             // Two files have swapped their names, or more in a circle. One of them has to leave first.
-            let name = format!("{ASIDE}{:x}-{}", crate::millis(SystemTime::now()), row.id);
-            return self.step_to(row, (above, name)).map(Some);
+            return self.step_away(row, above).map(Some);
         }
         self.next_deletion(shared, wait)
     }
@@ -630,18 +686,32 @@ impl Core {
         Ok(Step::Move { row, place, from, to })
     }
 
+    /// It gets a name that nobody is shown. If an answer gets lost, the next attempt uses the same name again and finds
+    /// out what has happened.
+    fn step_away(&mut self, row: Row, above: i64) -> Result<Step> {
+        let name = row.leaves.clone().unwrap_or_else(away);
+        self.db.set_leaves(row.id, Some(&name))?;
+        self.step_to(row, (above, name))
+    }
+
     /// Something else still has this place on the server. If it was deleted here, that is done first.
-    fn make_room(&self, old: &Row) -> Result<Option<Step>> {
+    fn make_room(&mut self, old: &Row) -> Result<Option<Step>> {
         if old.parent.is_none() && !self.sending_in(old.id)? { self.deletion(old.clone()) } else { Ok(None) }
     }
 
-    fn deletion(&self, row: Row) -> Result<Option<Step>> {
+    fn deletion(&mut self, row: Row) -> Result<Option<Step>> {
         // Something was moved out of this folder. It has to leave first.
         let leaves = |item: &Row| item.parent.is_some() && item.parent != item.there.as_ref().map(|(above, _)| *above);
         if row.folder && self.db.below_on_server(row.id)?.iter().any(leaves) {
             return Ok(None);
         }
         let Some(place) = row.there.clone() else { return Ok(None) };
+        // A server deletes a folder with everything that is in it at that moment. So it leaves first, and after that
+        // nobody can put anything into it between the last look and the deletion.
+        let leaves = row.folder && !place.1.starts_with(AWAY) && !self.rooted.contains(&row.id);
+        if leaves && self.storage.moves_folders() {
+            return self.step_away(row, place.0).map(Some);
+        }
         let path = self.db.server_path(row.id)?;
         Ok(Some(Step::Delete { row, place, path }))
     }
@@ -777,6 +847,26 @@ impl Shared {
     }
 }
 
+/// Looks again at the folders that somebody has used, for systems that only ask once.
+pub async fn watch(shared: Arc<Shared>) {
+    const PAUSE: Duration = Duration::from_secs(20);
+    /// Folders that are in use, and as many of the others in turn.
+    const EACH: usize = 6;
+    let mut turn = 0;
+    loop {
+        tokio::time::sleep(PAUSE).await;
+        let all = shared.core().db.visited(2_000).unwrap_or_default();
+        let (now, others) = all.split_at(all.len().min(EACH));
+        let later = others.iter().cycle().skip(turn).take(EACH.min(others.len()));
+        turn = if others.is_empty() { 0 } else { (turn + EACH) % others.len() };
+        for folder in now.iter().chain(later) {
+            if shared.refresh(*folder, PAUSE, PAUSE).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
 /// Writes down what has arrived, closes what nobody uses, and frees space.
 pub async fn tidy(shared: Arc<Shared>) {
     loop {
@@ -811,7 +901,7 @@ impl Shared {
         }
         let mut spare = Vec::new();
         for row in core.db.spare()? {
-            if !core.db.is_kept(row.id)? {
+            if self.options.system_keeps || !core.db.is_kept(row.id)? {
                 spare.push(row);
             }
         }

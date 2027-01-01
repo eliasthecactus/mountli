@@ -189,8 +189,10 @@ async fn run(seed: u64) {
     let (count, saved, over, log) = (0, BTreeSet::new(), BTreeSet::new(), Vec::new());
     let mut world = World { server, dice, count, saved, over, log, direct };
     for _ in 0..90 {
-        world.act("one", &one).await;
-        world.act("two", &two).await;
+        for (name, device) in [("one", &one), ("two", &two)] {
+            world.act(name, device).await;
+            device.check();
+        }
         match world.dice.roll(8) {
             0..=2 => tokio::time::sleep(Duration::from_millis(world.dice.roll(25) as u64)).await,
             3 if world.dice.roll(4) == 0 => {
@@ -200,10 +202,11 @@ async fn run(seed: u64) {
             _ => {}
         }
     }
+    println!("{}", world.log.join("\n"));
     let problem = heal(&world, &one, &two).await;
     if let Some(problem) = problem {
-        println!("{}", world.log.join("\n"));
         println!("Server: {:#?}", short(&on_server(&world.server)));
+        println!("What happened there: {:#?}", world.server.control.history());
         println!("One: {:?}{}\nTwo: {:?}{}", one.files.status(), one.rows(), two.files.status(), two.rows());
         panic!("seed {seed}: {problem}");
     }

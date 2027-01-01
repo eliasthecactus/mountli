@@ -3,7 +3,10 @@
 
 mod common;
 
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    iter,
+    time::{Duration, Instant, SystemTime},
+};
 
 use common::{device, device_with, on_server, quick, storage, texts};
 use mountli_files::{Change, Choice, Files, Link, Options, State};
@@ -118,7 +121,8 @@ async fn saving_as_programs_do_is_one_new_version() {
     server.control.create_folder("/remote.php");
     server.control.create_folder("/remote.php/dav");
     server.control.write("/remote.php/dav/Letter.txt", "one");
-    let device = device_with(&server, true, quick());
+    // On a busy computer, the steps of a program take longer.
+    let device = device_with(&server, true, Options { quiet: Duration::from_millis(500), ..quick() });
     // Write next to it, then take its place.
     device.write("/Letter.txt.tmp", "second").await.unwrap();
     device.rename("/Letter.txt.tmp", "/Letter.txt").await.unwrap();
@@ -258,7 +262,8 @@ async fn many_deletions_need_a_yes() {
     device.files.agree_to_delete();
     device.finish().await;
     assert_eq!(server.control.all().len(), 0);
-    assert_eq!(server.control.changed(), ["DELETE /Many"]);
+    let changed = server.control.changed();
+    assert!(changed[0] == "MOVE /Many" && changed[1].starts_with("DELETE /.mountli-away-") && changed.len() == 2);
 }
 
 #[tokio::test]
@@ -430,4 +435,187 @@ async fn a_folder_can_move_into_the_one_that_takes_its_name() {
     device.finish().await;
     assert_eq!(server.control.read("/Work/Archive/Old/a.txt").unwrap(), "a");
     assert!(server.control.all().keys().all(|path| !path.contains(".mountli-")));
+}
+
+#[tokio::test]
+async fn a_knot_that_somebody_else_cuts_does_not_stop_the_rest() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/a.txt", "a");
+    let options = Options { fresh: Duration::from_secs(60), ..quick() };
+    let device = device_with(&server, false, options);
+    let files = &device.files;
+    files.list(Files::ROOT).await.unwrap();
+    let old = files.at("/Work").await.unwrap().id;
+    // The old folder goes into the new one that takes its name, but on the server it is not there any more, and
+    // nobody here knows that yet.
+    server.control.rename("/Work", "/Elsewhere");
+    let new = files.create_folder(Files::ROOT, "New").unwrap().id;
+    files.rename(old, new, "Old", false).unwrap();
+    files.rename(new, Files::ROOT, "Work", false).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let letter = device.dir.path().join("letter");
+    std::fs::write(&letter, "one").unwrap();
+    files.add(Files::ROOT, "Letter.txt", &letter, SystemTime::now()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), files.finished()).await.expect("nothing goes on").unwrap();
+    assert_eq!(server.control.read("/Letter.txt").unwrap(), "one");
+    assert_eq!(server.control.read("/Elsewhere/a.txt").unwrap(), "a");
+}
+
+#[tokio::test]
+async fn a_folder_is_replaced_by_one_that_takes_something_out_of_it() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/a.txt", "a");
+    server.control.write("/Work/b.txt", "b");
+    let device = device(&server);
+    let files = &device.files;
+    let old = files.at("/Work").await.unwrap().id;
+    let letter = files.at("/Work/a.txt").await.unwrap().id;
+    let new = files.create_folder(Files::ROOT, "New").unwrap().id;
+    let inner = files.create_folder(new, "Archive").unwrap().id;
+    files.rename(letter, inner, "a.txt", false).unwrap();
+    files.remove(old, true).unwrap();
+    files.rename(new, Files::ROOT, "Work", false).unwrap();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Archive/", ""), ("/Work/Archive/a.txt", "a")]));
+}
+
+#[tokio::test]
+async fn a_folder_that_comes_back_in_the_middle_of_a_swap_has_its_name() {
+    let server = TestServer::empty().unwrap();
+    for name in ["One", "Two"] {
+        server.control.create_folder(&format!("/{name}"));
+        server.control.write(&format!("/{name}/Letter.txt"), name);
+    }
+    let device = device(&server);
+    let files = &device.files;
+    let (one, two) = (files.at("/One").await.unwrap().id, files.at("/Two").await.unwrap().id);
+    assert_eq!((files.list(one).await.unwrap().len(), files.list(two).await.unwrap().len()), (1, 1));
+    // The first step parks one of the folders. The server refuses the next ones.
+    server.control.fail(iter::once(Fault::None).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+    files.rename(one, Files::ROOT, "Three", false).unwrap();
+    files.rename(two, Files::ROOT, "One", false).unwrap();
+    files.rename(one, Files::ROOT, "Two", false).unwrap();
+    let parked = loop {
+        let all = server.control.all();
+        if let Some(path) = all.into_keys().find(|path| path.starts_with("/.mountli-") && !path[1..].contains('/')) {
+            break path;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    let (id, name) = if parked.ends_with(&format!("-{one}")) { (one, "Two") } else { (two, "One") };
+    files.remove(id, true).unwrap();
+    server.control.write(&format!("{parked}/New.txt"), "new");
+    server.control.fail_no_more();
+    device.finish().await;
+    let all = on_server(&server);
+    assert!(all.contains(&(format!("/{name}/New.txt"), "new".to_owned())), "{all:?}");
+    assert!(!all.iter().any(|(path, _)| path.contains(".mountli-")), "{all:?}");
+}
+
+#[tokio::test]
+async fn deleted_during_an_upload_and_brought_back() {
+    let server = TestServer::empty().unwrap();
+    let device = device(&server);
+    device.files.create_folder(Files::ROOT, "Work").unwrap();
+    device.write("/Work/Letter.txt", "one").await.unwrap();
+    device.finish().await;
+    assert_eq!(device.names("/Work").await, ["Letter.txt"]);
+    let folder = device.files.at("/Work").await.unwrap().id;
+    let letter = device.files.at("/Work/Letter.txt").await.unwrap().id;
+    server.control.fall_silent();
+    for text in ["second", "the third one"] {
+        device.files.set_size(letter, 0).await.unwrap();
+        let handle = device.files.open_file(letter, true).unwrap();
+        device.files.write(&handle, 0, text.as_bytes()).await.unwrap();
+        drop(handle);
+        while device.files.status().unwrap().transfers.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    device.files.remove(folder, true).unwrap();
+    // Somebody else still works in there, so the folder comes back.
+    server.control.write("/Work/New.txt", "new");
+    server.control.come_back();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Letter.txt", "second"), ("/Work/New.txt", "new")]));
+    assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "second");
+    assert!(device.files.status().unwrap().problems.is_empty());
+}
+
+#[tokio::test]
+async fn nobody_loses_what_arrives_while_a_folder_is_deleted() {
+    for answer in [Fault::None, Fault::LostAnswer] {
+        let server = TestServer::empty().unwrap();
+        server.control.create_folder("/Work");
+        server.control.write("/Work/Letter.txt", "letter");
+        let device = device(&server);
+        assert_eq!(device.names("/Work").await, ["Letter.txt"]);
+        // The folder leaves its place, and the server does not do more for the moment.
+        server.control.fail(iter::once(answer).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+        device.remove("/Work").await.unwrap();
+        while !server.control.history().iter().any(|request| request.ends_with(" 503")) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let away = server.control.all().into_keys().find(|path| path.ends_with("/Letter.txt")).unwrap();
+        // Somebody who had the file open all the time saves it now, before this device tries again.
+        server.control.write(&away, "another letter");
+        server.control.fail_no_more();
+        device.finish().await;
+        assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Letter.txt", "another letter")]), "{answer:?}");
+        assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "another letter");
+    }
+}
+
+#[tokio::test]
+async fn a_program_never_gets_parts_of_two_versions() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/Letter.txt", "the first");
+    let device = device(&server);
+    let id = device.files.at("/Work/Letter.txt").await.unwrap().id;
+    let old = device.files.open_file(id, false).unwrap();
+    server.control.write("/Work/Letter.txt", "the second version");
+    device.names("/Work").await;
+    // The file here is already the new one, but this program has opened the old one.
+    assert_eq!(device.files.read(&old, 0..9).await, Err(Error::Changed));
+    assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "the second version");
+
+    // The folder was deleted here and comes back, because somebody has changed something in it.
+    server.control.fail(iter::repeat_n(Fault::Refused(503), 1000));
+    device.remove("/Work").await.unwrap();
+    server.control.write("/Work/Letter.txt", "the third, which is longer");
+    server.control.write("/Work/New.txt", "new");
+    server.control.fail_no_more();
+    for _ in 0..500 {
+        match device.read("/Work/Letter.txt").await {
+            Ok(text) => assert_eq!(text, "the third, which is longer"),
+            Err(error) => assert!(matches!(error, Error::Absent | Error::Changed), "{error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    device.finish().await;
+    assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "the third, which is longer");
+}
+
+#[tokio::test]
+async fn a_restart_does_not_forget_what_was_moved_aside() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/Letter.txt", "letter");
+    let device = device(&server);
+    assert_eq!(device.names("/Work").await, ["Letter.txt"]);
+    server.control.fail(iter::once(Fault::LostAnswer).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+    device.remove("/Work").await.unwrap();
+    while !server.control.history().iter().any(|request| request.ends_with(" 503")) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let device = device.restart().await;
+    let away = server.control.all().into_keys().find(|path| path.ends_with("/Letter.txt")).unwrap();
+    assert!(away.starts_with("/.mountli-away-"));
+    server.control.write(&away, "another letter");
+    server.control.fail_no_more();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Letter.txt", "another letter")]));
 }

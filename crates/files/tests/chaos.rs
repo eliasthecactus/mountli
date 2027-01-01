@@ -70,12 +70,14 @@ struct World {
 }
 
 impl World {
-    /// The text in a file, if the device can say it.
+    /// The text in a file, if the device can say it and has no other one by now. Reading takes time, and whoever
+    /// deletes a file in this moment means what the device shows then.
     async fn text(&self, device: &Device, id: u64) -> Option<String> {
+        let about = device.files.about(id).ok()?;
         let handle = device.files.open_file(id, false).ok()?;
-        let size = device.files.about(id).ok()?.size;
-        let bytes = device.files.read(&handle, 0..size).await.ok()?;
-        Some(String::from_utf8(bytes.to_vec()).unwrap())
+        let bytes = device.files.read(&handle, 0..about.size).await.ok()?;
+        let same = device.files.about(id).ok()?.edition == about.edition;
+        same.then(|| String::from_utf8(bytes.to_vec()).unwrap())
     }
 
     /// The texts of all files in a folder, if the device knows all of them.
@@ -90,13 +92,16 @@ impl World {
                 folders.extend(inside.iter().filter(|item| item.folder).map(|item| format!("{path}/{}", item.name)));
             }
         }
-        for (found, id, folder) in view(&device.files) {
-            if !folder && (found == path || found.starts_with(&start)) {
-                texts.push(self.text(device, id).await?);
-            }
+        let inside = || {
+            let all = view(&device.files).into_iter();
+            let files = all.filter(|(found, _, folder)| !folder && (found == path || found.starts_with(&start)));
+            files.map(|(_, id, _)| (id, device.files.about(id).unwrap().edition)).collect::<Vec<_>>()
+        };
+        let before = inside();
+        for (id, _) in &before {
+            texts.push(self.text(device, *id).await?);
         }
-        // Reading takes time. Nothing may have changed in between.
-        Some(texts)
+        (inside() == before).then_some(texts)
     }
 
     async fn act(&mut self, name: &str, device: &Device) {
@@ -237,7 +242,10 @@ async fn heal(world: &World, one: &Device, two: &Device) -> Option<String> {
             if folder {
                 here.insert(format!("{path}/"), String::new());
             } else {
-                here.insert(path, world.text(device, id).await?);
+                let Some(text) = world.text(device, id).await else {
+                    return Some(format!("{name} cannot read {path}"));
+                };
+                here.insert(path, text);
             }
         }
         if here != there {

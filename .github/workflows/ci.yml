@@ -170,7 +170,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { cache-on-failure: true }
       - run: npm ci && npm run build
-      - run: cargo test -p mountli --test mount --locked --no-fail-fast -- --nocapture
+      - run: cargo test -p mountli --test mount --test explorer --locked --no-fail-fast -- --nocapture
         env: { MOUNTLI_LOG: "warn,mountli_cloudfiles=debug" }
 
   # The documents provider on the oldest Android that Mountli supports and on a new one, with the test server next to it.

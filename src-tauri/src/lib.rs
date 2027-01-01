@@ -47,18 +47,16 @@ fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         Some(dir) => dir,
         None => app.path().app_data_dir()?,
     };
-    let engine = mountli_system::open(&dir).map(Arc::new).map_err(|error| {
+    // The documents provider uses the same folder. Android never puts it into a backup, where the logins do not belong.
+    #[cfg(target_os = "android")]
+    let dir = dir.join("no_backup");
+    let engine = mountli_system::shared(&dir).map_err(|error| {
         tracing::error!("{error}");
         json!(error)
     });
-    if let Ok(engine) = &engine {
+    if engine.is_ok() {
         // The system may ask for a password first, and the window should be there by then.
-        let engine = engine.clone();
-        std::thread::spawn(move || {
-            if let Err(error) = engine.start() {
-                tracing::error!("the locations cannot start: {}", error.code());
-            }
-        });
+        std::thread::spawn(move || mountli_system::started(&dir));
     }
     app.manage(Opened(engine));
     #[cfg(desktop)]
@@ -71,6 +69,15 @@ fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
 /// A folder of its own keeps a test away from the data of the person who runs it.
 fn own_dir() -> Option<PathBuf> {
     std::env::var_os("MOUNTLI_DIR").map(PathBuf::from)
+}
+
+/// Tauri only makes the first window itself.
+#[cfg(target_os = "android")]
+fn show_again(app: &AppHandle, activity: i32) -> tauri::Result<()> {
+    for window in &app.config().app.windows {
+        tauri::WebviewWindowBuilder::from_config(app, window)?.activity_id(activity).build()?;
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -101,6 +108,15 @@ pub fn run() {
             // A click on the icon in the Dock.
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => desktop::show(app),
+            // Other programs still need the files when the window is gone, and the next window finds the same engine.
+            #[cfg(target_os = "android")]
+            RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+            #[cfg(target_os = "android")]
+            RunEvent::ActivityRequested { activity_id, .. } => {
+                if let Err(error) = show_again(app, activity_id) {
+                    tracing::error!("there is no window: {error}");
+                }
+            }
             _ => {}
         }
     });

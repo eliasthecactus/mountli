@@ -3,7 +3,10 @@
 #[cfg(target_os = "linux")]
 mod linux;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Once, PoisonError},
+};
 
 #[cfg(not(target_os = "android"))]
 use keyring::{Entry, Error};
@@ -21,7 +24,32 @@ pub fn open(data: &Path) -> Result<Engine> {
     Engine::open(data, system(), safe(data))
 }
 
-/// The same without folders, to look at what is there.
+/// The one engine of this process, for a window and a system that do not know which of them comes first. Everybody names
+/// the same folder. Nothing is shown before [`started`].
+pub fn shared(data: &Path) -> Result<Arc<Engine>> {
+    static ENGINE: Mutex<Option<(PathBuf, Arc<Engine>)>> = Mutex::new(None);
+    let mut shared = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((folder, engine)) = &*shared {
+        return if folder == data { Ok(engine.clone()) } else { Err(mountli_engine::Error::InUse) };
+    }
+    let engine = Arc::new(open(data)?);
+    *shared = Some((data.to_owned(), engine.clone()));
+    Ok(engine)
+}
+
+/// The same, with all its locations. The system may ask for a password first, so this can take a while.
+pub fn started(data: &Path) -> Result<Arc<Engine>> {
+    static START: Once = Once::new();
+    let engine = shared(data)?;
+    START.call_once(|| {
+        if let Err(error) = engine.start() {
+            tracing::error!("the locations cannot start: {}", error.code());
+        }
+    });
+    Ok(engine)
+}
+
+/// The same as [`open`] without folders, to look at what is there.
 pub fn look(data: &Path) -> Result<Engine> {
     Engine::open(data, Box::new(Nothing), safe(data))
 }

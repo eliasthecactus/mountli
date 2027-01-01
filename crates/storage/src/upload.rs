@@ -34,6 +34,11 @@ impl Progress {
         self.sent.fetch_add(bytes, Ordering::Relaxed);
     }
 
+    /// The server did not keep this much, and gets it again.
+    pub(crate) fn take_back(&self, bytes: u64) {
+        self.sent.fetch_sub(bytes.min(self.bytes()), Ordering::Relaxed);
+    }
+
     pub(crate) fn restart(&self) {
         self.sent.store(0, Ordering::Relaxed);
     }

@@ -229,9 +229,13 @@ impl Dal {
         self.drive.as_ref().filter(|drive| drive.provider == Provider::Dropbox)
     }
 
-    /// For big files, OneDrive needs more as well.
+    /// For big files, OneDrive and Google need more as well.
     fn onedrive(&self) -> Option<&Drive> {
         self.drive.as_ref().filter(|drive| drive.provider == Provider::OneDrive)
+    }
+
+    fn google(&self) -> Option<&Drive> {
+        self.drive.as_ref().filter(|drive| drive.provider == Provider::GoogleDrive)
     }
 
     pub fn guard(&self) -> Guard {
@@ -426,6 +430,12 @@ impl Dal {
             None
         } else if let Some(drive) = self.onedrive().filter(|_| source.size() > onedrive::AT_ONCE) {
             drive.save_big(file, expect, source, progress).await?
+        } else if let Some(drive) = self.google().filter(|_| source.size() > onedrive::AT_ONCE)
+            // Two new files with the same name stay next to each other, so nothing can be replaced there.
+            && matches!(expect, Expect::Same(_))
+        {
+            drive.save_over(file, expect, source, progress).await?;
+            None
         } else {
             let condition = server.then_some(expect);
             let written = match send(&operator, file, condition, self.by, source).await {

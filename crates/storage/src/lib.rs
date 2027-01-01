@@ -10,6 +10,7 @@ mod drive;
 mod dropbox;
 mod error;
 mod ftp;
+mod google;
 mod http;
 mod items;
 mod mark;

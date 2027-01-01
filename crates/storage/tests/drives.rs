@@ -104,7 +104,7 @@ async fn dropbox_never_replaces_what_nobody_has_seen() {
 
 #[tokio::test]
 async fn a_big_file_arrives_in_pieces() {
-    for provider in [Provider::Dropbox, Provider::OneDrive] {
+    for provider in [Provider::Dropbox, Provider::OneDrive, Provider::GoogleDrive] {
         let accounts = Accounts::start().unwrap();
         let storage = storage(&accounts, provider, "");
         let mut big = "0123456789abcdef".repeat((70 << 20) / 16);
@@ -125,7 +125,7 @@ async fn a_big_file_arrives_in_pieces() {
 
 #[tokio::test]
 async fn somebody_saves_while_a_big_file_is_on_its_way() {
-    for provider in [Provider::Dropbox, Provider::OneDrive] {
+    for provider in [Provider::Dropbox, Provider::OneDrive, Provider::GoogleDrive] {
         let accounts = Accounts::start().unwrap();
         let storage = storage(&accounts, provider, "");
         let now = Expect::Same(storage.look("/Letter.txt", false).await.unwrap().mark.unwrap());
@@ -142,9 +142,12 @@ async fn somebody_saves_while_a_big_file_is_on_its_way() {
 
 #[tokio::test]
 async fn a_forgotten_upload_says_nothing_about_the_file() {
-    for (provider, size) in
-        [(Provider::Dropbox, 40 << 20), (Provider::Dropbox, 70 << 20), (Provider::OneDrive, 40 << 20)]
-    {
+    for (provider, size) in [
+        (Provider::Dropbox, 40 << 20),
+        (Provider::Dropbox, 70 << 20),
+        (Provider::OneDrive, 40 << 20),
+        (Provider::GoogleDrive, 40 << 20),
+    ] {
         let accounts = Accounts::start().unwrap();
         let place = storage(&accounts, provider, "");
         let now = Expect::Same(place.look("/Letter.txt", false).await.unwrap().mark.unwrap());

@@ -275,4 +275,6 @@ pub struct Settings {
     /// What all locations together may send in a second, in bytes. Zero is no limit.
     pub upload: u64,
     pub download: u64,
+    /// No notices of the system, such as for a conflict.
+    pub quiet: bool,
 }

@@ -44,14 +44,14 @@ Every call that changes something answers with the new overview, so the interfac
   "version": "0.1.0",
   "examples": true,
   "can": { "keep": true, "pause": true, "limit": true, "manage": true },
-  "settings": { "theme": "system", "upload": 0, "download": 0 },
+  "settings": { "theme": "system", "upload": 0, "download": 0, "quiet": false },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
 }
 ```
 
 - `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies. `manage` is false in a browser that may not change locations and settings.
-- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. `settings.set` replaces all settings, and what is missing gets its usual value.
+- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. With `quiet`, the app on a computer shows no notices of the system. `settings.set` replaces all settings, and what is missing gets its usual value.
 - `signIn.here` says whether the browser can lead back to Mountli. Only then do Dropbox, Google Drive and OneDrive work.
 - `signIn.known` lists the services with which this build is registered. All others need a client ID from the person.
 

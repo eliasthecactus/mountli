@@ -245,6 +245,7 @@ export const text = {
     download: "Download",
     none: "No limit",
   },
+  notices: "Tell me when a file was changed in two places, or when something needs me",
   atLogin: "Start Mountli with this computer, so that the folders are always there",
   appearance: "Appearance",
   themes: { system: "Like the system", light: "Light", dark: "Dark" },

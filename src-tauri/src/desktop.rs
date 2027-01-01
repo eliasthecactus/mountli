@@ -1,7 +1,8 @@
 //! What only computers have: an icon in the menu bar, and folders that stay when the window is closed.
 
-use std::error::Error;
+use std::{error::Error, sync::Arc, time::Duration};
 
+use mountli_engine::{Engine, Notices};
 use serde_json::{Value, json};
 use tauri::{
     App, AppHandle, Builder, Manager, WindowEvent, Wry,
@@ -10,9 +11,12 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_notification::NotificationExt;
 
 /// The system starts Mountli with this, and then no window appears.
 const QUIET: &str = "--quiet";
+/// How often somebody looks for news. A conflict is not in a hurry.
+const LOOK: Duration = Duration::from_secs(5);
 
 pub fn plugins(app: Builder<Wry>) -> Builder<Wry> {
     let flags = tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE;
@@ -20,6 +24,7 @@ pub fn plugins(app: Builder<Wry>) -> Builder<Wry> {
     app.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(flags).build())
         .plugin(tauri_plugin_autostart::Builder::new().arg(QUIET).build())
+        .plugin(tauri_plugin_notification::init())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -64,6 +69,33 @@ pub fn tray(app: &App) -> Result<(), Box<dyn Error>> {
     {
         window.hide()?;
     }
+    Ok(())
+}
+
+/// Tells a person through the system what they should know, unless they are looking at the window already.
+pub fn notices(app: &App, engine: Arc<Engine>) -> Result<(), Box<dyn Error>> {
+    let app = app.handle().clone();
+    let window = app.clone();
+    app.notification().on_action(move |_| show(&window))?;
+    std::thread::spawn(move || {
+        let mut notices = Notices::default();
+        loop {
+            std::thread::sleep(LOOK);
+            let Ok(overview) = engine.overview() else { continue };
+            let looking = app.get_webview_window("main").is_some_and(|window| window.is_focused().unwrap_or(false));
+            // They are remembered as said in any case.
+            let found = notices.look(&overview);
+            if looking || overview.settings.quiet {
+                continue;
+            }
+            for notice in found {
+                let shown = app.notification().builder().title(notice.title).body(notice.text).show();
+                if shown.is_err() {
+                    tracing::warn!("the system does not show notices");
+                }
+            }
+        }
+    });
     Ok(())
 }
 

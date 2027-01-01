@@ -602,7 +602,7 @@ mod tests {
     fn each_change_returns_the_new_overview() {
         let engine = Engine::with_examples().unwrap();
         let after = engine.call("settings.set", json!({ "settings": { "theme": "dark" } })).unwrap();
-        assert_eq!(after["settings"], json!({ "theme": "dark", "upload": 0, "download": 0 }));
+        assert_eq!(after["settings"], json!({ "theme": "dark", "upload": 0, "download": 0, "quiet": false }));
     }
 
     /// `src/lib/types.ts` counts on these names.

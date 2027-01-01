@@ -34,13 +34,12 @@ crates/
   engine/       files, outbox, conflicts, settings, database
   web/          serves the interface to a browser
   cli/          the program `mountli`
-  storage/      lists folders and reads files, WebDAV so far
+  storage/      lists, reads and writes files, and the format of Cryptomator over all of it
   cloudfiles/   the folder on Windows
   fuse/         the folder on Linux
   ffi/          the bridge to Swift and Kotlin
   testserver/   a server with invented files that can disappear on request
   vault/        planned: logins, taken over from Postern
-  crypt/        planned: the encryption format of rclone
 apple/          File Provider for Mac and iPhone, in Swift
 android/        documents provider, in Kotlin
 src-tauri/      the app: window, later tray and updates

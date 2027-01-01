@@ -31,6 +31,8 @@ use crate::{Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, S
 
 const CONFIG: &str = "/vault.cryptomator";
 const LOCKED: &str = "/masterkey.cryptomator";
+/// All folders with content are in this one.
+const CONTENTS: &str = "/d";
 /// What is inside an entry that is a folder on the server: the id of a folder, the content of a file whose name is
 /// too long, and that name.
 const ID: &str = "dir.c9r";
@@ -162,7 +164,7 @@ fn random(out: &mut [u8]) -> Result<()> {
 /// Stands for one version of one thing in a folder.
 fn version(entry: &Entry) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (&entry.name, entry.folder, &entry.mark).hash(&mut hasher);
+    (&entry.name, entry.folder, entry.mark.as_ref().map(Mark::bare)).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -374,7 +376,21 @@ impl Vault {
             let why = "it has an older format, or is not complete. Cryptomator can upgrade it";
             return Ok(Error::Vault(why.to_owned()));
         }
-        Ok(Error::NoVault { empty: found.is_empty() })
+        let empty = match &found[..] {
+            [only] if only.folder && only.name == CONTENTS[1..] => self.nothing_in_it().await?,
+            _ => found.is_empty(),
+        };
+        Ok(Error::NoVault { empty })
+    }
+
+    /// Whether only empty folders are left of an attempt to create a vault.
+    async fn nothing_in_it(&self) -> Result<bool> {
+        for entry in self.inner.list(CONTENTS).await? {
+            if !entry.folder || !self.inner.list(&format!("{CONTENTS}/{}", entry.name)).await?.is_empty() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn create_vault(&self) -> Result<()> {
@@ -399,6 +415,8 @@ impl Vault {
         let place = open.place("");
         let mut locks = false;
         let steps = async {
+            // Not every server creates two folders at once.
+            self.inner.create_folder(CONTENTS).await?;
             self.add_place(&open, "").await?;
             self.put(LOCKED, locked).await?;
             locks = true;
@@ -575,26 +593,29 @@ impl Vault {
     }
 
     async fn kind(&self, spot: &Spot) -> Result<Kind> {
-        let file = async {
-            // A long name is never a file itself.
-            if spot.long.is_some() { Err(Error::Absent) } else { self.inner.look(&spot.entry, false).await }
-        };
-        let (file, inside) = join!(file, self.inner.list(&spot.entry));
-        match file {
-            Ok(_) => return Ok(Kind::File),
-            Err(Error::Absent) => {}
-            Err(error) => return Err(error),
+        // A long name is never a file itself. Everything else is asked first whether it is one, because some servers
+        // call it a mistake to look into a file.
+        if spot.long.is_none() && self.is_file(spot).await? {
+            return Ok(Kind::File);
         }
-        let kind = match inside {
+        let kind = match self.inner.list(&spot.entry).await {
             Ok(inside) => kind_of(&inside),
             Err(Error::Absent) => Kind::Nothing,
             Err(error) => return Err(error),
         };
-        // A file that somebody has just put there answers like an empty folder.
-        if kind == Kind::Shell && spot.long.is_none() && self.inner.look(&spot.entry, false).await.is_ok() {
+        // And others say that it is an empty folder, if somebody has put it there since then.
+        if kind == Kind::Shell && spot.long.is_none() && self.is_file(spot).await? {
             return Ok(Kind::File);
         }
         Ok(kind)
+    }
+
+    async fn is_file(&self, spot: &Spot) -> Result<bool> {
+        match self.inner.look(&spot.entry, false).await {
+            Ok(_) => Ok(true),
+            Err(Error::Absent) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Makes sure that nothing has this name.

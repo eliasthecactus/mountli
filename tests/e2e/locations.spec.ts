@@ -79,6 +79,7 @@ test("an encrypted folder is created, and opened only with its password", async 
     await page.getByLabel("Address").fill(cloud);
     await page.getByLabel(/^Only this folder/).fill("/Secret");
     await page.getByLabel(/^Password of the encrypted folder/).fill(password);
+    await page.getByLabel("Name", { exact: false }).last().fill("Hidden");
     await page.getByRole("button", { name: "Connect" }).click();
   };
   await fill("a public password");

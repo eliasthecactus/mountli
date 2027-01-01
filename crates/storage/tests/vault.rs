@@ -116,23 +116,22 @@ async fn whoever_cannot_open_it_hears_why() {
 #[tokio::test]
 async fn a_vault_is_only_created_completely_and_where_nothing_is() {
     let server = TestServer::empty().unwrap();
-    let here = open(&server, "/New folder", PASSWORD);
-    assert_eq!(here.list("/").await, Err(Error::NoVault { empty: true }));
     assert!(matches!(open(&server, "", "short").create_vault().await, Err(Error::Vault(_))));
-    // Whatever goes wrong, nothing stays that looks like a vault.
     for passes in 0..6 {
-        let faults = std::iter::repeat_n(Fault::None, passes).chain([Fault::Refused(507)]);
-        server.control.fail(faults);
+        let server = TestServer::empty().unwrap();
+        let here = open(&server, "/New folder", PASSWORD);
+        assert_eq!(here.list("/").await, Err(Error::NoVault { empty: true }));
+        // Whatever goes wrong, nothing stays that looks like a vault, or that is in the way of another attempt.
+        server.control.fail(std::iter::repeat_n(Fault::None, passes).chain([Fault::Refused(507)]));
         assert_eq!(here.create_vault().await, Err(Error::Full), "{passes}");
         server.control.fail_no_more();
         let left: Vec<_> = server.control.all().into_iter().filter(|(_, content)| content.is_some()).collect();
         assert!(left.is_empty(), "{passes}: {left:?}");
-        server.control.remove("/New folder");
+        here.create_vault().await.unwrap();
+        assert_eq!(here.list("/").await.unwrap(), []);
+        put(&here, "/a.txt", &Expect::Absent, "text").await.unwrap();
+        assert_eq!(get(&open(&server, "/New folder", PASSWORD), "/a.txt").await.unwrap(), b"text");
     }
-    here.create_vault().await.unwrap();
-    assert_eq!(here.list("/").await.unwrap(), []);
-    put(&here, "/a.txt", &Expect::Absent, "text").await.unwrap();
-    assert_eq!(get(&open(&server, "/New folder", PASSWORD), "/a.txt").await.unwrap(), b"text");
 }
 
 #[tokio::test]

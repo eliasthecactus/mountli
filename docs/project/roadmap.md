@@ -58,7 +58,11 @@ OneDrive with SharePoint, Google Drive and Dropbox, registered by Mountli, so th
 
 ## Release 0.5: encrypted folders
 
-A password on a folder, and the server only sees gibberish. Two formats that exist already, so that your files never depend on Mountli: Cryptomator and rclone crypt. [What it will be](/storage/encrypted)
+A password on a folder, and the server only sees gibberish. Two formats that exist already, so that your files never depend on Mountli: Cryptomator and rclone crypt. [How far it is](/storage/encrypted)
+
+- Vaults of Cryptomator: open, change and create them. Done.
+- Vaults on the iPhone, where a program for files gets very little memory
+- Folders of rclone crypt
 
 **Done when** both programs can read what Mountli has written, and the other way round.
 

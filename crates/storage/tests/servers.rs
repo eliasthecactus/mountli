@@ -65,7 +65,11 @@ async fn check_encrypted(server: Server) {
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let folder = format!("/Vault {time}");
     plain.create_folder(&folder).await.unwrap();
-    let inside = format!("{}{folder}", target.get("folder").trim_end_matches('/'));
+    // Without a folder, SSH starts at the home of this person and not at the top.
+    let inside = match target.get("folder") {
+        "" if target.provider == Provider::Sftp => folder[1..].to_owned(),
+        around => format!("{}{folder}", around.trim_end_matches('/')),
+    };
     target.options.insert("folder".to_owned(), inside);
     secrets.0.insert("vault".to_owned(), "a public password".to_owned());
     let storage = Storage::new(&target, &secrets).unwrap();
@@ -202,12 +206,14 @@ async fn check(server: Server) {
     // More files than fit into one answer.
     let many = format!("{top}/Many");
     storage.create_folder(&many).await.unwrap();
-    let files = stream::iter(0..1_050).map(|number| {
+    // The layer that encrypts asks several times for each of them, which takes ten minutes with Nextcloud.
+    let count = if secrets.get("vault").is_empty() { 1_050 } else { 150 };
+    let files = stream::iter(0..count).map(|number| {
         let (storage, path) = (&storage, format!("{many}/{number}.txt"));
         async move { put(storage, &path, Expect::Absent, vec![b'x'; number % 7]).await.unwrap() }
     });
     files.buffer_unordered(8).collect::<Vec<_>>().await;
-    assert_eq!(storage.list(&many).await.unwrap().len(), 1_050);
+    assert_eq!(storage.list(&many).await.unwrap().len(), count);
 
     storage.delete_folder(&top).await.unwrap();
     assert_eq!(storage.list(&top).await, Err(Error::Absent));

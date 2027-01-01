@@ -10,6 +10,7 @@ Mountli starts again from scratch, for computers, phones and browsers. Real stor
 - `mountli serve` opens the same interface in a browser on the same computer.
 - `mountli status` prints your locations, also as JSON.
 - `mountli mount` shows a WebDAV server as a folder on Linux and Windows, as a first try and only for reading.
+- Folders that are encrypted with Cryptomator can be opened, changed and created, over every kind of storage.
 - A new documentation, for people who use Mountli and for people who build it.
 - A new icon: a big and a little mountain.
 

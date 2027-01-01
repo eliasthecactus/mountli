@@ -103,6 +103,16 @@ pub struct Listing {
     pub entries: Vec<Entry>,
 }
 
+/// Something that was found by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    #[serde(flatten)]
+    pub entry: Entry,
+    pub folder: u64,
+    /// The way to the folder, such as `/Work/Letters`.
+    pub path: String,
+}
+
 /// An earlier version of a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {

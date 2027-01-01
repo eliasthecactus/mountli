@@ -10,6 +10,7 @@ import { upload, useUploads } from "../lib/uploads";
 import { TwoDots } from "../ui/TwoDots";
 import { Actions, NameForm } from "./Actions";
 import { Preview } from "./Preview";
+import { Search } from "./Search";
 import { Uploads } from "./Uploads";
 import { Versions } from "./Versions";
 
@@ -22,6 +23,7 @@ export const icons: Record<Kind, typeof File> = { file: File, folder: Folder, im
 export function FilesView({ location, can }: { location: Location; can: Abilities }) {
   const [folder, setFolder] = useState<number | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
+  const [words, setWords] = useState("");
   const [wrong, setWrong] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
   const [shown, setShown] = useState<Entry | null>(null);
@@ -70,6 +72,9 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
       fail(reason);
     }
   };
+  // Until the server has answered, the folder from before is shown. Nothing may end up in there by mistake.
+  const arrived = listing !== null && (folder === null ? listing.way.length === 0 : listing.folder === folder);
+  const searching = words.trim() !== "";
   const visible = listing?.entries.filter((entry) => entry.kind !== "folder" && lookOf(entry.name)) ?? [];
 
   const rows = (
@@ -114,7 +119,21 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
 
   return (
     <section aria-label={text.files.tab}>
-      {change && listing && <Tools location={location.id} folder={listing.folder} onDone={look} />}
+      <Search
+        location={location.id}
+        words={words}
+        onWords={setWords}
+        onChoose={(hit) => {
+          const inside = hit.kind === "folder";
+          enter(inside ? hit.id : hit.folder);
+          // What can be done with the file is open already.
+          if (!inside && !inApp) setOpen(hit.id);
+          setWords("");
+        }}
+      />
+      {change && listing && !searching && (
+        <Tools location={location.id} folder={listing.folder} ready={arrived} onDone={look} />
+      )}
       {!inApp && <Uploads location={location.id} />}
       {moving && (
         <section className="notice calm" aria-label={text.files.move}>
@@ -130,7 +149,7 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
           </div>
         </section>
       )}
-      {listing && listing.way.length > 0 && (
+      {listing && listing.way.length > 0 && !searching && (
         <nav className="way" aria-label={text.files.tab}>
           <button type="button" className="link" onClick={() => enter(null)}>
             {text.files.top}
@@ -155,9 +174,11 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
         </p>
       )}
       {!listing && !wrong && <p className="hint">{text.files.loading}</p>}
-      {listing?.entries.length === 0 && <p className="hint">{text.files.empty}</p>}
-      {change && listing ? (
-        <Target onFiles={(files) => upload(location.id, listing.folder, files)}>{rows}</Target>
+      {listing?.entries.length === 0 && !searching && <p className="hint">{text.files.empty}</p>}
+      {searching ? null : change && listing ? (
+        <Target ready={arrived} onFiles={(files) => upload(location.id, listing.folder, files)}>
+          {rows}
+        </Target>
       ) : (
         rows
       )}
@@ -168,8 +189,10 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
   );
 }
 
+type ToolsProps = { location: string; folder: number; ready: boolean; onDone: () => unknown };
+
 /** Uploading, and a new folder. */
-function Tools({ location, folder, onDone }: { location: string; folder: number; onDone: () => unknown }) {
+function Tools({ location, folder, ready, onDone }: ToolsProps) {
   const [naming, setNaming] = useState(false);
   const [wrong, setWrong] = useState<string | null>(null);
   const create = async (name: string) => {
@@ -194,7 +217,7 @@ function Tools({ location, folder, onDone }: { location: string; folder: number;
           label={text.files.folderName}
           value=""
           button={text.files.create}
-          busy={false}
+          busy={!ready}
           onName={(name) => void create(name)}
           onCancel={() => setNaming(false)}
         />
@@ -203,26 +226,29 @@ function Tools({ location, folder, onDone }: { location: string; folder: number;
   }
   return (
     <div className="buttons new">
-      <label>
+      <label aria-disabled={!ready}>
         <Upload aria-hidden /> {text.uploads.button}
         <input
           type="file"
           multiple
+          disabled={!ready}
           onChange={(event) => {
             upload(location, folder, event.target.files ?? []);
             event.target.value = "";
           }}
         />
       </label>
-      <button type="button" onClick={() => setNaming(true)}>
+      <button type="button" disabled={!ready} onClick={() => setNaming(true)}>
         <FolderPlus aria-hidden /> {text.files.newFolder}
       </button>
     </div>
   );
 }
 
+type TargetProps = { ready: boolean; onFiles: (files: File[]) => void; children: React.ReactNode };
+
 /** Takes files that somebody drags into the window. */
-function Target({ onFiles, children }: { onFiles: (files: File[]) => void; children: React.ReactNode }) {
+function Target({ ready, onFiles, children }: TargetProps) {
   const [over, setOver] = useState(false);
   const has = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   return (
@@ -241,6 +267,7 @@ function Target({ onFiles, children }: { onFiles: (files: File[]) => void; child
         if (!has(event)) return;
         event.preventDefault();
         setOver(false);
+        if (!ready) return;
         // A folder has no content to send.
         const items = [...event.dataTransfer.items].filter((item) => !item.webkitGetAsEntry?.()?.isDirectory);
         onFiles(items.map((item) => item.getAsFile()).filter((file) => file !== null));

@@ -346,7 +346,8 @@ main {
   border-color: var(--bad);
   color: var(--bad);
 }
-.buttons > :disabled {
+.buttons > :disabled,
+.buttons > [aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }
@@ -508,6 +509,35 @@ form {
   font-weight: 550;
   text-align: start;
   text-decoration: none;
+}
+.search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  padding: 0 12px;
+  border: 1px solid var(--soft);
+  border-radius: 8px;
+}
+.search:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+.search svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  opacity: 0.65;
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
 }
 /* The whole row opens the folder or file, apart from the buttons on its right. */
 .rows li:has(.plain) {

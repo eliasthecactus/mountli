@@ -68,6 +68,36 @@ test("a file goes up, is shown, and comes back the same", async ({ page, address
   expect(problems).toEqual([]);
 });
 
+test("a file is found by its name, also in another folder", async ({ page, address }) => {
+  await open(page, address);
+  await files(page).getByRole("button", { name: "New folder" }).click();
+  await files(page).getByLabel("Name of the folder").fill("Letters");
+  await files(page).getByRole("button", { name: "Create" }).click();
+  await files(page).getByRole("button", { name: "Letters", exact: true }).click();
+  await expect(files(page).getByRole("navigation").getByText("Letters")).toBeVisible();
+  await choose(page).setInputFiles([text("Übersicht.bin", "one"), text("Other.bin", "two")]);
+  await expect(files(page).getByRole("link", { name: "Übersicht.bin", exact: true })).toBeVisible();
+  await files(page).getByRole("button", { name: "Top" }).click();
+
+  const search = files(page).getByRole("searchbox", { name: "Search" });
+  await search.fill("über");
+  const hit = files(page).getByRole("button", { name: "Übersicht.bin", exact: true });
+  await expect(hit).toBeVisible();
+  await expect(files(page).getByRole("search").getByText("Letters", { exact: true })).toBeVisible();
+  // Only what was found, and not the folder below it.
+  await expect(files(page).getByRole("listitem")).toHaveCount(1);
+  await accessible(page);
+  await hit.click();
+  await expect(search).toHaveValue("");
+  await expect(files(page).getByRole("link", { name: "Download", exact: true })).toBeVisible();
+  await expect(files(page).getByRole("link", { name: "Other.bin", exact: true })).toBeVisible();
+
+  await search.fill("nowhere");
+  await expect(files(page).getByText("Nothing with this name.")).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+});
+
 test("a page from the storage runs no script, even when somebody opens its address", async ({ page, address }) => {
   await open(page, address);
   await choose(page).setInputFiles(text("Picture.svg", `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`));

@@ -11,6 +11,7 @@ A browser cannot show a folder in Finder or Explorer. So the web client brings i
 ## What you can do
 
 - **Look around** in all your locations, or only in those that you choose
+- **Search** for files and folders by their name. Mountli knows the folders that were opened before, and does not go through the whole server.
 - **Look at** pictures, films, music and text. A film starts at once, and you can jump to the middle.
 - **Download** a file. An interrupted download goes on where it stopped.
 - **Upload** files, with the button or by dragging them into the window. If a name is taken, Mountli asks before it replaces anything.

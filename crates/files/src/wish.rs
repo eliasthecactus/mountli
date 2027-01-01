@@ -6,12 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Choice, Files, Item, Status};
 
+/// Nobody reads a longer list.
+const FOUND: usize = 200;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wish {
     /// How everything is.
     Look,
     List {
         folder: u64,
+    },
+    /// Everything that is known and has this text in its name.
+    Find {
+        text: String,
     },
     Keep {
         id: u64,
@@ -62,6 +69,8 @@ pub enum Answer {
         way: Vec<Item>,
         items: Vec<Item>,
     },
+    /// Each with the path of the folder it is in. The newest first.
+    Found(Vec<(Item, String)>),
     /// The newest first.
     Versions(Vec<Version>),
     Done,
@@ -92,6 +101,12 @@ impl Files {
                     way.insert(0, item);
                 }
                 return Ok(Answer::List { way, items });
+            }
+            Wish::Find { text } => {
+                let found = self.named(&text, FOUND)?.into_iter();
+                // Without what is in a deleted folder.
+                let found = found.filter_map(|item| self.path(item.parent).ok().map(|folder| (item, folder)));
+                return Ok(Answer::Found(found.collect()));
             }
             Wish::Versions { id } => return Ok(Answer::Versions(self.versions(id).await?)),
             Wish::Restore { id, version } => self.restore(id, &version).await?,

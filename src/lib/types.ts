@@ -89,6 +89,9 @@ export type Version = { id: string; size: number; modified: number };
 
 export type Listing = { folder: number; way: { id: number; name: string }[]; entries: Entry[] };
 
+/** Something that was found by its name, and where it is. */
+export type Hit = Entry & { folder: number; path: string };
+
 export type Settings = {
   theme: Theme;
   /** What all locations together may send in a second, in bytes. Zero is no limit. */

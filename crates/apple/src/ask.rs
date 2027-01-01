@@ -201,7 +201,7 @@ pub async fn answer(files: &Files, ask: Ask, arrived: impl Fn(u64)) -> Result<Re
             let now = files.there(id)?;
             if let Some(from) = from {
                 let time = modified.map_or(SystemTime::now(), moment);
-                files.take(id, edition, &from, time).await?;
+                files.take_if(id, edition, &from, time, || true).await?;
             }
             if folder.is_some() || name.is_some() {
                 files.place(id, folder.unwrap_or(now.parent), name.as_deref().unwrap_or(&now.name))?;

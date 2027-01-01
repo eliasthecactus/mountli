@@ -353,8 +353,8 @@ impl Device {
                         let item = self.place(&location).ok().and_then(|place| place.files.about(id).ok());
                         folders.extend(item.map(|item| (location, Some(item.parent))));
                     }
-                    // Android has no copies of its own that could be freed.
-                    Ok(News::Inside(_, Some(Change::Status | Change::Free { .. }))) => {}
+                    // Android has no copies of its own that could be freed or fetched.
+                    Ok(News::Inside(_, Some(Change::Status | Change::Free { .. } | Change::Keep { .. }))) => {}
                     // Nobody knows what was missed.
                     Err(true) => {
                         places = true;

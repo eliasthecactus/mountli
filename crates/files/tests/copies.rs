@@ -128,6 +128,33 @@ async fn a_change_of_an_old_version_does_not_replace_the_new_one() {
     assert_eq!(device.files.status().unwrap().conflicts.len(), 1);
 }
 
+/// Mountli has a save and was ended before it could tell the system. Then somebody saves once more.
+#[tokio::test]
+async fn a_save_after_a_crash_is_not_a_conflict_with_the_one_before() {
+    let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
+    server.control.write("/Letter.txt", "one");
+    let device = device_with(&server, false, options());
+    let files = &device.files;
+    let letter = files.at("/Letter.txt").await.unwrap();
+    for text in ["newer", "even newer", "newest"] {
+        files.take_if(letter.id, letter.edition, &desk.file(text), time(0), || true).await.unwrap();
+        device.finish().await;
+    }
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "newest")]));
+    assert!(files.status().unwrap().conflicts.is_empty());
+
+    // What came in another way, such as from a browser, is not in the file of the system. That is a conflict.
+    let now = files.about(letter.id).unwrap();
+    files.take(now.id, now.edition, &desk.file("from a browser"), time(1)).await.unwrap();
+    device.finish().await;
+    files.take_if(now.id, now.edition, &desk.file("from the system"), time(2), || true).await.unwrap();
+    device.finish().await;
+    let all: BTreeMap<String, String> = on_server(&server).into_iter().collect();
+    assert_eq!((all.len(), all["/Letter.txt"].as_str()), (2, "from a browser"), "{all:?}");
+    assert!(all.values().any(|text| text == "from the system"));
+    assert_eq!(files.status().unwrap().conflicts.len(), 1);
+}
+
 #[tokio::test]
 async fn a_part_of_a_file_comes_without_the_rest() {
     let (server, desk) = (TestServer::local().unwrap(), Desk::new());

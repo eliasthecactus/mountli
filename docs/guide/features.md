@@ -8,7 +8,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 
 | | Mac | Windows | Linux | iPhone, iPad | Android |
 |---|---|---|---|---|---|
-| Your files in the file manager of the system | Partly, the last test in Finder is open | Yes | Yes | Yes, in the simulator | Yes, in the emulator |
+| Your files in the file manager of the system | Yes | Yes | Yes | Yes, in the simulator | Yes, in the emulator |
 | Open, change, rename, move and delete | Yes | Yes | Yes | Yes | Yes |
 | Open a big file in the middle | Yes | No, [a limit of Windows](/develop/systems#windows-cloud-files) | Yes | No, a limit of iOS | Yes |
 | Signs for the state of a file | Yes | Yes | In the window | Yes | In the window |

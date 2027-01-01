@@ -48,7 +48,11 @@ final class FileItem: NSObject, NSFileProviderItem {
     #if os(macOS)
     /// Fetch a file when it is opened, unless a person wants it here. Without this, macOS keeps every copy of a file
     /// that can only be read.
-    var contentPolicy: NSFileProviderContentPolicy { item.kept ? .downloadEagerlyAndKeepDownloaded : .downloadLazily }
+    /// What is in a folder does the same as the folder, so a kept folder is enough.
+    var contentPolicy: NSFileProviderContentPolicy {
+        if item.kept { return .downloadEagerlyAndKeepDownloaded }
+        return item.id == Self.root ? .downloadLazily : .inherited
+    }
     #endif
 
     var documentSize: NSNumber? { item.folder ? nil : NSNumber(value: item.size) }

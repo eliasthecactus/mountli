@@ -58,11 +58,20 @@ if [ "$1" = phone ] || [ "$1" = check ]; then
   xcrun simctl install "$simulator" "$app"
   SIMCTL_CHILD_MOUNTLI_CHECK=http://127.0.0.1:8719/ xcrun simctl launch --console --terminate-running-process \
     "$simulator" ch.benavo.mountli.proof >"$report" 2>&1 & launch=$!
+  # Each step is shown at once, so that a run that is ended from outside says how far it got.
+  shown=0
+  show() {
+    local new
+    new=$(grep 'mountli: ' "$report" | tail -n "+$((shown + 1))") || true
+    if [ -n "$new" ]; then echo "$new"; shown=$((shown + $(wc -l <<<"$new"))); fi
+  }
   for _ in $(seq 900); do
+    show
     if grep -qE 'mountli: (works|failed)' "$report" || ! kill -0 $launch 2>/dev/null; then break; fi
     sleep 1
   done
-  grep 'mountli: ' "$report" || tail -5 "$report"
+  show
+  [ "$shown" != 0 ] || tail -5 "$report"
   if grep -q 'mountli: works' "$report"; then exit; fi
   # What the extension said, and what the system wanted from it.
   xcrun simctl spawn "$simulator" log show --last 10m --info --style compact \
@@ -107,8 +116,8 @@ if [ "$1" = test ]; then
   # Otherwise, macOS only knows an app that somebody has opened in Finder.
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted "$app"
   # The tests do not touch the keychain of the person who runs them.
-  MOUNTLI_KEY_FILE=$(mktemp -d)/key
-  export MOUNTLI_KEY_FILE
+  export MOUNTLI_KEY_FILE="${TMPDIR:-/tmp}/mountli-finder-test/key"
+  mkdir -p "$(dirname "$MOUNTLI_KEY_FILE")"
   exec "$app/Contents/MacOS/finder-test" --ignored --nocapture --test-threads=1 "${@:2}"
 fi
 echo "$app"

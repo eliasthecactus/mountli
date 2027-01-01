@@ -19,7 +19,6 @@ use mountli_testserver::{
     content::{self, BIG, BIG_SIZE, MANY, MANY_COUNT, ODD},
 };
 use serde_json::json;
-use tempfile::TempDir;
 
 /// One location, its folder in Finder, and its server.
 struct Mac {
@@ -27,7 +26,7 @@ struct Mac {
     id: String,
     folder: PathBuf,
     server: TestServer,
-    data: TempDir,
+    data: PathBuf,
 }
 
 fn soon(what: &str, seconds: u64, fits: impl Fn() -> bool) {
@@ -45,19 +44,47 @@ fn open(data: &Path) -> Engine {
     engine
 }
 
+/// Only what says which locations there are. Everything else starts from the beginning.
+fn copy(from: &Path, to: &Path) {
+    for file in fs::read_dir(from).unwrap().flatten().filter(|entry| entry.path().is_file()) {
+        fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+}
+
 fn blocks(path: &Path) -> u64 {
     fs::metadata(path).unwrap().blocks()
 }
 
 impl Mac {
+    /// macOS asks a person for every new folder whether this program may look into it. It remembers the answer by the
+    /// number of the location, so all tests use the same one, also the next time.
     fn new(name: &str, server: TestServer) -> Self {
-        let data = tempfile::tempdir().unwrap();
-        let engine = open(data.path());
+        let place = std::env::temp_dir().join("mountli-finder-test");
+        let (data, first) = (place.join("data"), place.join("first"));
         let form = json!({ "name": name, "provider": "webdav", "options": { "address": server.address() } });
-        engine.call("location.add", json!({ "form": form })).unwrap();
-        let location = engine.overview().unwrap().locations.remove(0);
-        assert!(location.problem.is_none(), "{:?}", location.problem);
-        let mut mac = Self { engine: Some(engine), id: location.id, folder: PathBuf::new(), server, data };
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+        if first.exists() {
+            copy(&first, &data);
+        } else {
+            let engine = open(&data);
+            engine.call("location.add", json!({ "form": form })).unwrap();
+            // So that the next one only appears in Finder when it has its server.
+            let id = engine.overview().unwrap().locations.remove(0).id;
+            engine.call("location.pause", json!({ "id": id, "paused": true })).unwrap();
+            engine.end();
+            drop(engine);
+            fs::create_dir(&first).unwrap();
+            copy(&data, &first);
+        }
+        let engine = open(&data);
+        let id = engine.overview().unwrap().locations.remove(0).id;
+        engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        engine.call("location.pause", json!({ "id": id, "paused": false })).unwrap();
+        let mut mac = Self { engine: Some(engine), id, folder: PathBuf::new(), server, data };
+        // Without the switch in System Settings, macOS lets everybody who opens the folder wait forever.
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(mac.location().problem, None);
         mac.find();
         mac
     }
@@ -98,7 +125,7 @@ impl Mac {
     }
 
     fn start(&mut self) {
-        self.engine = Some(open(self.data.path()));
+        self.engine = Some(open(&self.data));
         self.find();
     }
 }
@@ -106,6 +133,8 @@ impl Mac {
 impl Drop for Mac {
     fn drop(&mut self) {
         if let Some(engine) = &self.engine {
+            // macOS hears a moment after the server that a file has arrived. Until then, it would put it aside.
+            thread::sleep(Duration::from_secs(2));
             let _ = engine.call("location.remove", json!({ "id": self.id, "force": true }));
         }
     }
@@ -240,8 +269,11 @@ fn big_files_come_in_parts_and_can_stay() {
     assert_eq!(blocks(&mac.at(ODD)), 0);
     mac.files().keep(mac.known(ODD).id, true).unwrap();
     soon("a kept file is here", 30, || blocks(&mac.at(ODD)) > 0);
+    mac.files().keep(mac.known("Notes").id, true).unwrap();
+    soon("so is what is in a kept folder", 30, || blocks(&mac.at("Notes/Deep.txt")) > 0);
     mac.server.control.fall_silent();
     assert!(!fs::read(mac.at(ODD)).unwrap().is_empty());
+    assert_eq!(fs::read(mac.at("Notes/Deep.txt")).unwrap().len(), 100_000);
     let start = Instant::now();
     let answer = File::open(&film).and_then(|file| file.read_exact_at(&mut piece, 0));
     println!("    without the server: {answer:?} after {:.1} s", start.elapsed().as_secs_f64());

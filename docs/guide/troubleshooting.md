@@ -30,7 +30,7 @@ mountli serve --port 0
 
 Mac and iPhone ask you first, and until then they do not start Mountli:
 
-- **Mac:** open **System Settings**, **General**, **Login Items & Extensions**, and switch **Mountli** on under **File Providers**.
+- **Mac:** open **System Settings**, **General**, **Login Items & Extensions**, press the **ⓘ** next to **Mountli**, and switch **File Provider** on. The switch is only there once Mountli has a location.
 - **iPhone, iPad:** open **Files**, tap **Browse**, tap the location, and choose **Turn On**.
 
 ## Something does not go to the server

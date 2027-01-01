@@ -1,7 +1,12 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitepress";
 
 const repository = "https://github.com/eliasthecactus/mountli";
 const site = "https://eliasthecactus.github.io/mountli/";
+// Browsers keep the icon for a long time. A new one gets another address, so that nobody sees the old one.
+const icon = readFileSync(new URL("../public/icon.png", import.meta.url));
+const logo = `/icon.png?v=${createHash("sha256").update(icon).digest("hex").slice(0, 8)}`;
 const description = "Your servers and cloud storage as ordinary folders, on computers, on phones and in a browser.";
 
 export default defineConfig({
@@ -15,14 +20,14 @@ export default defineConfig({
   ignoreDeadLinks: false,
   sitemap: { hostname: site },
   head: [
-    ["link", { rel: "icon", href: "/mountli/icon.png" }],
+    ["link", { rel: "icon", href: `/mountli${logo}` }],
     ["meta", { name: "theme-color", content: "#0064d6" }],
     ["meta", { property: "og:title", content: "Mountli" }],
     ["meta", { property: "og:description", content: description }],
     ["meta", { property: "og:image", content: `${site}screens/computer-light.webp` }],
   ],
   themeConfig: {
-    logo: "/icon.png",
+    logo,
     search: { provider: "local" },
     socialLinks: [{ icon: "github", link: repository }],
     editLink: { pattern: `${repository}/edit/main/docs/:path`, text: "Suggest a change to this page" },

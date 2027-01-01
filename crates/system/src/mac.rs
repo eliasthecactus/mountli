@@ -28,12 +28,20 @@ use objc2_file_provider::{
     NSFileProviderWorkingSetContainerItemIdentifier,
 };
 use objc2_foundation::{NSArray, NSBundle, NSError, NSFileManager, NSString, NSURL, ns_string};
-use tokio::{net::UnixListener, runtime::Handle, sync::broadcast::error::RecvError, task::AbortHandle};
+use tokio::{
+    net::UnixListener,
+    runtime::Handle,
+    sync::{broadcast::error::RecvError, oneshot},
+    task::{AbortHandle, JoinSet},
+};
 
 /// macOS is another program. It may be slow after the start of the computer, but it does answer.
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Many changes come together. The system is told once.
 const TOGETHER: Duration = Duration::from_millis(200);
+
+/// How long to wait until the part of macOS that shows folders has started again.
+const AGAIN: Duration = Duration::from_secs(1);
 
 /// How often to ask whether somebody has switched the folder on.
 const ASK_AGAIN: Duration = Duration::from_secs(2);
@@ -130,8 +138,10 @@ impl System for Finder {
         };
         let domain = domain(&identifier, setup.name);
         // SAFETY: the domain is valid, and the block stays alive until it was called.
-        done(|block| unsafe { NSFileProviderManager::addDomain_completionHandler(&domain, block) })
-            .map_err(|error| explain(&error))?;
+        patiently(AGAIN, || {
+            done(|block| unsafe { NSFileProviderManager::addDomain_completionHandler(&domain, block) })
+        })
+        .map_err(|error| explain(&error))?;
         let manager = manager(&domain)?;
         // SAFETY: as above.
         if let Err(error) = done(|block| unsafe { manager.reconnectWithCompletionHandler(block) }) {
@@ -162,7 +172,7 @@ impl Shown for Folder {
 
     fn problem(&self) -> Option<String> {
         let wait = "macOS has not switched on this folder yet. Open System Settings, General, Login Items & Extensions, \
-                    and switch on Mountli under File Providers.";
+                    press the ⓘ next to Mountli, and switch on File Provider.";
         (!self.allowed.load(Ordering::Relaxed)).then(|| wait.to_owned())
     }
 
@@ -188,9 +198,16 @@ impl Shown for Folder {
 /// Tells the system that something is new. It then asks what.
 async fn watch(identifier: &str, name: &str, files: &Files) {
     let (mut changes, mut told) = (files.changes(), None);
+    // Ends together with this.
+    let mut fetching = JoinSet::new();
     loop {
-        match changes.recv().await {
+        let change = changes.recv().await;
+        while fetching.try_join_next().is_some() {}
+        match change {
             Ok(Change::Free { id }) => evict(identifier, name, id),
+            Ok(Change::Keep { id }) => {
+                fetching.spawn(fetch(identifier.to_owned(), name.to_owned(), files.clone(), id));
+            }
             Ok(_) | Err(RecvError::Lagged(_)) => {
                 let now = files.latest().ok();
                 if now == told {
@@ -207,9 +224,33 @@ async fn watch(identifier: &str, name: &str, files: &Files) {
     }
 }
 
+#[derive(Debug, PartialEq)]
 struct Problem {
     code: isize,
     message: String,
+}
+
+impl Problem {
+    /// Nobody was there to answer: the connection was interrupted (4097), is not valid (4099), or the answer was cut
+    /// off (4101).
+    fn nobody_there(&self) -> bool {
+        matches!(self.code, 4097 | 4099 | 4101)
+    }
+}
+
+/// The part of macOS that shows folders can crash, for example right after a folder was removed. macOS starts it again
+/// within seconds, and until then every question fails.
+fn patiently<T>(pause: Duration, ask: impl Fn() -> Result<T, Problem>) -> Result<T, Problem> {
+    for _ in 0..8 {
+        match ask() {
+            Err(problem) if problem.nobody_there() => {
+                tracing::warn!("macOS shows no folders at the moment: {}", problem.code);
+                thread::sleep(pause);
+            }
+            answer => return answer,
+        }
+    }
+    ask()
 }
 
 fn explain(error: &Problem) -> String {
@@ -299,22 +340,32 @@ fn domains() -> Vec<Domain> {
 /// What the system did not hand over yet is moved into a folder of its own and stays.
 fn remove(identifier: &str, name: &str) -> Result<(), String> {
     let (domain, mode) = (domain(identifier, name), NSFileProviderDomainRemovalMode::PreserveDirtyUserData);
-    let answer = wait(|tell| {
-        let block = RcBlock::new(move |left: *mut NSURL, error: *mut NSError| {
-            let _ = tell.send((!left.is_null(), problem(error)));
+    let ask = || {
+        let answer = wait(|tell| {
+            let block = RcBlock::new(move |left: *mut NSURL, error: *mut NSError| {
+                // SAFETY: nothing, or an address that is valid as long as the block runs.
+                let left = unsafe { left.as_ref() }.and_then(NSURL::path).map(|path| path.to_string());
+                let _ = tell.send((left.is_some_and(|path| Path::new(&path).exists()), problem(error)));
+            });
+            // SAFETY: the domain is valid, and the block stays alive until it was called.
+            unsafe { NSFileProviderManager::removeDomain_mode_completionHandler(&domain, mode, &block) };
         });
-        // SAFETY: the domain is valid, and the block stays alive until it was called.
-        unsafe { NSFileProviderManager::removeDomain_mode_completionHandler(&domain, mode, &block) };
-    });
-    match answer {
-        Some((left, None)) => {
+        match answer {
+            Some((left, None)) => Ok(left),
+            // It was removed before the answer got lost.
+            Some((_, Some(error))) if error.code == NSFileProviderErrorCode::ProviderDomainNotFound.0 => Ok(false),
+            Some((_, Some(error))) => Err(error),
+            None => Err(Problem { code: 0, message: "macOS does not answer".to_owned() }),
+        }
+    };
+    match patiently(AGAIN, ask) {
+        Ok(left) => {
             if left {
-                tracing::warn!("files that nobody has sent were kept by macOS in the home folder");
+                tracing::warn!("files that nobody has sent were put aside by macOS, next to the other folders");
             }
             Ok(())
         }
-        Some((_, Some(error))) => Err(format!("Finder cannot remove this folder: {}", error.message)),
-        None => Err("Finder cannot remove this folder: macOS does not answer".to_owned()),
+        Err(error) => Err(format!("Finder cannot remove this folder: {}", error.message)),
     }
 }
 
@@ -336,6 +387,73 @@ fn signal(manager: &NSFileProviderManager) {
             &RcBlock::new(|_| {}),
         );
     }
+}
+
+/// Fetches what somebody wants to keep, and everything in it. macOS knows that from the files themselves, but waits for
+/// a quiet moment. Who is about to leave cannot wait for that.
+async fn fetch(identifier: String, name: String, files: Files, wanted: u64) {
+    let (mut waiting, mut asked) = (vec![wanted], 0);
+    while let Some(id) = waiting.pop() {
+        if !files.about(wanted).is_ok_and(|item| item.kept) {
+            return;
+        }
+        let Ok(item) = files.about(id) else { continue };
+        // macOS hears about a new file a moment after Mountli, and until then it does not know what is meant.
+        for _ in 0..40 {
+            match download(&identifier, &name, id).await {
+                Some(problem) if problem.code == NSFileProviderErrorCode::NoSuchItem.0 => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Some(problem) => {
+                    tracing::info!("Finder does not fetch a file that is kept: {}", problem.code);
+                    break;
+                }
+                None => {
+                    asked += 1;
+                    break;
+                }
+            }
+        }
+        if item.folder {
+            match files.list(id).await {
+                Ok(inside) => waiting.extend(inside.into_iter().map(|item| item.id)),
+                Err(error) => tracing::info!("a folder that is kept cannot be read: {error}"),
+            }
+        }
+    }
+    tracing::debug!("Finder fetches {asked} files and folders that are kept");
+}
+
+/// Fetches this now. The call of the File Provider for it, `requestDownloadForItem`, only puts it into the same queue
+/// for quiet moments, so this is the one that Finder uses as well. For a folder, it fetches the list.
+async fn download(identifier: &str, name: &str, id: u64) -> Option<Problem> {
+    let (tell, told) = oneshot::channel();
+    {
+        let manager = manager(&domain(identifier, name)).ok()?;
+        let number = NSString::from_str(&id.to_string());
+        // SAFETY: the name is a constant.
+        let item = if id == Files::ROOT { unsafe { NSFileProviderRootContainerItemIdentifier } } else { &number };
+        let tell = Mutex::new(Some(tell));
+        let block = RcBlock::new(move |url: *mut NSURL, error: *mut NSError| {
+            // SAFETY: nothing, or an address that is valid as long as the block runs.
+            let path = unsafe { url.as_ref() }.and_then(NSURL::path).map(|path| path.to_string());
+            if let Some(tell) = tell.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                let _ = tell.send(path.ok_or_else(|| problem(error)));
+            }
+        });
+        // SAFETY: the name is valid, and the block belongs to the system until it was called.
+        unsafe { manager.getUserVisibleURLForItemIdentifier_completionHandler(item, &block) };
+    }
+    let path = match tokio::time::timeout(PATIENCE, told).await.ok()?.ok()? {
+        Ok(path) => path,
+        Err(problem) => return problem,
+    };
+    let start = move || {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+        let error = NSFileManager::defaultManager().startDownloadingUbiquitousItemAtURL_error(&url).err()?;
+        Some(Problem { code: error.code(), message: error.localizedDescription().to_string() })
+    };
+    tokio::task::spawn_blocking(start).await.ok()?
 }
 
 /// Finder keeps the name and removes the content. Files that are open stay.
@@ -397,4 +515,27 @@ fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>) {
         }
         tracing::warn!("macOS does not say where the folder is");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn macos_gets_a_moment_to_start_again() {
+        let (asked, problem) = (Cell::new(0), |code| Problem { code, message: String::new() });
+        let ask = |fails: i32, code| {
+            asked.set(0);
+            patiently(Duration::ZERO, || {
+                asked.set(asked.get() + 1);
+                if asked.get() > fails { Ok(()) } else { Err(problem(code)) }
+            })
+        };
+        assert_eq!((ask(3, 4097), asked.get()), (Ok(()), 4));
+        // Something else does not get better by itself, and neither does this after a while.
+        assert_eq!((ask(3, -2014), asked.get()), (Err(problem(-2014)), 1));
+        assert_eq!((ask(100, 4099), asked.get()), (Err(problem(4099)), 9));
+    }
 }

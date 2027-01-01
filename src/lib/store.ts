@@ -1,14 +1,22 @@
 import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
+import { type Draft, type Found, read } from "./import";
 import { parse, type Route, toLocation, toLocations } from "./route";
 import type { Form, Listing, Login, Overview, Problem, Theme } from "./types";
 
-type Store = { overview: Overview | null; problem: Problem | null; route: Route };
+type Store = {
+  overview: Overview | null;
+  problem: Problem | null;
+  route: Route;
+  /** What was found in the files of other programs. */
+  found: Found | null;
+};
 
 export const useStore = create<Store>(() => ({
   overview: null,
   problem: null,
   route: { page: "locations", id: null },
+  found: null,
 }));
 
 /** How often the interface asks what is new, in milliseconds. Only while somebody can see it. */
@@ -90,6 +98,14 @@ export async function save(form: Form, id: string | null): Promise<Problem | nul
     return toProblem(reason);
   }
 }
+
+/** Reads files of other programs. Passwords in them stay in this window until they are used. */
+export const takeOver = async (files: File[]) => useStore.setState({ found: await read(files) });
+/** It is a location now, so nobody needs it in the list any more. */
+export const used = (draft: Draft) =>
+  useStore.setState(({ found }) => ({
+    found: found && { ...found, drafts: found.drafts.filter((each) => each !== draft) },
+  }));
 
 /** Starts a login in the browser. `address` is the page for it. */
 export const beginLogin = (form: Form, id: string | null) =>

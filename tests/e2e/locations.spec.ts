@@ -70,3 +70,28 @@ test("a location is added, looked at, changed and removed", async ({ page, addre
     "Your servers and cloud storage as ordinary folders",
   );
 });
+
+test("a bookmark of another program becomes a location", async ({ page, address }) => {
+  const { hostname, port, pathname } = new URL(cloud);
+  const values = { Protocol: "dav", Nickname: "From the duck", Hostname: hostname, Port: port, Path: pathname };
+  const entries = Object.entries(values).map(([key, value]) => `<key>${key}</key><string>${value}</string>`);
+  const text = `<plist version="1.0"><dict>${entries.join("")}</dict></plist>`;
+  const file = (name: string, content: string) => ({ name, mimeType: "text/plain", buffer: Buffer.from(content) });
+  await page.goto(address);
+  await page.getByRole("link", { name: "Add a location" }).last().click();
+  await page
+    .getByLabel("Choose files")
+    .setInputFiles([file("a.duck", text), file("rclone.conf", "[old]\ntype = crypt\nremote = a:b")]);
+  await expect(page.getByText("old: Folders that are encrypted with rclone crypt")).toBeVisible();
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
+  await page.getByRole("button", { name: /^Mountain Duck/ }).click();
+  await page.getByRole("link", { name: "From the duck WebDAV" }).click();
+  await expect(page.getByLabel("Address")).toHaveValue(cloud.replace(/\/$/, ""));
+  await page.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByRole("heading", { name: "From the duck" })).toBeVisible();
+  await page.goto(`${address.split("#")[0]}#/add`);
+  const others = page.getByRole("region", { name: "From another program" });
+  await expect(others.getByText("old: Folders")).toBeVisible();
+  await expect(others.getByRole("link")).toHaveCount(0);
+});

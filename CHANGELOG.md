@@ -11,6 +11,7 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **Files come when you open them** and stay as local copies, within a limit that you set. **Keep on this device** is for files and folders that you always need.
 - **Changes never get lost in silence.** They wait on your device until the server has confirmed them, also without a network, through a crash and through a restart. If a file was changed in two places, both versions stay.
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive and OneDrive.
+- **Switching is easy:** Mountli takes over bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf`.
 - **Logins are encrypted**, and the key is in the safe of your system.
 - A sign in the menu bar or tray, and a start when you log in.
 - `mountli` on the command line, for servers without a screen: `add`, `remove`, `status`, `run` and `serve`, which opens the same interface in a browser.

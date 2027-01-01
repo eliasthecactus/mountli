@@ -27,7 +27,6 @@ Files, local copies, outbox, conflicts and the vault for logins. Folders on all 
 Mac, Windows and Linux.
 
 - **Keep on this device** and **Free up space** in the menu of Finder and Explorer, and the signs of OneDrive there
-- Import from rclone, Cyberduck and Mountain Duck
 - Signed updates
 
 **Done when** it has been used for real files on a Mac, and runs on fresh installations of Windows and Linux.

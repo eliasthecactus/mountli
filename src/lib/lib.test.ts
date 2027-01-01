@@ -36,8 +36,8 @@ describe("addresses", () => {
   it("leads back to the same location", () => {
     expect(parse(toLocation("a/b ü"))).toEqual({ page: "locations", id: "a/b ü" });
     expect(parse(toSettings)).toEqual({ page: "settings" });
-    expect(parse(toChoice("s3"))).toEqual({ page: "add", choice: "s3" });
-    expect(parse("#/add")).toEqual({ page: "add", choice: null });
+    expect(parse(toChoice("s3"))).toEqual({ page: "add", choice: "s3", draft: null });
+    expect(parse("#/add")).toEqual({ page: "add", choice: null, draft: null });
     expect(parse(toEdit("a/b"))).toEqual({ page: "edit", id: "a/b" });
   });
   it.each(["", "#", "#/", "#/location", "#/location/", "#/nonsense", "#/location/%"])("%s is the list", (hash) =>

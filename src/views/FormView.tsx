@@ -1,11 +1,12 @@
 import { ArrowLeft } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { bytes } from "../lib/format";
+import type { Draft } from "../lib/import";
 import { links } from "../lib/links";
 import { useLogin } from "../lib/login";
 import { type Choice, choice, type Field, keepsLogin, needed, toForm } from "../lib/providers";
 import { toAdd, toLocation } from "../lib/route";
-import { save } from "../lib/store";
+import { save, used } from "../lib/store";
 import { text } from "../lib/text";
 import type { Abilities, Form, Location, Problem, SignIn } from "../lib/types";
 import { Link } from "../ui/Link";
@@ -13,15 +14,23 @@ import { Link } from "../ui/Link";
 const GB = 1_000_000_000;
 const limits = [1, 5, 10, 20, 50, 100, 500].map((count) => count * GB);
 
-type Props = { chosen: Choice; location: Location | null; can: Abilities; signIn: SignIn };
+type Props = {
+  chosen: Choice;
+  location: Location | null;
+  /** What another program knows about it. */
+  draft?: Draft;
+  can: Abilities;
+  signIn: SignIn;
+};
 
 /** For a new location, and for changing one. Secrets that are known already are not shown, only that they are. */
-export function FormView({ chosen, location, can, signIn }: Props) {
+export function FormView({ chosen, location, draft, can, signIn }: Props) {
   const [typed, setTyped] = useState<Record<string, string>>(() => ({
     ...Object.fromEntries(chosen.fields.flatMap((field) => (field.value ? [[field.name, field.value]] : []))),
     ...location?.options,
+    ...draft?.typed,
   }));
-  const [name, setName] = useState(location?.name ?? "");
+  const [name, setName] = useState(location?.name ?? draft?.name ?? "");
   const [readOnly, setReadOnly] = useState(location?.readOnly ?? false);
   const [limit, setLimit] = useState(location?.space.limit ?? 10 * GB);
   const [busy, setBusy] = useState(false);
@@ -32,7 +41,7 @@ export function FormView({ chosen, location, can, signIn }: Props) {
   // A location of a Nextcloud is changed like every other WebDAV server, and can still sign in on its page.
   const page = (location ? choice(location.options.preset ?? "") : undefined)?.browser ?? chosen.browser;
   const inBrowser = page === "server" || (page === "service" && signIn.here);
-  const [byHand, setByHand] = useState(!inBrowser);
+  const [byHand, setByHand] = useState(!inBrowser || Boolean(draft?.typed.password));
   const fields = needed(chosen, byHand || location !== null, signIn.known);
   const known = location !== null && keepsLogin(location.options, typed, chosen);
   const ownApp = fields.some((field) => field.ownApp);
@@ -54,6 +63,7 @@ export function FormView({ chosen, location, can, signIn }: Props) {
     setProblem(null);
     const number = login ?? (visit?.done ? visit.login : undefined);
     const wrong = await save({ ...form(fingerprint ? { fingerprint } : {}), login: number }, id);
+    if (!wrong && draft) used(draft);
     setProblem(wrong);
     setBusy(false);
   }
@@ -84,6 +94,7 @@ export function FormView({ chosen, location, can, signIn }: Props) {
       <header>
         <h1>{location ? text.add.change : chosen.name}</h1>
         {chosen.note && !location && <p>{chosen.note}</p>}
+        {draft?.note && <p>{draft.note}</p>}
         {ownApp && (
           <p>
             {text.login.ownApp(chosen.name)} <Link to={links.ownApp(chosen.id)}>{text.login.how}</Link>

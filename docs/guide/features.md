@@ -51,6 +51,7 @@ Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with 
 |---|---|
 | Logins encrypted, with the key in the safe of your system | Yes, on Android the key is a file in the private folder of the app |
 | Signing in with the browser, for Nextcloud, Dropbox, Google Drive and OneDrive | Yes, on a computer |
+| [Take over](./switch) bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf` | Yes |
 | [Command line](./command-line) for servers without a screen | Yes |
 | A sign in the menu bar or tray, and a start at login | Yes |
 | The same interface in a browser | On the same computer. From others in 0.3 |

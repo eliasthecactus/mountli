@@ -42,6 +42,7 @@ export default defineConfig({
           { text: "Try it today", link: "/guide/try-it" },
           { text: "Install", link: "/guide/install" },
           { text: "The two dots", link: "/guide/two-dots" },
+          { text: "From another program", link: "/guide/switch" },
           { text: "Changed in two places", link: "/guide/conflicts" },
           { text: "Command line", link: "/guide/command-line" },
           { text: "When something does not work", link: "/guide/troubleshooting" },

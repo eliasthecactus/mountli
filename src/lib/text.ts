@@ -110,6 +110,13 @@ export const text = {
       yes: "Yes, connect",
     },
   },
+  others: {
+    title: "From another program",
+    link: "Mountain Duck, Cyberduck or rclone knows them already",
+    hint: "Take over bookmarks from Cyberduck and Mountain Duck (.duck), or the file rclone.conf. Nothing is changed there.",
+    choose: "Choose files",
+    found: "Choose one to complete it and to try whether it works.",
+  },
   login: {
     browser: "Sign in with the browser",
     again: "Sign in again",

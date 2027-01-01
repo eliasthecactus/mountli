@@ -14,11 +14,14 @@ mountli-engine.workspace = true
 tokio = { workspace = true, features = ["net", "sync", "time"] }
 tracing.workspace = true
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
-keyring = "4"
+# `keyring` knows no iPhone. This is the part of it that does.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+keyring-core = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+keyring = "4"
 mountli-apple.workspace = true
 mountli-files.workspace = true
 objc2 = "0.6"

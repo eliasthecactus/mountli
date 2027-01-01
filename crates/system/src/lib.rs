@@ -7,8 +7,10 @@ mod mac;
 
 use std::path::{Path, PathBuf};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use keyring::{Entry, Error};
+#[cfg(target_os = "ios")]
+use keyring_core::{Entry, Error, api::CredentialStoreApi};
 use mountli_engine::{
     Engine, Result,
     system::{Nothing, System},
@@ -58,8 +60,15 @@ struct SystemSafe;
 
 #[cfg(not(target_os = "android"))]
 impl SystemSafe {
+    #[cfg(not(target_os = "ios"))]
     fn entry() -> std::result::Result<Entry, String> {
         Entry::new("Mountli", "logins").map_err(explain)
+    }
+
+    #[cfg(target_os = "ios")]
+    fn entry() -> std::result::Result<Entry, String> {
+        let keychain = apple_native_keyring_store::protected::Store::new().map_err(explain)?;
+        keychain.build("Mountli", "logins", None).map_err(explain)
     }
 }
 

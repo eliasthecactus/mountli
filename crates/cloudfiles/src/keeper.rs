@@ -112,12 +112,21 @@ pub struct Keeper {
     tries: HashMap<PathBuf, u32>,
     /// Entries that are not where they were, and until when to wait for them.
     lost: HashMap<u64, Instant>,
+    /// Files that have a new place, which one, and since when.
+    moved: HashMap<u64, (PathBuf, Instant)>,
     /// Entries that were found and not compared yet.
     found: HashMap<u64, Entry>,
     /// When a file was taken over last, and how long that took.
     taken: HashMap<u64, (Instant, Duration)>,
     fetches: Arc<Semaphore>,
+    /// Whether this is still about what happened before the start.
+    starting: bool,
     blind: bool,
+}
+
+/// Windows does not distinguish capital and small letters.
+fn same_path(one: &Path, other: &Path) -> bool {
+    one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
 }
 
 fn same_content(found: &Found, item: &Item) -> bool {
@@ -136,9 +145,11 @@ impl Keeper {
             later: HashMap::new(),
             tries: HashMap::new(),
             lost: HashMap::new(),
+            moved: HashMap::new(),
             found: HashMap::new(),
             taken: HashMap::new(),
             fetches: Arc::new(Semaphore::new(FETCHES)),
+            starting: true,
             blind: false,
         }
     }
@@ -147,6 +158,7 @@ impl Keeper {
         if let Err(trouble) = self.catch_up() {
             tracing::error!("the folder cannot be compared with the server: {trouble}");
         }
+        self.starting = false;
         loop {
             let next = self.later.values().chain(self.lost.values()).min().copied();
             let longest = if self.blind { BLIND } else { Duration::from_secs(3600) };
@@ -294,8 +306,10 @@ impl Keeper {
         }
         for (path, parent, name) in gone {
             self.tries.remove(&path);
-            let id = self.shared.index().at(parent, &name);
+            let moved = || self.moved.iter().find(|(_, (to, _))| same_path(to, &path)).map(|(id, _)| *id);
+            let id = self.shared.index().at(parent, &name).or_else(moved);
             if let Some(id) = id {
+                self.moved.remove(&id);
                 self.lost.entry(id).or_insert_with(|| Instant::now() + GRACE);
             }
         }
@@ -337,6 +351,16 @@ impl Keeper {
         };
 
         if (entry.parent, &entry.name) != (base.parent, &base.name) {
+            if !folder && entry.found.whole {
+                if self.has_successor(id, &entry.path) {
+                    // The new file is the next version, so this one is a file of its own.
+                    return self.newcomer(entry);
+                }
+                if !self.waited_long_enough(id, &entry.path) {
+                    self.later.insert(entry.path, Instant::now() + GRACE);
+                    return Ok(());
+                }
+            }
             item = self.move_there(&entry, item)?;
         }
         if (entry.parent, &entry.name) != (item.parent, &item.name) && !self.move_here(&mut entry, &item)? {
@@ -427,6 +451,25 @@ impl Keeper {
         self.taken.get(&id).is_some_and(|(when, took)| when.elapsed() < *took * 5)
     }
 
+    /// Some programs move the old version away before they put the new one there. So a file with a new place waits, to
+    /// find out whether something takes the old one.
+    fn waited_long_enough(&mut self, id: u64, path: &Path) -> bool {
+        let moved = self.moved.entry(id).or_insert_with(|| (PathBuf::new(), Instant::now()));
+        path.clone_into(&mut moved.0);
+        let over = self.starting || moved.1.elapsed() >= GRACE;
+        if over {
+            self.moved.remove(&id);
+        }
+        over
+    }
+
+    /// Whether another file is the same for Mountli now.
+    fn has_successor(&self, id: u64, path: &Path) -> bool {
+        let Some(known) = self.path(id).filter(|known| !same_path(known, path)) else { return false };
+        let other = disk::look(&self.shared.at(&known)).ok().flatten();
+        other.and_then(|other| other.note).is_some_and(|note| note.id == id)
+    }
+
     /// A person has given it another place.
     fn move_there(&mut self, entry: &Entry, item: Item) -> Result<Item> {
         let other = self.shared.index().at(entry.parent, &entry.name).filter(|other| *other != item.id);
@@ -476,8 +519,7 @@ impl Keeper {
         }
         let path = above.join(&item.name);
         let to = self.shared.at(&path);
-        let same = path.to_string_lossy().to_lowercase() == entry.path.to_string_lossy().to_lowercase();
-        if !same && disk::look(&to)?.is_some() {
+        if !same_path(&path, &entry.path) && disk::look(&to)?.is_some() {
             self.make_room(item.parent, &item.name, &above, item.id)?;
         }
         native::rename(&from, &to)?;

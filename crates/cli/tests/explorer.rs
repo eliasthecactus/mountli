@@ -180,6 +180,14 @@ fn what_programs_do_arrives_on_the_server() {
     fs::rename(windows.at("Plans"), windows.at("Work/Plans")).unwrap();
     soon("a folder moves", 20, || windows.there("/Work/Plans/Old.txt", "old"));
     windows.has("Work/Plans/Old.txt", "old");
+    // Moved, and deleted at once.
+    fs::write(windows.at("Short.txt"), "short").unwrap();
+    soon("another file is there", 20, || windows.there("/Short.txt", "short"));
+    fs::rename(windows.at("Short.txt"), windows.at("Shorter.txt")).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    fs::remove_file(windows.at("Shorter.txt")).unwrap();
+    soon("it is gone again", 20, || !windows.texts().contains_key("/Short.txt"));
+    assert!(!windows.texts().contains_key("/Shorter.txt"));
     fs::rename(windows.at("Letter.txt"), windows.at("LETTER.txt")).unwrap();
     soon("only the size of the letters changes", 20, || windows.there("/LETTER.txt", "second"));
     fs::remove_file(windows.at("LETTER.txt")).unwrap();
@@ -191,11 +199,11 @@ fn what_programs_do_arrives_on_the_server() {
 #[test]
 fn saving_as_programs_do_is_one_new_version() {
     let server = TestServer::empty().unwrap();
-    for name in ["Plain.txt", "Renamed.txt", "Replaced.txt", "Backup.txt", "Slow.txt", "Unread.txt"] {
+    for name in ["Plain.txt", "Renamed.txt", "Replaced.txt", "Backup.txt", "Office.txt", "Slow.txt", "Unread.txt"] {
         server.control.write(&format!("/{name}"), "one");
     }
     let windows = Windows::new(server);
-    for name in ["Plain.txt", "Renamed.txt", "Replaced.txt", "Backup.txt", "Slow.txt"] {
+    for name in ["Plain.txt", "Renamed.txt", "Replaced.txt", "Backup.txt", "Office.txt", "Slow.txt"] {
         windows.has(name, "one");
     }
 
@@ -222,6 +230,16 @@ fn saving_as_programs_do_is_one_new_version() {
     fs::remove_file(windows.at("Backup.txt.bak")).unwrap();
     soon("a file with a backup is saved", 20, || windows.there("/Backup.txt", "two"));
 
+    // As Word does it, with a moment of work in between.
+    fs::write(windows.at("~WRD0000.tmp"), "two").unwrap();
+    thread::sleep(Duration::from_millis(400));
+    fs::rename(windows.at("Office.txt"), windows.at("~WRL0001.tmp")).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    fs::rename(windows.at("~WRD0000.tmp"), windows.at("Office.txt")).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    fs::remove_file(windows.at("~WRL0001.tmp")).unwrap();
+    soon("a file is saved as Word does it", 20, || windows.there("/Office.txt", "two"));
+
     // A file is not sent before the program has closed it.
     let mut slow = File::create(windows.at("Slow.txt")).unwrap();
     for part in ["a ", "long ", "story"] {
@@ -238,12 +256,12 @@ fn saving_as_programs_do_is_one_new_version() {
     soon("a file that nobody has read is replaced", 20, || windows.there("/Unread.txt", "without a look"));
 
     thread::sleep(Duration::from_secs(3));
-    assert_eq!(windows.texts().len(), 6, "{:?}", windows.texts());
-    // One for each of the five, and nothing else.
+    assert_eq!(windows.texts().len(), 7, "{:?}", windows.texts());
+    // One for each of the six, and nothing else.
     let changed = windows.server.control.changed();
-    assert_eq!(changed.iter().filter(|request| request.starts_with("PUT")).count(), 5, "{changed:?}");
+    assert_eq!(changed.iter().filter(|request| request.starts_with("PUT")).count(), 6, "{changed:?}");
     assert!(!changed.iter().any(|request| request.contains(".tmp")));
-    assert_eq!(windows.names("").len(), 6, "{:?}", windows.names(""));
+    assert_eq!(windows.names("").len(), 7, "{:?}", windows.names(""));
 }
 
 #[test]

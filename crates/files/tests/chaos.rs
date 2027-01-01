@@ -11,6 +11,7 @@ use std::{
 
 use common::{Device, device_with, on_server};
 use mountli_files::{Files, Options};
+use mountli_storage::AWAY;
 use mountli_testserver::{Fault, TestServer};
 
 /// The same numbers for the same seed.
@@ -253,7 +254,11 @@ async fn heal(world: &World, one: &Device, two: &Device) -> Option<String> {
             return Some(format!("{name} shows something else: {:#?}", short(&here)));
         }
     }
-    let left: BTreeSet<&String> = there.values().collect();
+    let mut left: BTreeSet<&String> = there.values().collect();
+    // After a lost answer, something may stay behind under a hidden name. An hour later, everybody sees it again.
+    let hidden = world.server.control.all().into_iter().filter(|(path, _)| path.contains(AWAY));
+    let hidden: Vec<_> = hidden.filter_map(|(_, content)| String::from_utf8(content?.to_vec()).ok()).collect();
+    left.extend(&hidden);
     let lost: Vec<_> = world.saved.iter().filter(|text| !world.over.contains(*text) && !left.contains(text)).collect();
     (!lost.is_empty()).then(|| format!("lost: {lost:?}"))
 }

@@ -505,6 +505,10 @@ impl Files {
         self.shared.may_change()?;
         check(name)?;
         let (store, size) = self.shared.copy_in(from, same).await?;
+        if let Some(item) = self.is_there(folder, name, store, size, millis(modified)).await {
+            self.shared.core().discard(&self.shared, 0, store);
+            return Ok(item);
+        }
         let (item, old) = {
             let mut core = self.shared.core();
             let free = core.free(folder as i64, name);
@@ -515,11 +519,6 @@ impl Files {
                     core.discard(&self.shared, 0, store);
                     return Err(answer.err().unwrap_or(Error::Absent));
                 }
-            }
-            let same = |row: &Row| !row.folder && row.size == size && row.modified.abs_diff(millis(modified)) < 2_000;
-            if let Some(row) = old.clone().filter(same) {
-                core.discard(&self.shared, 0, store);
-                return Ok(core.item(row));
             }
             let name = if old.is_some() { core.second_name(folder as i64, name)? } else { name.to_owned() };
             let id = core.db.insert_whole(folder as i64, &name, store, size, millis(modified))?;
@@ -533,6 +532,30 @@ impl Files {
         self.shared.announce_name(folder as i64, &item.name);
         self.shared.wake.notify_one();
         Ok(item)
+    }
+
+    /// The file with this name, if it is the same as the one in `store`. Size and time can be the same by chance, when
+    /// two people work on a file at once, so only the content counts.
+    async fn is_there(&self, folder: u64, name: &str, store: i64, size: u64, modified: u64) -> Option<Item> {
+        const CLOSE: u64 = 2_000;
+        let row = self.shared.core().db.child(folder as i64, name).ok()??;
+        if row.folder || row.size != size || row.modified.abs_diff(modified) >= CLOSE {
+            return None;
+        }
+        if row.modified != modified {
+            let mut store = File::open(self.shared.content_path(store)).ok()?;
+            let (item, source) = self.source(row.id as u64).ok()?;
+            let mut mine = Vec::new();
+            let compare = |piece: &[u8]| {
+                mine.resize(piece.len(), 0);
+                store.read_exact(&mut mine).map_err(here)?;
+                if mine == piece { Ok(()) } else { Err(Error::Exists) }
+            };
+            self.pieces(&item, source, 0..size, compare).await.ok()?;
+        }
+        let core = self.shared.core();
+        let now = core.db.child(folder as i64, name).ok()??;
+        (now.id == row.id && now.edition == row.edition).then(|| core.item(now))
     }
 
     /// Replaces the whole content with that of another file on this device. `edition` is the one that was changed. If

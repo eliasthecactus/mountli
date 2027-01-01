@@ -64,6 +64,8 @@ pub enum Fault {
     HalfAFile,
     /// The server says no, with this status.
     Refused(u16),
+    /// A small server with a lot to do. It takes this long until the change happens.
+    Busy(Duration),
     /// Nothing unusual. To let some requests pass before the one that fails.
     None,
 }
@@ -303,7 +305,11 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
         }
         let to = plain(to);
         let (known, line) = (control.clone(), format!("{method} {path} {to}"));
-        let slow = lock(&known.faults).front() == Some(&Fault::SlowMove);
+        let first = lock(&known.faults).front().copied();
+        let slow = first == Some(Fault::SlowMove);
+        if let Some(Fault::Busy(time)) = first {
+            tokio::time::sleep(time).await;
+        }
         let from = path.clone();
         let answer = change(control, &method, path, request).await;
         if slow {

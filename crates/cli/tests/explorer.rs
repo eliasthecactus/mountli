@@ -266,7 +266,7 @@ fn saving_as_programs_do_is_one_new_version() {
     // One for each of the six, and nothing else.
     let changed = windows.server.control.changed();
     assert_eq!(changed.iter().filter(|request| request.starts_with("PUT")).count(), 6, "{changed:?}");
-    assert!(!changed.iter().any(|request| request.contains(".tmp")));
+    assert!(!changed.iter().any(|request| request.contains(".tmp")), "{changed:?}");
     assert_eq!(windows.names("").len(), 7, "{:?}", windows.names(""));
 }
 
@@ -472,6 +472,36 @@ fn many_new_files_arrive() {
         assert!(path.ends_with(&format!(" {text}.txt")), "{path}: {text}");
     }
     windows.has("Old/Deep/Deeper/Letter.txt", "one");
+}
+
+#[test]
+fn windows_frees_no_space_before_a_change_is_safe() {
+    let server = TestServer::empty().unwrap();
+    for number in 0..5 {
+        server.control.write(&format!("/Letter {number}.txt"), "one");
+    }
+    let windows = Windows::new(server);
+    // What Windows does by itself when the disk is full, at once after a program has added something.
+    let script = r#"
+        Add-Type -Name Cloud -Namespace Win -MemberDefinition '[DllImport("cldapi.dll")]
+            public static extern int CfDehydratePlaceholder(IntPtr file, long start, long size, int how, IntPtr later);'
+        foreach ($number in 0..4) {
+            $path = Join-Path $env:FOLDER "Letter $number.txt"
+            [IO.File]::ReadAllText($path) | Out-Null
+            [IO.File]::AppendAllText($path, " and more")
+            $file = [IO.File]::Open($path, "Open", "ReadWrite", "None")
+            "{0:x}" -f [Win.Cloud]::CfDehydratePlaceholder($file.SafeFileHandle.DangerousGetHandle(), 0, -1, 0, 0)
+            $file.Close()
+        }"#;
+    let mut powershell = Command::new("powershell");
+    let output = powershell.args(["-NoProfile", "-Command", script]).env("FOLDER", &windows.folder).output().unwrap();
+    println!("    {output:?}");
+    assert!(output.status.success());
+    for number in 0..5 {
+        let name = format!("Letter {number}.txt");
+        windows.has(&name, "one and more");
+        soon("the whole file is on the server", 20, || windows.there(&format!("/{name}"), "one and more"));
+    }
 }
 
 #[test]

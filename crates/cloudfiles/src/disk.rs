@@ -111,7 +111,8 @@ pub struct Found {
     pub folder: bool,
     /// Nothing for an entry that Mountli does not know yet.
     pub note: Option<Note>,
-    /// Nobody has changed it since Mountli said that both sides are the same.
+    /// What Windows believes: that nobody has changed it since Mountli said that both sides are the same. It does not
+    /// notice when a program only adds something at the end, so [`Found::changed`] does not rely on it.
     pub in_sync: bool,
     /// All of its content is here. For a folder: all of its names.
     pub whole: bool,
@@ -121,6 +122,16 @@ pub struct Found {
     pub size: u64,
     pub modified: SystemTime,
     pub usn: i64,
+}
+
+impl Found {
+    /// Whether programs have changed the content of this file since it was as the note says.
+    pub fn changed(&self, base: &Note) -> bool {
+        let other_time = base.modified != 0 && millis(self.modified) != base.modified;
+        let touched = other_time || self.size != base.size || (self.written && !self.in_sync);
+        // Without content, only something like the time was changed.
+        touched && (self.whole || self.written || self.size != base.size)
+    }
 }
 
 /// `None` if there is nothing, or something that is no file and no folder, such as a link.
@@ -251,7 +262,7 @@ fn alone(path: &Path, folder: bool) -> io::Result<Placeholder> {
 /// entry after `usn`.
 pub fn agree(path: &Path, folder: bool, note: &Note, usn: i64) -> io::Result<bool> {
     let mut entry = alone(path, folder)?;
-    let same = folder || native::usn(&entry)? == usn;
+    let same = folder || native::as_file(&entry, |file| file.usn().map_err(plain))? == usn;
     let blob = note.write();
     if entry.info().map_err(plain)?.is_none() {
         let options = ConvertOptions::default().blob(blob);
@@ -269,20 +280,20 @@ pub fn remember(path: &Path, folder: bool, note: &Note) -> io::Result<()> {
     Ok(())
 }
 
-/// The server has another version. Fails if somebody has changed the file here.
-pub fn renew(path: &Path, note: &Note, item: &Item, read_only: bool) -> io::Result<()> {
+/// The server has another version. Fails if somebody has changed the file here after it was `found`.
+pub fn renew(path: &Path, found: &Found, note: &Note, item: &Item, read_only: bool) -> io::Result<()> {
     let blob = note.write();
     let options = UpdateOptions::default().metadata(metadata(item, read_only)).blob(&blob);
-    empty(path, options.mark_in_sync())
+    empty(path, found, options.mark_in_sync())
 }
 
-/// Takes the content away. Fails if somebody has changed the file here.
-pub fn free(path: &Path) -> io::Result<()> {
-    empty(path, UpdateOptions::default())?;
+/// Takes the content away. Fails if somebody has changed the file here after it was `found`.
+pub fn free(path: &Path, found: &Found) -> io::Result<()> {
+    empty(path, found, UpdateOptions::default())?;
     pin(path, false, PinState::Unspecified)
 }
 
-fn empty(path: &Path, options: UpdateOptions<'_>) -> io::Result<()> {
+fn empty(path: &Path, found: &Found, options: UpdateOptions<'_>) -> io::Result<()> {
     let info = alone(path, false)?.info().map_err(plain)?;
     // Windows never takes the content away from a file that should always be here.
     let pinned = info.is_some_and(|info| matches!(info.pin_state(), PinState::Pinned));
@@ -290,6 +301,11 @@ fn empty(path: &Path, options: UpdateOptions<'_>) -> io::Result<()> {
         pin(path, false, PinState::Unspecified)?;
     }
     let emptied = alone(path, false).and_then(|mut entry| {
+        // As long as this is open, nobody writes.
+        let about = native::as_file(&entry, File::metadata)?;
+        if about.file_size() != found.size || about.modified()? != found.modified {
+            return Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION));
+        }
         entry.update(options.update_if_in_sync().dehydrate(), None).map_err(plain)?;
         Ok(())
     });

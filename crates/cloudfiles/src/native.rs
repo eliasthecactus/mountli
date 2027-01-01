@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cloud_filter::{ext::FileExt, placeholder::Placeholder};
+use cloud_filter::placeholder::Placeholder;
 use windows::{
     Win32::{
         Foundation::HANDLE,
@@ -48,10 +48,10 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(disk::plain)
 }
 
-/// The number that Windows gives to every change of a file.
-pub fn usn(placeholder: &Placeholder) -> io::Result<i64> {
+/// The same file for the functions of the standard library.
+pub fn as_file<T>(placeholder: &Placeholder, ask: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
     let handle = placeholder.win32_handle().map_err(disk::plain)?;
     // SAFETY: the handle stays open until the end of this function, and `ManuallyDrop` leaves closing it to its owner.
     let file = ManuallyDrop::new(unsafe { File::from_raw_handle(handle.as_raw_handle()) });
-    file.usn().map_err(disk::plain)
+    ask(&file)
 }

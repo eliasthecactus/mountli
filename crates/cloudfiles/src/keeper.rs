@@ -422,14 +422,7 @@ impl Keeper {
         let note = Note { edition: item.edition, size: found.size, modified: millis(found.modified), ..base.clone() };
         // Mountli has it already, and was ended before it could say so in the entry.
         let taken = newer && found.whole && same_content(found, &item);
-        let other_time = base.modified != 0 && note.modified != base.modified;
-        let touched = other_time || note.size != base.size || (found.written && !found.in_sync);
-        // Without content, only something like the time was changed.
-        let content = found.whole || found.written || note.size != base.size;
-        let changed = touched && content && !taken;
-        if changed && found.in_sync {
-            tracing::debug!("Windows has not noticed that a file was changed");
-        }
+        let changed = found.changed(base) && !taken;
         if changed && read_only {
             return Ok((item, None));
         }
@@ -466,7 +459,7 @@ impl Keeper {
             note
         } else {
             let note = Note { size: item.size, modified: millis(item.modified), ..note };
-            disk::renew(&path, &note, &item, read_only)?;
+            disk::renew(&path, found, &note, &item, read_only)?;
             found.whole = false;
             tracing::debug!("a file has a newer version");
             if matches!(found.pin, PinState::Pinned) {
@@ -581,8 +574,8 @@ impl Keeper {
     /// came back from somewhere else.
     fn orphan(&mut self, entry: Entry, known: bool) -> Result<()> {
         let id = entry.found.note.as_ref().map(|note| note.id);
-        let untouched = entry.found.in_sync || !entry.found.whole;
-        if untouched && (known || (!entry.found.whole && !entry.found.folder)) {
+        let changed = entry.found.note.as_ref().is_some_and(|note| !entry.found.folder && entry.found.changed(note));
+        if !changed && (known || (!entry.found.whole && !entry.found.folder)) {
             let absent = |id: u64| matches!(self.files.there(id), Err(Error::Absent));
             if self.sweep(&entry.path, &entry.found, &absent)? {
                 tracing::debug!("something is not on the server any more");
@@ -839,7 +832,7 @@ impl Keeper {
         if matches!(found.pin, PinState::Unpinned) {
             // The next program that reads the file brings its content back, and then it may stay.
             if !item.folder && found.whole && item.size > 0 {
-                disk::free(&path)?;
+                disk::free(&path, found)?;
             } else {
                 disk::pin(&path, item.folder, PinState::Unspecified)?;
             }
@@ -904,7 +897,9 @@ impl Keeper {
             let (Some(seen), Some(path)) = (self.seen(id), self.path(id)) else { continue };
             let path = self.shared.at(&path);
             let freed = match disk::look(&path) {
-                Ok(Some(found)) if !seen.folder && found.whole && found.in_sync && found.size > 0 => disk::free(&path),
+                Ok(Some(found)) if !seen.folder && found.whole && found.size > 0 && !found.changed(&seen.note) => {
+                    disk::free(&path, &found)
+                }
                 Ok(Some(found)) if matches!(found.pin, PinState::Pinned) => {
                     disk::pin(&path, seen.folder, PinState::Unspecified)
                 }
@@ -1081,9 +1076,8 @@ impl Keeper {
 
 /// See [`Keeper::sweep`].
 pub fn sweep(path: &Path, found: &Found, may: &dyn Fn(u64) -> bool) -> io::Result<bool> {
-    let untouched = found.in_sync || !found.whole;
-    let Some(note) = found.note.as_ref().filter(|_| untouched || found.folder) else { return Ok(false) };
-    if !may(note.id) {
+    let Some(note) = &found.note else { return Ok(false) };
+    if (!found.folder && found.changed(note)) || !may(note.id) {
         return Ok(false);
     }
     if !found.folder {

@@ -41,7 +41,7 @@ Choose **WebDAV** and enter the full address of the folder. Mountli tries the lo
 | How a file is replaced | By the server itself, which never shows half a file | Written under a hidden name that starts with `.mountli-`, then moved into place |
 | Time of the change | Kept, `X-OC-Mtime` | If the server supports it |
 | Moving and renaming | One step, and it stays the same file with its history and shares | One step |
-| Free space | Shown | If the server says it |
+| Free space | Shown if the account has a limit | If the server says it |
 
 A big file goes to the server as one request. If the connection breaks, it starts again from the beginning. Sending in pieces that continue comes later.
 

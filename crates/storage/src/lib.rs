@@ -13,12 +13,14 @@ mod items;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;
+mod properties;
 mod reader;
 mod sftp;
 mod smb;
 mod speed;
 mod target;
 mod upload;
+mod vault;
 mod versions;
 
 use std::{
@@ -31,8 +33,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
 pub use mark::Mark;
@@ -58,6 +61,9 @@ const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 pub const AWAY: &str = ".mountli-away-";
 /// Whoever moved it away does not come back. After this time everybody sees it again.
 const LOST: Duration = Duration::from_secs(60 * 60);
+
+/// The secret with the password of an encrypted folder, and the option that says that it is one.
+pub const VAULT: &str = "vault";
 
 /// A file on its way from the server.
 pub type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
@@ -111,7 +117,7 @@ pub enum Guard {
 }
 
 /// Room on the server, in bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
     pub free: u64,
     pub total: u64,
@@ -123,6 +129,8 @@ enum Service {
     Sftp(Box<sftp::Sftp>),
     Ftp(Box<ftp::Ftp>),
     Smb(Box<smb::Smb>),
+    /// On top of one of the others.
+    Vault(Box<vault::Vault>),
 }
 
 /// Calls the same function of whatever service it is.
@@ -133,6 +141,7 @@ macro_rules! service {
             Service::Sftp(service) => service.$name($($argument),*).await,
             Service::Ftp(service) => service.$name($($argument),*).await,
             Service::Smb(service) => service.$name($($argument),*).await,
+            Service::Vault(service) => service.$name($($argument),*).await,
         }
     };
 }
@@ -164,19 +173,36 @@ impl Storage {
             Provider::Smb => Service::Smb(Box::new(smb::Smb::new(target, secrets)?)),
             _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
-        Ok(Self {
-            service: Arc::new(service),
-            gone: Arc::default(),
-            abandoned: Arc::default(),
-            speed: access.speed.clone(),
-        })
+        let storage = Self::on(service, access.speed.clone());
+        // The option stays when the password gets lost. Without it, the encrypted names would suddenly look like the
+        // files of this person.
+        if secrets.get(VAULT).is_empty() && target.get(VAULT).is_empty() {
+            return Ok(storage);
+        }
+        // The storage below keeps to the limit, with what really goes to the server. Twice would be half as fast.
+        let vault = vault::Vault::new(storage, secrets.get(VAULT));
+        Ok(Self::on(Service::Vault(Box::new(vault)), Speed::default()))
+    }
+
+    fn on(service: Service, speed: Speed) -> Self {
+        Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default(), speed }
+    }
+
+    /// Turns an empty folder into an encrypted one, with the password that belongs to this storage.
+    pub async fn create_vault(&self) -> Result<()> {
+        self.rested()?;
+        match self.service.as_ref() {
+            Service::Vault(vault) => self.remember(vault.create().await),
+            _ => Err(Error::Password),
+        }
     }
 
     /// Whether a folder moves in one step, with everything in it. Without real folders, every file has to move.
     pub fn moves_folders(&self) -> bool {
         match self.service.as_ref() {
             Service::Dal(service) => service.moves_folders(),
-            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) => true,
+            // Only the entry of the folder moves, and never its content.
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Vault(_) => true,
         }
     }
 
@@ -184,6 +210,7 @@ impl Storage {
         match self.service.as_ref() {
             Service::Dal(service) => service.guard(),
             Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) => Guard::Look,
+            Service::Vault(vault) => vault.guard(),
         }
     }
 
@@ -259,11 +286,14 @@ impl Storage {
 
     /// `None` if the server does not say it.
     pub async fn space(&self) -> Result<Option<Space>> {
-        match self.service.as_ref() {
+        self.rested()?;
+        self.remember(match self.service.as_ref() {
+            Service::Dal(service) => service.space().await,
             Service::Sftp(service) => service.space().await,
             Service::Smb(service) => service.space().await,
-            Service::Dal(_) | Service::Ftp(_) => Ok(None),
-        }
+            Service::Vault(vault) => vault.space().await,
+            Service::Ftp(_) => Ok(None),
+        })
     }
 
     /// Removes unfinished files that were seen while listing and that nobody works on any more.
@@ -271,6 +301,9 @@ impl Storage {
         let found = std::mem::take(&mut *self.abandoned.lock().unwrap_or_else(PoisonError::into_inner));
         for path in found {
             let _ = service!(self, delete_file(&path, None));
+        }
+        if let Service::Vault(vault) = self.service.as_ref() {
+            vault.sweep().await;
         }
     }
 
@@ -291,7 +324,7 @@ impl Storage {
 
     /// A part of a file, piece by piece as it arrives. With a mark, only from this version.
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
-        Ok(self.slowed(service!(self, stream(file, range.clone(), mark))?))
+        self.part(file, range, mark, None).await
     }
 
     /// Keeps to the limit for everything that comes from the servers.
@@ -311,14 +344,64 @@ impl Storage {
     /// Earlier versions of a file that the server has kept, the newest first. The one from now is not in the list.
     pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
         self.rested()?;
-        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
-        self.remember(service.versions(file).await)
+        let answer = match self.service.as_ref() {
+            Service::Dal(service) => service.versions(file).await,
+            Service::Vault(service) => service.versions(file).await,
+            _ => Err(versions::none()),
+        };
+        self.remember(answer)
     }
 
     /// The content of one of them.
     pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
-        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
-        Ok(self.slowed(service.version(file, version).await?))
+        let pieces = match self.service.as_ref() {
+            Service::Dal(service) => service.version(file, version).await,
+            Service::Vault(service) => service.version(file, version).await,
+            _ => Err(versions::none()),
+        };
+        Ok(self.slowed(pieces?))
+    }
+
+    /// The same for somebody who knows the size of the file.
+    async fn part(&self, file: &str, range: Range<u64>, mark: Option<&Mark>, size: Option<u64>) -> Result<Pieces> {
+        let pieces = match self.service.as_ref() {
+            Service::Dal(service) => service.stream(file, range, mark).await,
+            Service::Sftp(service) => service.stream(file, range, mark).await,
+            Service::Ftp(service) => service.stream(file, range, mark).await,
+            Service::Smb(service) => service.stream(file, range, mark).await,
+            Service::Vault(service) => service.stream(file, range, mark, size).await,
+        };
+        Ok(self.slowed(pieces?))
+    }
+
+    /// A whole file that should have no more than `limit` bytes.
+    async fn small(&self, file: &str, limit: u64) -> Result<Bytes> {
+        self.rested()?;
+        let answer = match self.small_once(file, limit).await {
+            Err(Error::Unreachable(_)) => self.small_once(file, limit).await,
+            answer => answer,
+        };
+        self.remember(answer)
+    }
+
+    async fn small_once(&self, file: &str, limit: u64) -> Result<Bytes> {
+        let mut pieces = match self.service.as_ref() {
+            Service::Dal(service) => service.whole(file).await?,
+            // This one stops at the end of the file by itself.
+            Service::Sftp(service) => service.stream(file, 0..limit + 1, None).await?,
+            _ => {
+                let size = self.look(file, false).await?.size;
+                self.stream(file, 0..size.min(limit + 1), None).await?
+            }
+        };
+        let mut content = BytesMut::new();
+        while let Some(piece) = pieces.next().await {
+            content.extend_from_slice(&piece?);
+            if content.len() as u64 > limit {
+                return Err(Error::Damaged);
+            }
+        }
+        Ok(content.freeze())
     }
 
     /// For a program that jumps around in a file. See [`Reader`].

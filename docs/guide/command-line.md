@@ -37,6 +37,8 @@ Mountli tries the location before it adds it. For an SFTP server that it does no
 |---|---|
 | `--browser` | Sign in with the browser |
 | `key=~/.ssh/id_ed25519` | For SFTP: reads the key from this file. The password is then the one of the key. |
+| `--vault open` | The folder is [encrypted](/storage/encrypted). Mountli asks for its password as well, or takes it from the variable `MOUNTLI_VAULT_PASSWORD`. |
+| `--vault create` | Makes an encrypted folder out of an empty one |
 | `--read-only` | Never change anything on the server |
 | `--untested` | Add it without trying whether it works |
 

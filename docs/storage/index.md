@@ -22,7 +22,7 @@ Mountli speaks the languages of storage. Most services use one of them, so the f
 | [Koofr](./more#koofr) | Email address, app password | Not yet |
 | [pCloud](./more#pcloud) | Email address, password | Not yet |
 | [OneDrive, Google Drive, Dropbox](./cloud-accounts) | Your account | Not yet |
-| [Encrypted folders](./encrypted) | A password. Works over all of the above | Release 0.5 |
+| [Encrypted folders](./encrypted) | A password. Works over all of the above | Yes, in the format of Cryptomator |
 
 “Tried with” means that [the same tests](/develop/providers#the-tests) run against this server with every change. **“Not yet” means that it is built, but nobody has used it with a real account.** Begin there with a folder that you could lose, and [say how it went](https://github.com/eliasthecactus/mountli/issues).
 

@@ -56,9 +56,7 @@ impl From<mountli_storage::Error> for Problem {
             Error::Login => Self::Login,
             Error::Refused(_) | Error::Exists | Error::Full => Self::Refused,
             Error::Here(why) => Self::Here(why),
-            error @ (Error::Changed | Error::Unreachable(_) | Error::Address(_) | Error::Fingerprint(_)) => {
-                Self::Unreachable(error.to_string())
-            }
+            error => Self::Unreachable(error.to_string()),
         }
     }
 }

@@ -52,6 +52,15 @@ const folder: Field = {
   example: "/photos",
   optional: true,
 };
+/** Every storage can hold a folder that is encrypted. The option with the same name only says that it is one. */
+const vault: Field = {
+  name: "vaultPassword",
+  as: "vault",
+  label: "Password of the encrypted folder",
+  hint: "Only for a folder that is encrypted with Cryptomator, or that should be. Choose an empty folder for a new one.",
+  secret: true,
+  optional: true,
+};
 const port = (usual: string): Field => ({ name: "port", label: "Port", example: usual, optional: true });
 const bucket: Field = { name: "bucket", label: "Bucket" };
 const access: Field[] = [
@@ -97,7 +106,7 @@ const s3 = (id: string, name: string, address: string, regions: string, extra?: 
   ...extra,
 });
 
-export const choices: Choice[] = [
+const plainChoices: Choice[] = [
   {
     id: "sftp",
     name: "SFTP (SSH)",
@@ -410,6 +419,8 @@ export const choices: Choice[] = [
   },
 ];
 
+export const choices: Choice[] = plainChoices.map((each) => ({ ...each, fields: [...each.fields, vault] }));
+
 const byId = new Map(choices.map((choice) => [choice.id, choice]));
 /** For changing a location: the choice that shows everything as it is stored. */
 const plain: Partial<Record<Provider, string>> = { s3: "minio" };
@@ -427,7 +438,7 @@ export function kindOf(provider: Provider, options: Record<string, string>): str
 export const needed = (chosen: Choice, byHand: boolean, known: Provider[]): Field[] =>
   chosen.fields.filter((field) => !(field.byHand && !byHand) && !(field.ownApp && known.includes(chosen.provider)));
 
-const inside = ["folder", "share", "bucket", "container", "library", "fingerprint", "preset"];
+const inside = ["folder", "share", "bucket", "container", "library", "fingerprint", "preset", "vault"];
 
 /** Whether a stored login still fits. The engine decides the same way and never sends it to another server. */
 export function keepsLogin(old: Record<string, string>, typed: Record<string, string>, chosen: Choice): boolean {

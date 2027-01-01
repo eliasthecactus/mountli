@@ -2,9 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use mountli_storage::{Access, Error, Expect, Progress, Provider, Secrets, Source, Speed, Storage, Target};
+use mountli_storage::{Access, Error, Expect, Progress, Provider, Secrets, Source, Space, Speed, Storage, Target};
 use mountli_testserver::{
-    TestServer,
+    Fault, TestServer,
     content::{self, BIG, BIG_SIZE, MANY, MANY_COUNT, ODD},
 };
 
@@ -92,6 +92,17 @@ async fn a_silent_server_is_an_error_and_not_a_wait_without_end() {
     assert_eq!(file.read(far..far + 1_000).await.unwrap(), expected(BIG, far, 1_000));
 }
 
+/// A small server at home can need this long for a tiny file when it is busy.
+#[tokio::test]
+async fn a_busy_server_gets_more_time_for_a_change() {
+    let server = TestServer::empty().unwrap();
+    let storage = connect(&server);
+    server.control.fail([Fault::Busy(Duration::from_secs(20))]);
+    let start = Instant::now();
+    storage.create_folder("/New").await.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(20));
+}
+
 #[tokio::test]
 async fn both_directions_keep_to_their_limit() {
     let server = TestServer::empty().unwrap();
@@ -116,4 +127,13 @@ async fn both_directions_keep_to_their_limit() {
     let read = storage.open("/Slow.bin", 2 << 20, None).read(0..2 << 20).await.unwrap();
     assert!(read == content && start.elapsed() > Duration::from_millis(600), "{:?}", start.elapsed());
     assert!(send("/Fast.bin").await < slow, "the limit for the other direction does not count");
+}
+
+#[tokio::test]
+async fn the_room_is_only_known_if_the_server_says_it() {
+    let server = TestServer::local().unwrap();
+    let storage = connect(&server);
+    assert_eq!(storage.space().await, Ok(None));
+    server.control.limit(70, 30);
+    assert_eq!(storage.space().await, Ok(Some(Space { free: 70, total: 100 })));
 }

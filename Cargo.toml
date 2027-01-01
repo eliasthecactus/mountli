@@ -15,6 +15,7 @@ publish = false
 mountli-apple = { path = "crates/apple" }
 mountli-engine = { path = "crates/engine" }
 mountli-cloudfiles = { path = "crates/cloudfiles" }
+mountli-ffi = { path = "crates/ffi" }
 mountli-files = { path = "crates/files" }
 mountli-fuse = { path = "crates/fuse" }
 mountli-storage = { path = "crates/storage" }

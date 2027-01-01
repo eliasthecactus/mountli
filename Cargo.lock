@@ -3203,6 +3203,7 @@ name = "mountli-app"
 version = "0.1.0"
 dependencies = [
  "mountli-engine",
+ "mountli-ffi",
  "mountli-system",
  "serde_json",
  "tauri",
@@ -3265,8 +3266,12 @@ name = "mountli-ffi"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "mountli-engine",
+ "mountli-files",
  "mountli-storage",
+ "mountli-system",
  "mountli-testserver",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.28",
  "tokio",

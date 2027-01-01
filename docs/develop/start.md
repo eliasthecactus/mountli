@@ -57,10 +57,12 @@ You need Android Studio with the SDK and the NDK, and the variables `ANDROID_HOM
 
 ```bash
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
-npm run tauri android init
+scripts/android-app.sh
 npm run icons
 npm run tauri android dev
 ```
+
+The script makes the project for Android and puts the [documents provider](/systems/android) from `android/files` into it. Run it again after a change in `crates/ffi`.
 
 ## The icon
 

@@ -1,5 +1,6 @@
 //! What the engine needs from each system: a way to show folders, and a safe for the key of the vault.
 
+pub mod documents;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -7,7 +8,10 @@ mod mac;
 #[cfg(target_os = "ios")]
 mod phone;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Once, PoisonError},
+};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use keyring::{Entry, Error};
@@ -27,7 +31,35 @@ pub fn open(data: &Path) -> Result<Engine> {
     Engine::open(data, system(data), safe(data))
 }
 
-/// The same without folders, to look at what is there.
+/// The one engine of this process, for a window and a system that do not know which of them comes first. Everybody names
+/// the same folder. Nothing is shown before [`started`].
+pub fn shared(data: &Path) -> Result<Arc<Engine>> {
+    static ENGINE: Mutex<Option<(PathBuf, Arc<Engine>)>> = Mutex::new(None);
+    let mut shared = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((folder, engine)) = &*shared {
+        return if folder == data { Ok(engine.clone()) } else { Err(mountli_engine::Error::InUse) };
+    }
+    let engine = open(data)?;
+    // On a phone, an app that is not in front sleeps and hears no browser.
+    let phone = cfg!(any(target_os = "ios", target_os = "android"));
+    let engine = Arc::new(if phone { engine } else { engine.with_browser() });
+    *shared = Some((data.to_owned(), engine.clone()));
+    Ok(engine)
+}
+
+/// The same, with all its locations. The system may ask for a password first, so this can take a while.
+pub fn started(data: &Path) -> Result<Arc<Engine>> {
+    static START: Once = Once::new();
+    let engine = shared(data)?;
+    START.call_once(|| {
+        if let Err(error) = engine.start() {
+            tracing::error!("the locations cannot start: {}", error.code());
+        }
+    });
+    Ok(engine)
+}
+
+/// The same as [`open`] without folders, to look at what is there.
 pub fn look(data: &Path) -> Result<Engine> {
     Engine::open(data, Box::new(Nothing), safe(data))
 }
@@ -42,7 +74,9 @@ fn system(data: &Path) -> Box<dyn System> {
     }
     #[cfg(target_os = "ios")]
     return Box::new(phone::Phone);
-    #[cfg(not(any(target_os = "linux", target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    return Box::new(documents::DOCUMENTS.clone());
+    #[cfg(not(any(target_os = "linux", target_os = "ios", target_os = "android")))]
     Box::new(Nothing)
 }
 

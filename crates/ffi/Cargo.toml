@@ -20,12 +20,18 @@ required-features = ["bindings"]
 [features]
 # The program that writes the Swift and Kotlin side.
 bindings = ["uniffi/cli"]
+# The engine with everything in it, for the documents provider of Android.
+device = ["dep:mountli-engine", "dep:mountli-files", "dep:mountli-system", "dep:serde_json"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false }
+mountli-engine = { workspace = true, optional = true }
+mountli-files = { workspace = true, optional = true }
 mountli-storage.workspace = true
+mountli-system = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror = "2"
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 uniffi = "0.33"
 
 [dev-dependencies]

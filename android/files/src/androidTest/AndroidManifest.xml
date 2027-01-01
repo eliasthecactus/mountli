@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The test server runs on the computer next to the emulator and speaks plain HTTP. -->
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <!-- Everything that the engine belongs to gets a process of its own here, so that a test can end it. -->
+        <provider
+            android:name="ch.benavo.mountli.files.FilesProvider"
+            android:process=":files" />
+        <service
+            android:name="ch.benavo.mountli.files.SendJob"
+            android:process=":files" />
+        <provider
+            android:name="ch.benavo.mountli.files.EngineCalls"
+            android:authorities="${applicationId}.calls"
+            android:exported="false"
+            android:process=":files" />
+    </application>
 </manifest>

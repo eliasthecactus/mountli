@@ -1,17 +1,27 @@
 # Android
 
-<Status is="planned" in="0.2" />
+<Status is="planned" in="0.2">
 
-Your locations appear in the file picker of the system, wherever an app lets you open or save a document, and in the **Files** app.
+It already works in the app that you [build yourself](/develop/start#on-android).
+
+</Status>
+
+Your locations appear in the file picker of the system, wherever an app lets you open or save a document, and in the **Files** app. You can read and write there, unless a location is read only.
 
 ## How it works
 
 Mountli is a [documents provider](https://developer.android.com/guide/topics/providers/create-document-provider), the way in that Android offers for storage. Open the menu of the file picker, and your locations are listed next to **Downloads**.
 
-- Large files are read [piece by piece](https://developer.android.com/reference/android/os/storage/StorageManager), so a video can start before all of it has arrived.
-- Uploads run as a system job. They continue when you leave the app and wait for Wi-Fi, if you want.
+- Large files are read [piece by piece](https://developer.android.com/reference/android/os/storage/StorageManager), so a video can start before all of it has arrived. An app can also change a part of a file.
+- What an app saves is on your device first, and you can go on without a network. A system job brings it to the server, also when you leave the app, when Android ends it, and after a restart of the device. It waits for a network, which can be Wi-Fi or mobile data.
+- A file stays the same one when you rename or move it. An app that has opened it before finds it again.
 
 ## What to know
 
 - Some apps, mostly older ones, insist on a path such as `/sdcard/…`. They cannot see your locations. Android offers no other way without root.
+- A file that an app creates gets a number if its name is taken, for example `Letter (1).txt`.
+- An app can write a file anew, change a part of it or add something at its end. It cannot make an open file shorter, because Android has no way for that here.
+- Within a location, moving is one step on the server. Between two locations, the **Files** app copies and then deletes.
+- Search and recent files are not there yet.
+- Mountli trusts the certificates of Android. A certificate that you have added yourself does not count.
 - Mountli contains nothing from Google Play Services. It works on devices without Google, too.

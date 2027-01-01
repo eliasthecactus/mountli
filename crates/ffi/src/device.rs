@@ -1,0 +1,652 @@
+//! For the documents provider of Android, which lives in the same process as the app: the engine with all its
+//! locations, their files, and what happens to them.
+//!
+//! A file is known by its location and its number in there. The number stays the same when the file gets another name.
+
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{
+        Arc, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use futures_util::FutureExt;
+use mountli_engine::{Engine, Provider};
+use mountli_files::{Change, Files, Handle, Link};
+use mountli_storage::Error;
+use mountli_system::documents::{DOCUMENTS, Documents, News, Place};
+use tokio::{
+    sync::broadcast::{
+        Receiver,
+        error::{RecvError, TryRecvError},
+    },
+    time::timeout,
+};
+
+/// Android ends an app that keeps the Files app waiting for 20 seconds.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+/// If nothing moves for this long, there is no use in waiting any longer.
+const STILL: Duration = Duration::from_secs(60);
+
+/// These texts end up in the log of other programs, so they say nothing about files and servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum Failure {
+    #[error("There is no such file, folder or location.")]
+    Absent,
+    #[error("Something with this name already exists.")]
+    Exists,
+    #[error("The storage is full.")]
+    Full,
+    #[error("This cannot be changed here.")]
+    Denied,
+    #[error("The server does not accept the login.")]
+    Login,
+    #[error("The server is not reachable.")]
+    Unreachable,
+    #[error("Mountli has a problem on this device.")]
+    Here,
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Absent => Self::Absent,
+            Error::Exists => Self::Exists,
+            Error::Full => Self::Full,
+            Error::Refused(_) => Self::Denied,
+            Error::Login | Error::Fingerprint(_) => Self::Login,
+            Error::Changed | Error::Unreachable(_) | Error::Address(_) => Self::Unreachable,
+            Error::Here(_) => Self::Here,
+        }
+    }
+}
+
+impl From<mountli_engine::Error> for Failure {
+    fn from(error: mountli_engine::Error) -> Self {
+        match error {
+            mountli_engine::Error::Storage(error) => error.into(),
+            mountli_engine::Error::Unknown => Self::Absent,
+            _ => Self::Here,
+        }
+    }
+}
+
+type Result<T, E = Failure> = std::result::Result<T, E>;
+
+/// A location, as an entry in a list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Root {
+    pub location: String,
+    pub name: String,
+    /// What kind of storage it is, such as "WebDAV".
+    pub service: String,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Document {
+    pub id: u64,
+    pub name: String,
+    pub folder: bool,
+    pub size: u64,
+    pub modified: SystemTime,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Listing {
+    pub documents: Vec<Document>,
+    /// The server has not answered yet. [`Observer::folder`] says when it is time to ask again.
+    pub loading: bool,
+}
+
+/// Hears what happens to files and locations, on a thread of its own.
+#[uniffi::export(callback_interface)]
+pub trait Observer: Send + Sync {
+    /// There are other locations than before.
+    fn locations(&self);
+    /// A folder has other entries. Without a folder, anything in this location may be different.
+    fn folder(&self, location: String, folder: Option<u64>);
+    /// The server does not have everything yet.
+    fn waiting(&self);
+}
+
+/// The engine of this app. The window uses the same one.
+#[derive(uniffi::Object)]
+pub struct Device {
+    engine: Arc<Engine>,
+    documents: Documents,
+    next: AtomicU64,
+}
+
+#[uniffi::export]
+impl Device {
+    /// Waits until all locations are there.
+    #[uniffi::constructor]
+    pub fn open(data: String, observer: Box<dyn Observer>) -> Result<Arc<Self>> {
+        let news = DOCUMENTS.news();
+        let engine = mountli_system::started(Path::new(&data))?;
+        Ok(Self::with(engine, DOCUMENTS.clone(), news, observer))
+    }
+
+    /// The way in that the window uses as well, with parameters and answer in JSON.
+    pub fn call(&self, name: String, params: String) -> Result<String> {
+        let params = serde_json::from_str(&params).map_err(|_| Failure::Here)?;
+        Ok(self.engine.call(&name, params)?.to_string())
+    }
+
+    pub fn roots(&self) -> Result<Vec<Root>> {
+        let known = self.engine.overview()?.locations;
+        let service = |id: &str| known.iter().find(|known| known.id == id).map_or("", |known| service(known.provider));
+        let root = |place: Arc<Place>| Root {
+            location: place.id.clone(),
+            name: place.name.clone(),
+            service: service(&place.id).to_owned(),
+            read_only: place.read_only,
+        };
+        Ok(self.documents.all().into_iter().map(root).collect())
+    }
+
+    /// The folder that holds everything in a location.
+    pub fn top(&self) -> u64 {
+        Files::ROOT
+    }
+
+    pub fn about(&self, location: String, id: u64) -> Result<Document> {
+        document(&*self.place(&location)?, id)
+    }
+
+    pub fn list(&self, location: String, folder: u64) -> Result<Listing> {
+        let place = self.place(&location)?;
+        let files = place.files.clone();
+        let mut asked = place.runtime.spawn(async move { files.list(folder).await });
+        let Ok(answer) = place.runtime.block_on(async { timeout(PATIENCE, &mut asked).await }) else {
+            let documents = self.documents.clone();
+            place.runtime.spawn(async move {
+                // Also worth telling if it did not work.
+                let _ = asked.await;
+                documents.tell(News::Inside(location, Some(Change::Name { parent: folder, name: String::new() })));
+            });
+            return Ok(Listing { documents: Vec::new(), loading: true });
+        };
+        let items = answer.map_err(|_| Failure::Here)??;
+        Ok(Listing { documents: items.into_iter().map(|item| describe(&place, item)).collect(), loading: false })
+    }
+
+    /// The way from the top of the location down to a file or folder, including both.
+    pub fn way(&self, location: String, id: u64) -> Result<Vec<u64>> {
+        let place = self.place(&location)?;
+        exists(&place.files, id)?;
+        let mut way = vec![id];
+        while let Some(at) = way.last().copied().filter(|at| *at != Files::ROOT) {
+            way.push(place.files.about(at)?.parent);
+        }
+        way.reverse();
+        Ok(way)
+    }
+
+    /// Creates an empty file or a folder. If the name is taken, it gets a number.
+    pub fn create(&self, location: String, parent: u64, name: String, folder: bool) -> Result<Document> {
+        let place = self.place(&location)?;
+        look(&place, parent)?;
+        let mut number = 0;
+        loop {
+            let name = numbered(&name, number);
+            let created = if folder {
+                place.files.create_folder(parent, &name).map(|item| item.id)
+            } else {
+                place.files.create_file(parent, &name).map(|handle| handle.id())
+            };
+            match created {
+                Err(Error::Exists) => number += 1,
+                created => return document(&place, created?),
+            }
+        }
+    }
+
+    pub fn rename(&self, location: String, id: u64, name: String) -> Result<()> {
+        let place = self.place(&location)?;
+        exists(&place.files, id)?;
+        let parent = place.files.about(id)?.parent;
+        look(&place, parent)?;
+        Ok(place.files.rename(id, parent, &name, false)?)
+    }
+
+    /// Puts something into another folder of the same location.
+    pub fn relocate(&self, location: String, id: u64, parent: u64) -> Result<()> {
+        let place = self.place(&location)?;
+        exists(&place.files, id)?;
+        let name = place.files.about(id)?.name;
+        look(&place, parent)?;
+        Ok(place.files.rename(id, parent, &name, false)?)
+    }
+
+    /// Deletes a file, or a folder with everything in it.
+    pub fn remove(&self, location: String, id: u64) -> Result<()> {
+        let place = self.place(&location)?;
+        exists(&place.files, id)?;
+        Ok(place.files.remove(id, true)?)
+    }
+
+    pub fn open_file(&self, location: String, id: u64, write: bool, empty: bool) -> Result<Arc<OpenDocument>> {
+        let place = self.place(&location)?;
+        exists(&place.files, id)?;
+        let handle = place.files.open_file(id, write)?;
+        if empty {
+            place.runtime.block_on(place.files.set_size(id, 0))?;
+        }
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        place.open.lock().unwrap_or_else(PoisonError::into_inner).insert(number, Arc::new(handle));
+        Ok(Arc::new(OpenDocument { place: Arc::downgrade(&place), number }))
+    }
+
+    /// Whether a server does not have everything yet, and nobody has to do anything about it.
+    pub fn waiting(&self) -> bool {
+        !self.left().is_empty()
+    }
+
+    /// Waits until the servers have everything, or until nothing moves any more. Says whether something is left.
+    pub fn finish(&self) -> bool {
+        for place in self.documents.all() {
+            if place.files.status().is_ok_and(|status| matches!(status.link, Link::Offline(_))) {
+                place.files.wake();
+            }
+        }
+        let (mut last, mut moved) = (Vec::new(), Instant::now());
+        loop {
+            let left = self.left();
+            if left.is_empty() {
+                return false;
+            }
+            if left != last {
+                (last, moved) = (left, Instant::now());
+            } else if moved.elapsed() >= STILL {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+impl Device {
+    fn with(engine: Arc<Engine>, documents: Documents, news: Receiver<News>, observer: Box<dyn Observer>) -> Arc<Self> {
+        let device = Arc::new(Self { engine, documents, next: AtomicU64::new(1) });
+        let listener = device.clone();
+        thread::spawn(move || listener.listen(news, &*observer));
+        device
+    }
+
+    fn place(&self, location: &str) -> Result<Arc<Place>> {
+        self.documents.get(location).ok_or(Failure::Absent)
+    }
+
+    /// Each location that has something to do for its server, and how far it is.
+    fn left(&self) -> Vec<(String, usize, u64, u64)> {
+        let left = |place: Arc<Place>| {
+            let answer = {
+                let _inside = place.runtime.enter();
+                place.files.finished().now_or_never()
+            };
+            match answer {
+                Some(Ok(())) => None,
+                // Somebody has to do something about this first.
+                Some(Err(error)) if !matches!(error, Error::Unreachable(_)) => None,
+                _ => {
+                    let status = place.files.status().ok()?;
+                    let sent = status.transfers.iter().map(|transfer| transfer.done).sum();
+                    Some((place.id.clone(), status.waiting_files, status.waiting_bytes, sent))
+                }
+            }
+        };
+        self.documents.all().into_iter().filter_map(left).collect()
+    }
+
+    /// Tells each thing only once, however often it has happened in the meantime.
+    fn listen(&self, mut news: Receiver<News>, observer: &dyn Observer) {
+        let mut places = false;
+        let mut folders = BTreeSet::new();
+        loop {
+            if std::mem::take(&mut places) {
+                observer.locations();
+            }
+            for (location, folder) in std::mem::take(&mut folders) {
+                observer.folder(location, folder);
+            }
+            if self.waiting() {
+                observer.waiting();
+            }
+            let mut next = news.blocking_recv().map_err(|error| matches!(error, RecvError::Lagged(_)));
+            // Where something happens, more follows, and then one answer is enough for all of it.
+            thread::sleep(Duration::from_millis(50));
+            loop {
+                match next {
+                    Ok(News::Places) => places = true,
+                    Ok(News::Inside(location, None)) => drop(folders.insert((location, None))),
+                    Ok(News::Inside(location, Some(Change::Name { parent, .. }))) => {
+                        folders.insert((location, Some(parent)));
+                    }
+                    Ok(News::Inside(location, Some(Change::Content { id }))) => {
+                        let item = self.place(&location).ok().and_then(|place| place.files.about(id).ok());
+                        folders.extend(item.map(|item| (location, Some(item.parent))));
+                    }
+                    Ok(News::Inside(_, Some(Change::Status))) => {}
+                    // Nobody knows what was missed.
+                    Err(true) => {
+                        places = true;
+                        folders.extend(self.documents.all().into_iter().map(|place| (place.id.clone(), None)));
+                    }
+                    Err(false) => return,
+                }
+                next = match news.try_recv() {
+                    Err(TryRecvError::Empty) => break,
+                    news => news.map_err(|error| matches!(error, TryRecvError::Lagged(_))),
+                };
+            }
+        }
+    }
+}
+
+/// A file that a program has open. It is closed when this is dropped, or when the location ends.
+#[derive(uniffi::Object)]
+pub struct OpenDocument {
+    place: Weak<Place>,
+    number: u64,
+}
+
+impl OpenDocument {
+    fn handle(&self) -> Result<(Arc<Place>, Arc<Handle>)> {
+        let place = self.place.upgrade().ok_or(Failure::Absent)?;
+        let handle = place.open.lock().unwrap_or_else(PoisonError::into_inner).get(&self.number).cloned();
+        Ok((place, handle.ok_or(Failure::Absent)?))
+    }
+}
+
+#[uniffi::export]
+impl OpenDocument {
+    pub fn size(&self) -> Result<u64> {
+        let (place, handle) = self.handle()?;
+        Ok(place.files.about(handle.id())?.size)
+    }
+
+    pub fn read(&self, offset: u64, count: u32) -> Result<Vec<u8>> {
+        let (place, handle) = self.handle()?;
+        Ok(place.runtime.block_on(place.files.read(&handle, offset..offset + u64::from(count)))?.to_vec())
+    }
+
+    pub fn write(&self, offset: u64, bytes: Vec<u8>) -> Result<()> {
+        let (place, handle) = self.handle()?;
+        Ok(place.runtime.block_on(place.files.write(&handle, offset, &bytes))?)
+    }
+
+    /// Everything that was written is on the disk of this device when this returns.
+    pub fn save(&self) -> Result<()> {
+        let (place, handle) = self.handle()?;
+        Ok(place.files.save(&handle)?)
+    }
+}
+
+impl Drop for OpenDocument {
+    fn drop(&mut self) {
+        if let Some(place) = self.place.upgrade() {
+            let handle = place.open.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.number);
+            // Writes down that the program is done, and that takes a moment.
+            drop(handle);
+        }
+    }
+}
+
+/// Finds out which names are taken on the server.
+fn look(place: &Place, folder: u64) -> Result<()> {
+    let listing = place.runtime.block_on(async { timeout(PATIENCE, place.files.list(folder)).await });
+    Ok(listing.map_err(|_| Failure::Unreachable)?.map(drop)?)
+}
+
+/// What was deleted here stays known until the server has heard about it, but not for anybody else.
+fn exists(files: &Files, id: u64) -> Result<()> {
+    Ok(files.path(id).map(drop)?)
+}
+
+fn document(place: &Place, id: u64) -> Result<Document> {
+    exists(&place.files, id)?;
+    Ok(describe(place, place.files.about(id)?))
+}
+
+fn describe(place: &Place, item: mountli_files::Item) -> Document {
+    Document {
+        id: item.id,
+        name: if item.id == Files::ROOT { place.name.clone() } else { item.name },
+        folder: item.folder,
+        size: item.size,
+        modified: item.modified,
+        read_only: place.read_only,
+    }
+}
+
+/// `Letter.txt` becomes `Letter (1).txt`.
+fn numbered(name: &str, number: u32) -> String {
+    match name.rfind('.') {
+        _ if number == 0 => name.to_owned(),
+        Some(dot) if dot > 0 => format!("{} ({number}){}", &name[..dot], &name[dot..]),
+        _ => format!("{name} ({number})"),
+    }
+}
+
+fn service(provider: Provider) -> &'static str {
+    match provider {
+        Provider::WebDav => "WebDAV",
+        Provider::Sftp => "SFTP",
+        Provider::Ftp => "FTP",
+        Provider::S3 => "S3",
+        Provider::Azure => "Azure Blob Storage",
+        Provider::Gcs => "Google Cloud Storage",
+        Provider::Swift => "OpenStack Swift",
+        Provider::Seafile => "Seafile",
+        Provider::Koofr => "Koofr",
+        Provider::PCloud => "pCloud",
+        Provider::Dropbox => "Dropbox",
+        Provider::GoogleDrive => "Google Drive",
+        Provider::OneDrive => "OneDrive",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use mountli_engine::vault::KeyFile;
+    use mountli_testserver::{TestServer, content::fill};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Writes down what it hears.
+    #[derive(Clone, Default)]
+    struct Notes(Arc<Mutex<Vec<String>>>);
+
+    impl Observer for Notes {
+        fn locations(&self) {
+            self.0.lock().unwrap().push("locations".to_owned());
+        }
+
+        fn folder(&self, _: String, folder: Option<u64>) {
+            self.0.lock().unwrap().push(format!("folder {folder:?}"));
+        }
+
+        fn waiting(&self) {
+            self.0.lock().unwrap().push("waiting".to_owned());
+        }
+    }
+
+    struct Phone {
+        device: Arc<Device>,
+        location: String,
+        notes: Notes,
+        _dir: TempDir,
+    }
+
+    fn phone(server: &TestServer, read_only: bool) -> Phone {
+        let (dir, documents, notes) = (tempfile::tempdir().unwrap(), Documents::default(), Notes::default());
+        let safe = Box::new(KeyFile(dir.path().join("vault.key")));
+        let engine = Engine::open(dir.path(), Box::new(documents.clone()), safe).unwrap();
+        engine.start().unwrap();
+        let news = documents.news();
+        let device = Device::with(Arc::new(engine), documents, news, Box::new(notes.clone()));
+        let options = json!({ "address": server.address() });
+        let form = json!({ "name": "Cloud", "provider": "webdav", "options": options, "readOnly": read_only });
+        let added = device.call("location.add".to_owned(), json!({ "form": form }).to_string()).unwrap();
+        let added: Value = serde_json::from_str(&added).unwrap();
+        let location = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        Phone { device, location, notes, _dir: dir }
+    }
+
+    impl Phone {
+        fn create(&self, parent: u64, name: &str, folder: bool) -> Result<Document> {
+            self.device.create(self.location.clone(), parent, name.to_owned(), folder)
+        }
+
+        fn find(&self, name: &str) -> Document {
+            let all = self.device.list(self.location.clone(), Files::ROOT).unwrap();
+            all.documents.into_iter().find(|document| document.name == name).unwrap()
+        }
+
+        fn open(&self, id: u64, write: bool, empty: bool) -> Result<Arc<OpenDocument>> {
+            self.device.open_file(self.location.clone(), id, write, empty)
+        }
+
+        fn pause(&self, paused: bool) {
+            let params = json!({ "id": self.location, "paused": paused }).to_string();
+            self.device.call("location.pause".to_owned(), params).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_a_program_does_arrives_on_the_server() {
+        let server = TestServer::empty().unwrap();
+        server.control.write("/Letter.txt", "hello");
+        let phone = phone(&server, false);
+        let (device, location) = (&phone.device, || phone.location.clone());
+        let root = Root { location: location(), name: "Cloud".into(), service: "WebDAV".into(), read_only: false };
+        assert_eq!(device.roots().unwrap(), [root]);
+
+        let second = phone.create(Files::ROOT, "Letter.txt", false).unwrap();
+        assert_eq!(second.name, "Letter (1).txt");
+        let file = phone.open(second.id, true, true).unwrap();
+        file.write(0, b"a letter".to_vec()).unwrap();
+        file.write(2, b"better".to_vec()).unwrap();
+        assert_eq!(file.size().unwrap(), 8);
+        drop(file);
+        let folder = phone.create(Files::ROOT, "Post", true).unwrap();
+        device.relocate(location(), second.id, folder.id).unwrap();
+        device.rename(location(), second.id, "New.txt".to_owned()).unwrap();
+        assert_eq!(device.way(location(), second.id).unwrap(), [Files::ROOT, folder.id, second.id]);
+        device.remove(location(), phone.find("Letter.txt").id).unwrap();
+        phone.create(folder.id, "Empty", false).unwrap();
+
+        assert!(!device.finish());
+        let all = server.control.all();
+        assert_eq!(all.keys().collect::<Vec<_>>(), ["/Post", "/Post/Empty", "/Post/New.txt"]);
+        assert_eq!(server.control.read("/Post/New.txt").unwrap(), "a better");
+        let notes = phone.notes.0.lock().unwrap();
+        for note in
+            ["waiting".to_owned(), format!("folder Some({})", Files::ROOT), format!("folder Some({})", folder.id)]
+        {
+            assert!(notes.contains(&note), "{note} is missing in {notes:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_file_changes_and_the_rest_stays() {
+        let server = TestServer::empty().unwrap();
+        let mut content = vec![0; 700_000];
+        fill("/Film.mov", 0, &mut content);
+        server.control.write("/Film.mov", content.clone());
+        let phone = phone(&server, false);
+        let file = phone.open(phone.find("Film.mov").id, true, false).unwrap();
+        file.write(300_000, b"here".to_vec()).unwrap();
+        content[300_000..300_004].copy_from_slice(b"here");
+        assert_eq!(file.read(299_990, 20).unwrap(), content[299_990..300_010]);
+        file.save().unwrap();
+        drop(file);
+        assert!(!phone.device.finish());
+        assert!(server.control.read("/Film.mov").unwrap() == content);
+    }
+
+    #[test]
+    fn nothing_changes_in_a_location_that_is_read_only() {
+        let server = TestServer::empty().unwrap();
+        server.control.write("/Letter.txt", "hello");
+        let phone = phone(&server, true);
+        let letter = phone.find("Letter.txt");
+        assert!(letter.read_only);
+        assert_eq!(phone.create(Files::ROOT, "New", true), Err(Failure::Denied));
+        assert_eq!(phone.device.remove(phone.location.clone(), letter.id), Err(Failure::Denied));
+        assert_eq!(phone.device.rename(phone.location.clone(), letter.id, "B".into()), Err(Failure::Denied));
+        assert_eq!(phone.open(letter.id, true, true).map(drop), Err(Failure::Denied));
+        assert_eq!(phone.open(letter.id, false, false).unwrap().read(0, 100).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn a_location_can_end_while_a_program_has_a_file_open() {
+        let server = TestServer::empty().unwrap();
+        server.control.write("/Letter.txt", "hello");
+        let phone = phone(&server, false);
+        let letter = phone.find("Letter.txt");
+        let file = phone.open(letter.id, true, false).unwrap();
+        file.write(0, b"H".to_vec()).unwrap();
+        phone.pause(true);
+        assert_eq!(file.read(0, 5), Err(Failure::Absent));
+        assert!(phone.device.roots().unwrap().is_empty());
+        phone.pause(false);
+        assert_eq!(phone.find("Letter.txt").id, letter.id);
+        assert!(!phone.device.finish());
+        assert_eq!(server.control.read("/Letter.txt").unwrap(), "Hello");
+    }
+
+    #[test]
+    fn a_slow_server_does_not_keep_the_system_waiting() {
+        let server = TestServer::empty().unwrap();
+        server.control.create_folder("/Post");
+        server.control.write("/Post/Letter.txt", "hello");
+        let phone = phone(&server, false);
+        let post = phone.find("Post").id;
+        server.control.fall_silent();
+        let list = || phone.device.list(phone.location.clone(), post).unwrap();
+        assert_eq!(list(), Listing { documents: Vec::new(), loading: true });
+        phone.notes.0.lock().unwrap().clear();
+        server.control.come_back();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !phone.notes.0.lock().unwrap().contains(&format!("folder Some({post})")) {
+            assert!(Instant::now() < end, "nobody said that the folder is there");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(list().documents[0].name, "Letter.txt");
+    }
+
+    #[test]
+    fn what_was_deleted_is_not_there_any_more() {
+        let server = TestServer::empty().unwrap();
+        server.control.write("/Letter.txt", "hello");
+        let phone = phone(&server, false);
+        let letter = phone.find("Letter.txt");
+        server.control.fall_silent();
+        phone.device.remove(phone.location.clone(), letter.id).unwrap();
+        assert_eq!(phone.device.about(phone.location.clone(), letter.id), Err(Failure::Absent));
+        assert_eq!(phone.open(letter.id, false, false).map(drop), Err(Failure::Absent));
+        assert!(phone.device.waiting());
+        server.control.come_back();
+    }
+
+    #[test]
+    fn a_number_goes_in_front_of_the_ending() {
+        assert_eq!(numbered("Letter.txt", 0), "Letter.txt");
+        assert_eq!(numbered("Letter.txt", 1), "Letter (1).txt");
+        assert_eq!(numbered(".profile", 2), ".profile (2)");
+        assert_eq!(numbered("Letters", 3), "Letters (3)");
+    }
+}

@@ -141,6 +141,17 @@ async fn saving_as_programs_do_is_one_new_version() {
 }
 
 #[tokio::test]
+async fn an_empty_file_is_a_file_too() {
+    let server = TestServer::empty().unwrap();
+    let device = device(&server);
+    assert!(device.names("/").await.is_empty());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(device.files.create_file(Files::ROOT, "Empty").unwrap());
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Empty", "")]));
+}
+
+#[tokio::test]
 async fn names_can_be_swapped() {
     let server = TestServer::empty().unwrap();
     let device = device(&server);

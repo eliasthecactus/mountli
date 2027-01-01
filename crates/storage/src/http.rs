@@ -42,10 +42,15 @@ pub struct Extra {
 }
 
 fn client() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .connect_timeout(PATIENCE)
         .pool_max_idle_per_host(4)
-        .user_agent(concat!("Mountli/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Mountli/", env!("CARGO_PKG_VERSION")));
+    #[cfg(target_os = "android")]
+    let client = client.tls_certs_only(
+        crate::certificates::TRUSTED.iter().filter_map(|trusted| reqwest::Certificate::from_der(trusted).ok()),
+    );
+    client
 }
 
 /// For logins. It goes nowhere else when a server says so, because it carries secrets.

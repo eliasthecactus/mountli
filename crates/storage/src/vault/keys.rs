@@ -104,11 +104,11 @@ impl Key {
         let invalid = || unusable("its master key file is not valid");
         let file: Locked = serde_json::from_slice(file).map_err(|_| invalid())?;
         let (cost, block) = (file.scrypt_cost_param, file.scrypt_block_size);
-        let memory = u64::from(cost) * u64::from(block) * 128;
         if !cost.is_power_of_two() || !(2..=MOST_COST).contains(&cost) || !(1..=MOST_BLOCK).contains(&block) {
             return Err(invalid());
         }
-        if memory > MOST_MEMORY {
+        // Only now, because the product of any two numbers may be too big to calculate.
+        if u64::from(cost) * u64::from(block) * 128 > MOST_MEMORY {
             return Err(invalid());
         }
         let decode = |text: &str| BASE64.decode(text.as_bytes()).map_err(|_| invalid());
@@ -303,19 +303,15 @@ mod tests {
     #[test]
     fn a_master_key_file_cannot_ask_for_all_memory() {
         let file = Key::from([0; 64]).lock_with("asd", &[0; 8], 1, 8, 3).unwrap();
-        let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
-        let bad = [
-            ("scryptCostParam", 1 << 21),
-            ("scryptCostParam", 3),
-            ("scryptCostParam", 0),
-            ("scryptBlockSize", 65),
-            ("scryptBlockSize", 0),
-        ];
-        for (name, value) in bad {
-            let mut file = file.clone();
-            file[name] = value.into();
+        let mut file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        // The last ones are so big that not even their product can be calculated.
+        let bad: [(u32, u32); 8] =
+            [(1 << 21, 8), (3, 8), (0, 8), (2, 65), (2, 0), (1 << 20, 64), (u32::MAX, u32::MAX), (1 << 31, u32::MAX)];
+        for (cost, block) in bad {
+            file["scryptCostParam"] = cost.into();
+            file["scryptBlockSize"] = block.into();
             let answer = Key::unlock(file.to_string().as_bytes(), "asd");
-            assert!(matches!(answer.err(), Some(Error::Vault(_))), "{name} {value}");
+            assert!(matches!(answer.err(), Some(Error::Vault(_))), "{cost} {block}");
         }
         assert!(matches!(Key::unlock(b"{}", "asd").err(), Some(Error::Vault(_))));
     }

@@ -31,9 +31,18 @@ pub fn storage(server: &TestServer, direct: bool) -> Storage {
 
 /// The same, but everything on the server is encrypted. Somebody has to create the vault once.
 pub fn encrypted(server: &TestServer, direct: bool) -> Storage {
+    storage_with(server, direct, vault())
+}
+
+/// The same for somebody who only knows the address of the server.
+pub fn encrypted_at(address: &str) -> Storage {
+    Storage::new(&Target::new(Provider::WebDav, &[("address", address)]), &vault()).unwrap()
+}
+
+fn vault() -> Secrets {
     let mut secrets = Secrets::default();
     secrets.0.insert("vault".to_owned(), "a public password".to_owned());
-    storage_with(server, direct, secrets)
+    secrets
 }
 
 fn storage_with(server: &TestServer, direct: bool, secrets: Secrets) -> Storage {

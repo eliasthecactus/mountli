@@ -4,11 +4,13 @@
 mod common;
 
 use std::{
-    iter,
+    env, fs, iter,
+    path::Path,
+    process::{Command, Stdio},
     time::{Duration, Instant, SystemTime},
 };
 
-use common::{device, device_on, device_with, encrypted, on_server, on_storage, quick, storage, texts};
+use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
 use mountli_files::{Change, Choice, Files, Link, Options, State};
 use mountli_storage::{Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
@@ -943,4 +945,50 @@ async fn a_move_into_a_folder_that_is_gone_comes_to_an_end() {
     device.finish().await;
     let there = on_storage(&encrypted(&server, false)).await;
     assert_eq!(there, texts(&[("/Letters/", ""), ("/Trip/", ""), ("/Trip/a.txt", "one")]));
+}
+
+/// A program that is killed cleans up nothing. So this test starts itself once more, as a program of its own.
+#[tokio::test]
+async fn a_killed_program_leaves_no_encrypted_copy_behind() {
+    let text = "a long letter ".repeat(300_000);
+    if let (Ok(address), Ok(dir)) = (env::var("MOUNTLI_TEST_ADDRESS"), env::var("MOUNTLI_TEST_DIR")) {
+        let files = Files::open(Path::new(&dir), encrypted_at(&address), quick()).unwrap();
+        let handle = files.create_file(Files::ROOT, "Letter.txt").unwrap();
+        files.write(&handle, 0, text.as_bytes()).await.unwrap();
+        drop(handle);
+        return tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    let server = TestServer::empty().unwrap();
+    encrypted(&server, false).create_vault().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "a_killed_program_leaves_no_encrypted_copy_behind"])
+        .envs([("MOUNTLI_TEST_ADDRESS", server.address().as_ref()), ("MOUNTLI_TEST_DIR", dir.path().as_os_str())])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let copy = || {
+        let all = fs::read_dir(dir.path().join("content")).into_iter().flatten().flatten();
+        all.map(|file| file.path()).find(|path| path.file_name().unwrap().to_str().unwrap().starts_with(".mountli-"))
+    };
+    let start = Instant::now();
+    while copy().is_none() && start.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // From here on, the upload never ends.
+    server.control.fall_silent();
+    let complete = || copy().is_some_and(|path| fs::metadata(path).unwrap().len() > text.len() as u64);
+    while !complete() && start.elapsed() < Duration::from_secs(30) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    program.kill().unwrap();
+    program.wait().unwrap();
+    assert!(complete());
+    let copy = copy().unwrap();
+
+    server.control.come_back();
+    let files = Files::open(dir.path(), encrypted(&server, false), quick()).unwrap();
+    assert!(!copy.exists());
+    tokio::time::timeout(Duration::from_secs(30), files.finished()).await.unwrap().unwrap();
+    assert_eq!(on_storage(&encrypted(&server, false)).await, texts(&[("/Letter.txt", &text)]));
 }

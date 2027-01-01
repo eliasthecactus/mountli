@@ -33,7 +33,7 @@ Opens Mountli in a browser on this computer. It accepts nobody from outside. [Mo
 
 ## `mountli mount` {#mount}
 
-Shows a WebDAV server as a folder, to try whether this works on your system. Only on Linux and Windows, and only for reading. It stays until you press Ctrl+C.
+Shows a WebDAV server as a folder, to try whether this works on your system. Only on Linux and Windows. What you change in the folder goes to the server. It stays until you press Ctrl+C.
 
 ```
 mountli mount https://cloud.example.ch/remote.php/dav/files/anna ~/Cloud --user anna

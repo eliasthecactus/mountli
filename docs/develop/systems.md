@@ -32,19 +32,22 @@ A replicated extension (`NSFileProviderReplicatedExtension`) in Swift, almost th
 
 ## Windows: Cloud Files
 
-In Rust with the `cloud-filter` crate. It will run in the agent. Until that exists, `mountli mount` holds the folder.
+In Rust with the `cloud-filter` crate (`crates/cloudfiles`), in the agent. Windows keeps the content of the files itself, as macOS does, so Mountli stores only the changes that the server does not have yet.
 
-- The folder is registered with `CfRegisterSyncRoot`. Files are placeholders until somebody opens them.
+- Each location is a folder of its own in `%USERPROFILE%\Mountli`, registered with `CfRegisterSyncRoot`. Files are placeholders until somebody opens them.
 - **Whole files:** a program gets the first byte of a file when all of it is here (the policy `Full`). So a film starts only when it is complete: 1 GB takes 7 seconds from this computer, and about 90 seconds with 100 Mbit/s. Windows has a second policy, `Progressive`, which hands over each part at once. But then copying with `CopyFileEx` ends with error 379, “not supported by the cloud sync provider”, and with it `copy`, `robocopy`, `Copy-Item` in PowerShell and most programs. Only Explorer, `xcopy /J` and `robocopy /J` can copy. A dozen ways to answer were tried on Windows Server 2025 (build 26100), and none helps reliably. Copying is more important, so Mountli uses `Full`.
 - **Ended by force:** this is the second reason against `Progressive`. There, Windows asks for the next part before it lets go of the thread that brought the last one. If Mountli is ended in this moment, its process does not disappear, in the test for more than ten minutes, and blocks its folder and others. With `Full`, 120 of 120 processes disappeared at once.
 - **Pieces:** Windows officially takes content in multiples of 4 KiB. Pieces of less than 1 MiB often fail, each time with another error. Mountli therefore never hands over less, except when the whole file is smaller.
 - **Time:** Windows gives up when nothing arrives for a minute. Every piece starts this minute again.
-- **Space:** a file that was read stays on the disk. Mountli does not remove it yet.
-- Windows tells about changes afterwards, not before. The engine therefore looks at the file itself when it adds it to the outbox.
-- For now, Windows asks for the content of a folder once and keeps it. Changes from elsewhere come with the engine.
-- For now, a file that is copied into the folder stays on this computer. It works like any other file there, and the server never gets it.
-- Names that Windows does not allow are left out for now, with a warning in the log. They will get [a replacement character](/systems/#where-systems-differ).
-- The sign in Explorer follows the state of the entry: in sync only when the outbox is empty for this file.
+- **Comparing instead of listening:** Windows tells about changes afterwards, often several times, and sometimes not at all. So Mountli takes each report only as a hint where to look. Every entry carries a note that says what it was when both sides were the same: its number, its version and its place. What is different in the folder was changed by a person. What is different in the engine was changed on the server. This is the same for a change a second ago and for one while Mountli was not running.
+- **Saving:** a file is taken over when the last program that writes has closed it. If a new file has the name of one that was there, it is a new version of that one. So writing a second file and renaming it, `ReplaceFile`, and moving the old version away first all end as one upload.
+- **In sync** means that Mountli has the content safely, not yet that the server has it. Windows sets this sign only if the file was not touched since it was copied (its USN is the same). Without the sign, Windows never removes the content, and Mountli never replaces it.
+- **Deleted or moved:** Windows first reports that something is gone, and then that something new is there. An entry that is gone therefore counts as deleted only after a second. Moving something out of the folder fetches its content first and deletes it on the server.
+- **After a start,** Mountli goes through everything in the folder that Windows knows. What is missing was deleted by a person only if it is sure that it was there, and if nothing about it has changed on the server in the meantime. Otherwise it appears again.
+- **Always keep on this device** and **Free up space** are only marks. Windows expects that the cloud program then fetches or removes the content. Both are the same as **Keep on this device** in the app.
+- **Read only:** files have the attribute for it, and the rights of the folder do not allow new entries, so programs get “Access is denied” (error 5). For deleting and renaming, a cloud program can only answer with an error of its own kind, “Access to the cloud file is denied” (error 395).
+- Names that Windows does not allow, and a second name that differs only in capital letters, are left out for now. They stay as they are on the server. They will get [another name](/systems/#where-systems-differ).
+- A path may have more than 260 letters, but not every program can open it.
 
 ## Linux: FUSE 3
 

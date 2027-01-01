@@ -10,6 +10,7 @@ mod disk;
 mod filter;
 mod index;
 mod keeper;
+mod memory;
 mod native;
 
 use std::{
@@ -32,6 +33,7 @@ use tokio::{runtime::Handle, sync::broadcast::error::RecvError, task::AbortHandl
 use filter::Filter;
 use index::Index;
 use keeper::{Event, Keeper};
+use memory::Memory;
 
 const PROVIDER: &str = "Mountli";
 /// Longer paths need another form.
@@ -76,16 +78,26 @@ impl Mount {
     pub fn new(files: Files, name: &str, folder: &Path, runtime: Handle) -> io::Result<Self> {
         let folder = absolute(folder)?;
         fs::create_dir_all(&folder)?;
-        match registered(&folder) {
-            Some(true) => {}
-            Some(false) => return Err(io::Error::other("This folder already belongs to another cloud program.")),
-            None => register(&folder, name, files.dir())?,
-        }
         // Windows always uses this path, also if the folder was opened with a short name.
         let root = real(&folder)?;
+        let memory = match registered(&folder) {
+            // What is written in the folder only makes sense together with its data.
+            Some(true) => Memory::read(files.dir(), &root)
+                .ok_or_else(|| io::Error::other("This folder belongs to another location. Choose an empty one."))?,
+            Some(false) => return Err(io::Error::other("This folder already belongs to another cloud program.")),
+            None => {
+                register(&folder, name, files.dir())?;
+                let memory = Memory::default();
+                if let Err(error) = memory.write(files.dir(), &root) {
+                    let _ = id(&folder)?.unregister();
+                    return Err(error);
+                }
+                memory
+            }
+        };
         let shared = Shared { root: root.clone().into(), index: Arc::default() };
         let (events, arrived) = mpsc::channel();
-        let keeper = Keeper::new(files.clone(), runtime.clone(), shared.clone(), arrived);
+        let keeper = Keeper::new(files.clone(), runtime.clone(), shared.clone(), arrived, memory);
         let listener = runtime.spawn(listen(files.clone(), events.clone())).abort_handle();
         let filter = Filter { files, runtime, shared, events: events.clone() };
         let connection = Session::new()

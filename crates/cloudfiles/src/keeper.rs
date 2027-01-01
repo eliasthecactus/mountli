@@ -6,7 +6,7 @@
 //! not running.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -25,6 +25,7 @@ use crate::{
     Shared,
     disk::{self, Found, Note},
     index::Seen,
+    memory::Memory,
     native,
 };
 
@@ -55,8 +56,6 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(20);
 /// Files that are brought here at the same time because a person wants to have them on this device.
 const FETCHES: usize = 2;
-/// The file with what has to be known after a restart.
-const MEMORY: &str = "windows";
 
 #[derive(Debug)]
 enum Trouble {
@@ -105,13 +104,9 @@ pub struct Keeper {
     runtime: Handle,
     shared: Shared,
     events: Receiver<Event>,
-    /// The last news that are in the folder.
-    until: u64,
-    /// What cannot be shown, because something else has its name, perhaps with other capital letters. Nobody may think
-    /// that a person has deleted it.
-    hidden: BTreeSet<u64>,
-    /// These two, as they are in the memory on the disk.
-    saved: Option<(u64, BTreeSet<u64>)>,
+    memory: Memory,
+    /// The same as it is on the disk.
+    saved: Memory,
     /// What has to be tried again, when, and how often that was so already.
     later: HashMap<PathBuf, Instant>,
     tries: HashMap<PathBuf, u32>,
@@ -134,15 +129,14 @@ fn same_content(found: &Found, item: &Item) -> bool {
 }
 
 impl Keeper {
-    pub fn new(files: Files, runtime: Handle, shared: Shared, events: Receiver<Event>) -> Self {
+    pub fn new(files: Files, runtime: Handle, shared: Shared, events: Receiver<Event>, memory: Memory) -> Self {
         Self {
             files,
             runtime,
             shared,
             events,
-            until: 0,
-            hidden: BTreeSet::new(),
-            saved: None,
+            saved: memory.clone(),
+            memory,
             later: HashMap::new(),
             tries: HashMap::new(),
             lost: HashMap::new(),
@@ -221,35 +215,14 @@ impl Keeper {
         self.shared.index().path(id)
     }
 
-    /// The file with the number of the folder, whether it was read only, the number of the last news in it, and what is
-    /// hidden.
-    fn memory(&self) -> PathBuf {
-        self.files.dir().join(MEMORY)
-    }
-
-    fn recall(&self) -> Option<(bool, u64, BTreeSet<u64>)> {
-        let text = fs::read_to_string(self.memory()).ok()?;
-        let mut parts = text.split(' ').map(|part| part.parse::<u64>().ok());
-        let (folder, read_only, until) = (parts.next()??, parts.next()??, parts.next()??);
-        let now = disk::number(&self.shared.root).ok()??;
-        (folder == now).then_some((read_only == 1, until, parts.collect::<Option<_>>()?))
-    }
-
-    /// The number only as long as nothing is left to do. Otherwise it stays in doubt, and the next start looks again.
+    /// The number of the last news only as long as nothing is left to do. Otherwise it stays in doubt, and the next
+    /// start looks again.
     fn remember(&mut self) {
         let done = self.later.is_empty() && self.lost.is_empty();
-        let until = if done { Some(self.until) } else { self.saved.as_ref().map(|saved| saved.0) };
-        let Some(until) = until else { return };
-        if self.saved.as_ref().is_some_and(|saved| saved.0 == until && saved.1 == self.hidden) {
-            return;
-        }
-        let Ok(Some(folder)) = disk::number(&self.shared.root) else { return };
-        let (path, read_only) = (self.memory(), u8::from(self.files.read_only()));
-        let new = path.with_extension("new");
-        let hidden: String = self.hidden.iter().map(|id| format!(" {id}")).collect();
-        let text = format!("{folder} {read_only} {until}{hidden}");
-        if fs::write(&new, text).and_then(|()| fs::rename(&new, &path)).is_ok() {
-            self.saved = Some((until, self.hidden.clone()));
+        let until = if done { self.memory.until } else { self.saved.until };
+        let memory = Memory { until, ..self.memory.clone() };
+        if memory != self.saved && memory.write(self.files.dir(), &self.shared.root).is_ok() {
+            self.saved = memory;
         }
     }
 
@@ -661,11 +634,11 @@ impl Keeper {
     // From the server to the folder.
 
     fn news(&mut self) -> Result<()> {
-        while self.files.latest()? != self.until {
-            let Some(news) = self.files.news(self.until)? else {
+        while self.files.latest()? != self.memory.until {
+            let Some(news) = self.files.news(self.memory.until)? else {
                 let latest = self.files.latest()?;
                 self.everything();
-                self.until = latest;
+                self.memory.until = latest;
                 continue;
             };
             let (here, new): (Vec<_>, Vec<_>) =
@@ -678,7 +651,7 @@ impl Keeper {
             for item in new {
                 self.show(&item);
             }
-            self.until = news.until;
+            self.memory.until = news.until;
             if !news.more {
                 break;
             }
@@ -697,7 +670,7 @@ impl Keeper {
 
     /// Shows what was hidden, if its name is free by now.
     fn uncover(&mut self) {
-        for id in std::mem::take(&mut self.hidden) {
+        for id in std::mem::take(&mut self.memory.hidden) {
             if let Ok(item) = self.files.there(id) {
                 self.show(&item);
             }
@@ -715,7 +688,7 @@ impl Keeper {
             return Ok(());
         };
         if other {
-            if self.hidden.insert(item.id) {
+            if self.memory.hidden.insert(item.id) {
                 tracing::debug!("something is hidden behind another entry with the same name");
             }
             return Ok(());
@@ -907,12 +880,10 @@ impl Keeper {
     /// Finds out what happened while Mountli was not running.
     fn catch_up(&mut self) -> Result<()> {
         let start = Instant::now();
-        let memory = self.recall();
-        let (before, known) = (memory.as_ref().map(|memory| memory.0), memory.as_ref().map(|memory| memory.1));
-        self.saved = memory.map(|(_, until, hidden)| (until, hidden));
-        self.hidden = self.saved.as_ref().map(|saved| saved.1.clone()).unwrap_or_default();
+        let known = self.memory.until;
         let read_only = self.files.read_only();
-        if before != Some(read_only) && (read_only || before.is_some()) {
+        let other_rights = self.memory.read_only != read_only;
+        if other_rights {
             disk::close(&self.shared.root, read_only)?;
         }
         let latest = self.files.latest()?;
@@ -920,14 +891,14 @@ impl Keeper {
         if root.whole {
             self.shared.index().fill(Files::ROOT);
         }
-        let news = known.map_or(Ok(None), |known| self.changed_since(known))?;
+        let news = self.changed_since(known)?;
         let (files, shared) = (self.files.clone(), self.shared.clone());
         let (mut count, mut seen, mut occupied) = (0, HashSet::new(), HashSet::new());
         let paths = self.walk(|entry| {
             count += 1;
             occupied.insert((entry.parent, entry.name.to_lowercase()));
             let Some(note) = &entry.found.note else { return };
-            if before.is_some_and(|before| before != read_only) && !entry.found.folder {
+            if other_rights && !entry.found.folder {
                 let _ = disk::protect(&shared.at(&entry.path), read_only);
             }
             // Mountli knew already that this one is gone. Somebody has brought it back.
@@ -950,23 +921,23 @@ impl Keeper {
             if filled {
                 let items = self.files.known(folder).unwrap_or_default();
                 let mut names: HashMap<String, usize> = HashMap::new();
-                for item in items.iter().filter(|item| !self.hidden.contains(&item.id)) {
+                for item in items.iter().filter(|item| !self.memory.hidden.contains(&item.id)) {
                     *names.entry(item.name.to_lowercase()).or_default() += 1;
                 }
                 for item in items {
-                    if seen.contains(&item.id) || self.hidden.contains(&item.id) {
+                    if seen.contains(&item.id) || self.memory.hidden.contains(&item.id) {
                         continue;
                     }
                     if names[&item.name.to_lowercase()] > 1 {
                         // Only one of these was there, and nobody knows which one.
-                        self.hidden.insert(item.id);
+                        self.memory.hidden.insert(item.id);
                     } else if item.state != State::Here && disk::possible(&item.name) {
                         missing.push(item);
                     }
                 }
             }
         }
-        let news = known.map_or(Ok(None), |known| self.changed_since(known))?;
+        let news = self.changed_since(known)?;
         let (mut replaced, mut deleted) = (Vec::new(), Vec::new());
         for item in missing {
             let sure = news.as_ref().is_some_and(|news| !news.contains(&item.id));
@@ -990,16 +961,18 @@ impl Keeper {
         let deletions = deleted.len();
         for item in deleted {
             let moved = self.seen(item.id).is_some();
-            if !moved && !self.files.read_only() {
+            if read_only {
+                self.show(&item);
+            } else if !moved {
                 self.files.remove(item.id, true).or_else(|error| match error {
                     Error::Absent => Ok(()),
                     error => Err(error),
                 })?;
             }
         }
-        self.until = known.unwrap_or(latest);
+        self.memory.read_only = read_only;
         if news.is_none() {
-            self.until = latest;
+            self.memory.until = latest;
             self.everything();
         }
         tracing::info!(

@@ -401,8 +401,9 @@ fn a_name_that_exists_twice_for_windows_is_not_lost() {
     server.control.write("/letter.txt", "small");
     server.control.write("/What?.txt", "why");
     let mut windows = Windows::new(server);
-    assert_eq!(windows.names("").len(), 1);
-    let shown = windows.names("").remove(0);
+    let all = windows.names("");
+    assert_eq!(all.len(), 1, "{all:?}");
+    let shown = all.into_iter().next().unwrap();
     thread::sleep(Duration::from_secs(2));
     windows.stop();
     fs::remove_file(windows.at(&shown)).unwrap();

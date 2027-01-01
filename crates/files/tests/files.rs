@@ -741,3 +741,22 @@ async fn a_new_folder_brings_back_the_one_around_it() {
     let there = on_storage(&encrypted(&server, false)).await;
     assert_eq!(there, texts(&[("/Trip/", ""), ("/Trip/Photos/", ""), ("/Trip/Photos/a.txt", "")]));
 }
+
+#[tokio::test]
+async fn a_move_into_a_folder_that_is_gone_comes_to_an_end() {
+    let server = TestServer::empty().unwrap();
+    let other = encrypted(&server, false);
+    other.create_vault().await.unwrap();
+    other.create_folder("/Trip").await.unwrap();
+    other.create_folder("/Letters").await.unwrap();
+    let options = Options { fresh: Duration::from_secs(600), ..quick() };
+    let device = device_on(&server, encrypted(&server, false), options);
+    device.write("/Letters/a.txt", "one").await.unwrap();
+    device.finish().await;
+    assert_eq!(device.names("/").await, ["Letters", "Trip"]);
+    other.delete_folder("/Trip").await.unwrap();
+    device.rename("/Letters/a.txt", "/Trip/a.txt").await.unwrap();
+    device.finish().await;
+    let there = on_storage(&encrypted(&server, false)).await;
+    assert_eq!(there, texts(&[("/Letters/", ""), ("/Trip/", ""), ("/Trip/a.txt", "one")]));
+}

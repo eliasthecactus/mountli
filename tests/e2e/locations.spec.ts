@@ -75,11 +75,12 @@ test("an encrypted folder is created, and opened only with its password", async 
   const fill = async (password: string) => {
     await page.goto(address);
     await page.getByRole("link", { name: "Add a location" }).last().click();
-    await page.getByRole("link", { name: "WebDAV" }).click();
+    // The list next to it says "WebDAV" as well, once there is a location.
+    await expect(page.getByRole("heading", { name: "Add a location" })).toBeVisible();
+    await page.getByRole("main").getByRole("link", { name: "WebDAV" }).click();
     await page.getByLabel("Address").fill(cloud);
     await page.getByLabel(/^Only this folder/).fill("/Secret");
     await page.getByLabel(/^Password of the encrypted folder/).fill(password);
-    await page.getByLabel("Name", { exact: false }).last().fill("Hidden");
     await page.getByRole("button", { name: "Connect" }).click();
   };
   await fill("a public password");

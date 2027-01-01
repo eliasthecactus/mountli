@@ -219,10 +219,14 @@ impl Shared {
                 self.nowhere(core, &current)
             }
             (Err(Error::Absent), _) => {
-                // Somebody else has moved or deleted it. A look into the old folder shows what remains.
+                // Somebody else has moved or deleted it, or the folder that it should go to. A look into both shows what
+                // remains.
                 self.core().db.set_leaves(row.id, None)?;
                 if let Some((above, _)) = &row.there {
                     self.look_again(*above);
+                }
+                if row.there.as_ref().is_none_or(|(above, _)| *above != place.0) {
+                    self.look_again(place.0);
                 }
                 Err(Error::Absent)
             }

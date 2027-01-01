@@ -1,6 +1,9 @@
-// The documents provider. `scripts/android.sh` makes the native library and its Kotlin side first.
+// The documents provider. `scripts/android.sh` makes its native library and the Kotlin side of that first.
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
-    id("com.android.library") version "9.5.3"
+    id("com.android.library")
+    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -10,16 +13,24 @@ android {
     defaultConfig {
         minSdk = 26
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles("consumer-rules.pro")
     }
 
-    sourceSets["main"].apply {
-        kotlin.directories.add("generated/kotlin")
-        jniLibs.directories.add("generated/libraries")
+    sourceSets {
+        getByName("main").kotlin.srcDir("generated/kotlin")
+        // Only the tests need a library. The app is one itself.
+        getByName("androidTest").jniLibs.srcDir("generated/libraries")
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
     }
 }
 

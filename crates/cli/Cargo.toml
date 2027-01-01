@@ -11,7 +11,7 @@ publish.workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-dirs = "6"
+dirs = "7"
 mountli-system.workspace = true
 mountli-engine.workspace = true
 mountli-storage.workspace = true

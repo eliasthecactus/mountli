@@ -15,7 +15,7 @@ Mountli brings a [File Provider](https://developer.apple.com/documentation/filep
 - **Files are fetched** when a program opens them. If it only needs a part, only that part is fetched.
 - **A save** goes from Finder to Mountli, and from there to the server. Until the server has confirmed it, the file has the sign for an upload.
 - **Space comes back by itself.** macOS removes local copies that are saved and have not been used for a while. **Remove Download** in the menu of a file does it at once.
-- **Keep on this device** in Mountli fetches a file or a whole folder at once and keeps it on the Mac. What is new in a kept folder later comes when macOS has a quiet moment, and that can take hours.
+- **Keep on this device** in Mountli fetches a file or a whole folder at once and keeps it on the Mac. What others add or change there later comes by itself, as soon as Mountli hears about it. Mountli has to be open for that, and fetches the rest when you open it again.
 
 ## The first time
 

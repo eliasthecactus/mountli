@@ -769,6 +769,35 @@ impl Files {
         Ok(Some(news))
     }
 
+    /// What is new since `since` and is to stay on this device, and the number to ask with the next time. For systems
+    /// with copies of their own. A folder is only named as long as nobody has looked into it. Afterwards, what is in it
+    /// is named itself.
+    pub fn news_to_keep(&self, since: u64) -> Result<(Vec<u64>, u64)> {
+        let (mut wanted, mut until) = (Vec::new(), since);
+        loop {
+            let Some(news) = self.news(until)? else {
+                let all = self.kept()?.into_iter().map(|(id, ..)| id).collect();
+                return Ok((all, self.latest()?));
+            };
+            until = news.until;
+            let core = self.shared.core();
+            for item in news.changed {
+                let seen = item.folder && core.db.get(item.id as i64)?.listed;
+                if !seen && core.db.is_kept(item.id as i64)? {
+                    wanted.push(item.id);
+                }
+            }
+            if !news.more {
+                return Ok((wanted, until));
+            }
+        }
+    }
+
+    /// Whether this is to stay on this device, because of itself or a folder that it is in.
+    pub fn stays(&self, id: u64) -> Result<bool> {
+        self.shared.core().db.is_kept(id as i64)
+    }
+
     /// Gives something a new place. With `replace`, a file there disappears, in the one step that programs rely on.
     pub fn rename(&self, id: u64, folder: u64, name: &str, replace: bool) -> Result<()> {
         self.shared.rename(id as i64, folder as i64, name, replace)

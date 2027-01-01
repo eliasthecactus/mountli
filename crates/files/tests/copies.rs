@@ -156,6 +156,40 @@ async fn a_save_after_a_crash_is_not_a_conflict_with_the_one_before() {
 }
 
 #[tokio::test]
+async fn what_is_new_in_a_kept_folder_is_to_be_fetched() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["/Kept", "/Other"] {
+        server.control.create_folder(folder);
+        server.control.write(&format!("{folder}/Old.txt"), "old");
+    }
+    let device = device_with(&server, false, options());
+    let files = &device.files;
+    let (kept, old) = (files.at("/Kept").await.unwrap(), files.at("/Kept/Old.txt").await.unwrap());
+    files.at("/Other/Old.txt").await.unwrap();
+    files.keep(kept.id, true).unwrap();
+    assert!(files.stays(old.id).unwrap() && !files.stays(files.at("/Other").await.unwrap().id).unwrap());
+
+    let since = files.latest().unwrap();
+    assert_eq!(files.news_to_keep(since).unwrap(), (vec![], since));
+    server.control.create_folder("/Kept/More");
+    for path in ["/Kept/Old.txt", "/Kept/New.txt", "/Kept/More/Inside.txt", "/Other/New.txt"] {
+        server.control.write(path, "from elsewhere");
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    files.list(files.at("/Other").await.unwrap().id).await.unwrap();
+    let new = files.list(kept.id).await.unwrap();
+    let (mut wanted, until) = files.news_to_keep(since).unwrap();
+    wanted.sort_unstable();
+    let mut all: Vec<_> = new.iter().map(|item| item.id).collect();
+    all.sort_unstable();
+    assert_eq!((wanted, all.len()), (all.clone(), 3));
+
+    // Once somebody has looked into the new folder, only what is in it is new.
+    let inside = files.at("/Kept/More/Inside.txt").await.unwrap();
+    assert_eq!(files.news_to_keep(until).unwrap().0, vec![inside.id]);
+}
+
+#[tokio::test]
 async fn a_part_of_a_file_comes_without_the_rest() {
     let (server, desk) = (TestServer::local().unwrap(), Desk::new());
     let device = device_with(&server, false, options());

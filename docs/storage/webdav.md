@@ -6,11 +6,28 @@ Works with Nextcloud, ownCloud, and every other server that speaks WebDAV.
 
 ## Nextcloud
 
-1. In Nextcloud, open **Settings**, then **Security**, and create an **app password** named Mountli. It can be withdrawn later without changing your real password.
-2. In Mountli, choose **Nextcloud, WebDAV** and enter the address you also use in the browser, such as `https://cloud.example.ch`.
-3. Enter your user name and the app password.
+1. In Mountli, choose **Nextcloud** and enter the address you also use in the browser, such as `https://cloud.example.ch`.
+2. Press **Sign in with the browser**. The page of your own Nextcloud opens.
+3. Sign in there as always, also with a second factor, and press **Grant access**.
 
-Mountli finds the right path by itself. If your account has two-factor login, the app password is the only one that works.
+Mountli continues by itself. You never type your password into Mountli: your Nextcloud makes an app password that is only for Mountli. You find it in **Settings**, then **Security**, under the name Mountli, and can withdraw it there at any time. This works on every device, also in the web client.
+
+Mountli only opens a page that belongs to the server you have typed. If your Nextcloud believes that it has another address, Mountli says so and stops. Then `overwritehost` in the configuration of the Nextcloud is wrong.
+
+### With an app password
+
+Choose **Use an app password instead** if the login in the browser does not work, for example because the server does not offer it.
+
+1. In Nextcloud, open **Settings**, then **Security**, and create an **app password** named Mountli.
+2. Enter your user name and the app password in Mountli.
+
+If your account has two-factor login, the app password is the only one that works.
+
+## ownCloud
+
+ownCloud does not offer the login in the browser that Nextcloud has. Create an app password there, in **Settings**, then **Security**, and enter it in Mountli.
+
+Mountli finds the right path by itself, for both.
 
 ## Other servers
 

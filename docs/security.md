@@ -19,6 +19,19 @@ All logins are in one encrypted file, the vault, with the design and the code of
 
 Its key is in the safe of your system: Keychain, Windows Credential Manager, Secret Service or Android Keystore. That way, your folders are there after you log in, without another password. If you want, a master password, Touch ID, Face ID or Windows Hello protects changes and exports.
 
+### Signing in with the browser
+
+With Nextcloud, Dropbox, Google Drive and OneDrive, you sign in on their own page. Mountli never sees your password.
+
+- **The result stays in the engine.** The interface only gets a number. With it, a location can use the login, but nobody can read it.
+- **Nobody else can finish your login.** Mountli uses PKCE with SHA-256 and a random value that has to come back. An answer without it changes nothing.
+- **Mountli listens only to your own computer.** For Dropbox, Google Drive and OneDrive, it waits at `127.0.0.1` for at most 10 minutes, takes one valid answer, and closes. The page that you see there is always the same and repeats nothing from the request.
+- **You only land on the right page.** The addresses of the three services are fixed and use `https`. The page of a Nextcloud must belong to the server that you typed, and so must the address at which Mountli asks for the answer. `http` is only used if you typed it yourself.
+- **The window cannot open any address it likes.** In the app, it names the number of the login, and the engine knows the address.
+- **Mountli asks for little.** It wants to read and write files, and nothing else. You can withdraw the permission in your account at any time.
+
+If you enter a key of your own app, its secret goes into the vault as well.
+
 ## What Mountli trusts
 
 | | Trusted | Why |

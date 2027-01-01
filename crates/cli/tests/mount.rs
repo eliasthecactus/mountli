@@ -297,7 +297,6 @@ fn a_gigabyte_is_copied_out_by_explorer() {
     copied_out("Explorer");
 }
 
-/// For now, such a file stays on this computer. It only must not hang or change.
 #[cfg(windows)]
 #[test]
 fn a_file_can_be_copied_into_the_folder() {
@@ -313,11 +312,11 @@ fn a_file_can_be_copied_into_the_folder() {
         fs::write(&from, &content).unwrap();
         copy(way, from, mounted.path("/Notes").join(&name));
         assert!(fs::read(mounted.path("/Notes").join(&name)).unwrap() == content, "{way}");
+        arrives(&server, &format!("/Notes/{name}"), Some(&content));
     }
 }
 
 /// Waits until the server has exactly this.
-#[cfg(target_os = "linux")]
 fn arrives(server: &TestServer, path: &str, content: Option<&[u8]>) {
     let start = Instant::now();
     while server.control.read(path).as_deref() != content {

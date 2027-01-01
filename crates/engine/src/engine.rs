@@ -724,6 +724,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(server.control.all().contains_key("/New"));
+        // The server has the folder a moment before its answer is here.
+        until(&engine, |location| location.waiting.changes == 0);
         let after = engine.call("location.remove", json!({ "id": id })).unwrap();
         assert!(after["locations"].as_array().unwrap().is_empty());
         assert!(!locations::dir(dir.path(), &id).exists());

@@ -54,4 +54,5 @@ The variable `MOUNTLI_FOLDERS` names another place for the folders than `~/Mount
 
 - Status signs in the file managers of GNOME and KDE need a small extension each. They come after 0.1.
 - Other users of the computer, `root` included, cannot look into your locations. This is a rule of FUSE, and Mountli leaves it on.
+- **The trash:** file managers put what you delete into a hidden folder `.Trash-…` in your location, and that one stays on this computer. The file is on the server until you empty the trash, so other devices still see it. **Delete permanently**, and `rm` in the terminal, delete it on the server at once.
 - Programs that watch a folder for changes see those made through this computer. Changes from elsewhere are not reported by FUSE.

@@ -13,7 +13,7 @@ use std::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use cloud_filter::placeholder::PinState;
@@ -23,7 +23,7 @@ use tokio::{runtime::Handle, sync::Semaphore};
 
 use crate::{
     Shared,
-    disk::{self, Found, Note},
+    disk::{self, Found, Note, millis},
     index::Seen,
     memory::Memory,
     native,
@@ -41,6 +41,7 @@ pub enum Event {
     Listed(u64),
     /// Windows does not say any more what happens.
     Blind,
+    /// Only to wake the keeper up. What counts is that `Shared::end` says so.
     End,
 }
 
@@ -61,6 +62,8 @@ const FETCHES: usize = 2;
 enum Trouble {
     /// Another program is not done yet.
     Busy,
+    /// Mountli ends now, and goes on here after its next start.
+    Ending,
     Disk(io::Error),
     Files(Error),
 }
@@ -70,6 +73,7 @@ impl fmt::Display for Trouble {
     fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => text.write_str("it is in use"),
+            Self::Ending => text.write_str("Mountli ends"),
             Self::Disk(error) => write!(text, "{error}"),
             Self::Files(error) => text.write_str(error.kind()),
         }
@@ -112,16 +116,23 @@ pub struct Keeper {
     tries: HashMap<PathBuf, u32>,
     /// Entries that are not where they were, and until when to wait for them.
     lost: HashMap<u64, Instant>,
+    /// Files that have a new place, which one, and since when.
+    moved: HashMap<u64, (PathBuf, Instant)>,
     /// Entries that were found and not compared yet.
     found: HashMap<u64, Entry>,
     /// When a file was taken over last, and how long that took.
     taken: HashMap<u64, (Instant, Duration)>,
+    /// Folders in which something has happened. When it is quiet again, their names are compared once more.
+    touched: HashSet<u64>,
     fetches: Arc<Semaphore>,
+    /// Whether this is still about what happened before the start.
+    starting: bool,
     blind: bool,
 }
 
-fn millis(time: SystemTime) -> u128 {
-    time.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
+/// Windows does not distinguish capital and small letters.
+fn same_path(one: &Path, other: &Path) -> bool {
+    one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
 }
 
 fn same_content(found: &Found, item: &Item) -> bool {
@@ -140,9 +151,12 @@ impl Keeper {
             later: HashMap::new(),
             tries: HashMap::new(),
             lost: HashMap::new(),
+            moved: HashMap::new(),
             found: HashMap::new(),
             taken: HashMap::new(),
+            touched: HashSet::new(),
             fetches: Arc::new(Semaphore::new(FETCHES)),
+            starting: true,
             blind: false,
         }
     }
@@ -151,13 +165,20 @@ impl Keeper {
         if let Err(trouble) = self.catch_up() {
             tracing::error!("the folder cannot be compared with the server: {trouble}");
         }
+        self.starting = false;
         loop {
             let next = self.later.values().chain(self.lost.values()).min().copied();
             let longest = if self.blind { BLIND } else { Duration::from_secs(3600) };
+            let longest = if self.touched.is_empty() { longest } else { GRACE };
             let wait = next.map_or(longest, |next| next.saturating_duration_since(Instant::now()).min(longest));
             let mut events = Vec::new();
             match self.events.recv_timeout(wait) {
                 Ok(event) => events.push(event),
+                Err(RecvTimeoutError::Timeout) if next.is_none() && !self.touched.is_empty() => {
+                    for folder in std::mem::take(&mut self.touched) {
+                        self.names(folder);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) if self.blind && next.is_none() => events.push(Event::Blind),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -202,7 +223,28 @@ impl Keeper {
         }
         self.uncover();
         self.remember();
-        true
+        !self.ends()
+    }
+
+    fn ends(&self) -> bool {
+        *self.shared.end.borrow()
+    }
+
+    /// Waits for something, but not longer than Mountli runs.
+    fn wait<T>(&self, work: impl Future<Output = std::result::Result<T, Error>>) -> Result<T> {
+        let mut end = self.shared.end.subscribe();
+        self.runtime.block_on(async {
+            tokio::select! {
+                answer = work => Ok(answer?),
+                _ = end.wait_for(|end| *end) => Err(Trouble::Ending),
+            }
+        })
+    }
+
+    /// Asks the server what is in a folder.
+    fn list(&self, folder: u64) -> Result<()> {
+        let late = |_| Error::Unreachable("it does not answer".to_owned());
+        self.wait(async { tokio::time::timeout(PATIENCE, self.files.list(folder)).await.map_err(late)?.map(drop) })
     }
 
     // What belongs to Mountli's own memory.
@@ -218,6 +260,10 @@ impl Keeper {
     /// The number of the last news only as long as nothing is left to do. Otherwise it stays in doubt, and the next
     /// start looks again.
     fn remember(&mut self) {
+        if self.ends() {
+            // Something may have been skipped.
+            return;
+        }
         let done = self.later.is_empty() && self.lost.is_empty();
         let until = if done { self.memory.until } else { self.saved.until };
         let memory = Memory { until, ..self.memory.clone() };
@@ -230,7 +276,9 @@ impl Keeper {
         let tries = self.tries.entry(path.clone()).or_default();
         *tries += 1;
         match trouble {
-            Trouble::Busy => tracing::debug!("a file is in use, try {tries}"),
+            Trouble::Busy | Trouble::Ending => tracing::debug!("a file is in use, try {tries}"),
+            // It went away together with the folder around it. The next look finds out.
+            Trouble::Disk(error) if error.kind() == io::ErrorKind::NotFound => {}
             trouble if *tries <= 3 => tracing::warn!("a file cannot be brought over: {trouble}"),
             _ => {}
         }
@@ -256,18 +304,23 @@ impl Keeper {
         found.note.filter(|_| found.folder).map(|note| note.id)
     }
 
-    fn go_through(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+    fn go_through(&mut self, paths: Vec<PathBuf>) {
+        tracing::debug!("looking at {} places", paths.len());
         // Each one once, and folders before what is in them.
         let paths: BTreeMap<_, _> =
             paths.into_iter().map(|path| (path.to_string_lossy().to_lowercase(), path)).collect();
         let mut folders = HashMap::new();
         let (mut order, mut new, mut gone) = (Vec::new(), Vec::new(), Vec::new());
         for path in paths.into_values() {
+            if self.ends() {
+                return;
+            }
             let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { continue };
             self.later.remove(&path);
             // What is in a folder that nobody knows yet is found together with it.
             let parent = *folders.entry(above.to_owned()).or_insert_with(|| self.folder(above));
             let Some(parent) = parent else { continue };
+            self.touched.insert(parent);
             match disk::look(&self.shared.at(&path)) {
                 Ok(Some(found)) => {
                     let Some(name) = found.name.clone() else {
@@ -275,12 +328,22 @@ impl Keeper {
                         continue;
                     };
                     let entry = Entry { parent, path: above.join(&name), name, found };
-                    match &entry.found.note {
-                        Some(note) if !self.found.contains_key(&note.id) => {
-                            order.push(note.id);
-                            self.found.insert(note.id, entry);
+                    let Some(id) = entry.found.note.as_ref().map(|note| note.id) else {
+                        new.push(entry);
+                        continue;
+                    };
+                    match self.found.remove(&id) {
+                        None => {
+                            order.push(id);
+                            self.found.insert(id, entry);
                         }
-                        _ => new.push(entry),
+                        // Two files say that they are the same one. It is the one in the place that Mountli knows.
+                        Some(other) => {
+                            let known = self.path(id).is_some_and(|known| same_path(&known, &entry.path));
+                            let (one, other) = if known { (entry, other) } else { (other, entry) };
+                            self.found.insert(id, one);
+                            new.push(other);
+                        }
                     }
                 }
                 Ok(None) => gone.push((path.clone(), parent, name.to_string_lossy().into_owned())),
@@ -297,8 +360,10 @@ impl Keeper {
         }
         for (path, parent, name) in gone {
             self.tries.remove(&path);
-            let id = self.shared.index().at(parent, &name);
+            let moved = || self.moved.iter().find(|(_, (to, _))| same_path(to, &path)).map(|(id, _)| *id);
+            let id = self.shared.index().at(parent, &name).or_else(moved);
             if let Some(id) = id {
+                self.moved.remove(&id);
                 self.lost.entry(id).or_insert_with(|| Instant::now() + GRACE);
             }
         }
@@ -317,6 +382,11 @@ impl Keeper {
     fn compare(&mut self, mut entry: Entry) -> Result<()> {
         let Some(mut written) = entry.found.note.clone() else { return Ok(()) };
         let (id, folder) = (written.id, entry.found.folder);
+        if !folder && entry.found.whole && self.has_successor(id, &entry.path) {
+            // The new file is the next version, so this one is a file of its own. This comes before everything else: its
+            // content does not belong to the new file, and it is no old version of it either.
+            return self.newcomer(entry);
+        }
         self.lost.remove(&id);
         let seen = self.seen(id);
         let item = match self.files.there(id) {
@@ -340,19 +410,24 @@ impl Keeper {
         };
 
         if (entry.parent, &entry.name) != (base.parent, &base.name) {
+            if !folder && entry.found.whole && !self.waited_long_enough(id, &entry.path) {
+                self.later.insert(entry.path, Instant::now() + GRACE);
+                return Ok(());
+            }
             item = self.move_there(&entry, item)?;
         }
         if (entry.parent, &entry.name) != (item.parent, &item.name) && !self.move_here(&mut entry, &item)? {
             return Ok(());
         }
         let kept = self.pin(&entry, &base, &item)?;
-        let note = Note { kept, ..Note::of(&item) };
+        // The size and the time of a file are those on this disk, as others may say the same with another time.
+        let note = Note { kept, size: base.size, modified: base.modified, ..Note::of(&item) };
         self.shared.index().set(note.clone(), folder);
         if folder && entry.found.whole {
             self.shared.index().fill(id);
         }
         if note != written {
-            disk::remember(&self.shared.at(&entry.path), folder, &note)?;
+            disk::remember(&self.shared.at(&entry.path), &note)?;
         }
         if folder && kept && !base.kept {
             self.bring_all(id)?;
@@ -365,10 +440,10 @@ impl Keeper {
     fn content(&mut self, entry: &mut Entry, base: &Note, item: Item) -> Result<(Item, Option<Note>)> {
         let (path, found) = (self.shared.at(&entry.path), &mut entry.found);
         let (newer, read_only) = (item.edition != base.edition, self.files.read_only());
-        let note = Note { edition: item.edition, ..base.clone() };
-        // Otherwise only something like a time was changed.
-        let other = found.whole || found.written || (!newer && found.size != item.size);
-        let changed = !found.in_sync && other && !same_content(found, &item);
+        let note = Note { edition: item.edition, size: found.size, modified: millis(found.modified), ..base.clone() };
+        // Mountli has it already, and was ended before it could say so in the entry.
+        let taken = newer && found.whole && same_content(found, &item);
+        let changed = found.changed(base) && !taken;
         if changed && read_only {
             return Ok((item, None));
         }
@@ -379,35 +454,40 @@ impl Keeper {
             let (start, usn) = (Instant::now(), found.usn);
             let same = || disk::usn(&path).is_ok_and(|now| now == usn);
             let work = self.files.take_if(note.id, base.edition, &path, found.modified, same);
-            let item = self.runtime.block_on(work)?;
+            let item = self.wait(work)?;
             self.taken.insert(note.id, (Instant::now(), start.elapsed()));
             // From here on, Mountli has it, whatever happens to the file.
-            let note = Note { edition: item.edition, ..note };
+            let (size, modified) = (item.size, millis(item.modified));
+            let note = Note { edition: item.edition, size, modified, ..note };
             self.shared.index().set(note.clone(), false);
             tracing::debug!("a changed file is taken over");
             return if disk::agree(&path, false, &note, usn)? { Ok((item, Some(note))) } else { Err(Trouble::Busy) };
         }
         if !found.in_sync {
-            if !disk::agree(&path, false, base, found.usn)? {
+            let note = Note { edition: base.edition, ..note.clone() };
+            if !disk::agree(&path, false, &note, found.usn)? {
                 return Err(Trouble::Busy);
             }
             if !newer {
-                return Ok((item, Some(base.clone())));
+                return Ok((item, Some(note)));
             }
         }
         if !newer {
             return Ok((item, None));
         }
-        if found.whole && same_content(found, &item) {
-            disk::remember(&path, false, &note)?;
+        let note = if taken {
+            disk::remember(&path, &note)?;
+            note
         } else {
-            disk::renew(&path, &note, &item, read_only)?;
+            let note = Note { size: item.size, modified: millis(item.modified), ..note };
+            disk::renew(&path, found, &note, &item, read_only)?;
             found.whole = false;
             tracing::debug!("a file has a newer version");
             if matches!(found.pin, PinState::Pinned) {
-                disk::pin(&path, false, PinState::Pinned)?;
+                disk::pin(&path, PinState::Pinned)?;
             }
-        }
+            note
+        };
         self.shared.index().set(note.clone(), false);
         Ok((item, Some(note)))
     }
@@ -415,6 +495,25 @@ impl Keeper {
     /// A file that is written again and again must not keep Mountli busy all the time.
     fn was_just_taken(&self, id: u64) -> bool {
         self.taken.get(&id).is_some_and(|(when, took)| when.elapsed() < *took * 5)
+    }
+
+    /// Some programs move the old version away before they put the new one there. So a file with a new place waits, to
+    /// find out whether something takes the old one.
+    fn waited_long_enough(&mut self, id: u64, path: &Path) -> bool {
+        let moved = self.moved.entry(id).or_insert_with(|| (PathBuf::new(), Instant::now()));
+        path.clone_into(&mut moved.0);
+        let over = self.starting || moved.1.elapsed() >= GRACE;
+        if over {
+            self.moved.remove(&id);
+        }
+        over
+    }
+
+    /// Whether another file is the same for Mountli now.
+    fn has_successor(&self, id: u64, path: &Path) -> bool {
+        let Some(known) = self.path(id).filter(|known| !same_path(known, path)) else { return false };
+        let other = disk::look(&self.shared.at(&known)).ok().flatten();
+        other.and_then(|other| other.note).is_some_and(|note| note.id == id)
     }
 
     /// A person has given it another place.
@@ -425,7 +524,15 @@ impl Keeper {
             self.compare_next(other);
         }
         let replaced = self.shared.index().at(entry.parent, &entry.name).filter(|other| *other != item.id);
-        let answer = self.files.rename(item.id, entry.parent, &entry.name, replaced.is_some());
+        // The person has replaced what was to be seen here. If the server has something else there by now, both stay.
+        let same = |seen: &Seen| {
+            let there = self.files.there(seen.note.id);
+            there.is_ok_and(|there| {
+                (there.parent, &there.name) == (entry.parent, &entry.name) && there.edition == seen.note.edition
+            })
+        };
+        let replace = replaced.and_then(|other| self.seen(other)).is_some_and(|seen| seen.folder || same(&seen));
+        let answer = self.files.rename(item.id, entry.parent, &entry.name, replace);
         let answer = match answer {
             Err(Error::Exists) => self.files.place(item.id, entry.parent, &entry.name).map(drop),
             answer => answer,
@@ -438,6 +545,10 @@ impl Keeper {
         if let Some(other) = replaced {
             self.lost.remove(&other);
             self.shared.index().remove(other);
+            if !replace {
+                // It is still on the server, and is shown again as soon as its name is free.
+                self.memory.hidden.insert(other);
+            }
         }
         tracing::debug!("something has a new place");
         Ok(self.files.there(item.id)?)
@@ -466,8 +577,7 @@ impl Keeper {
         }
         let path = above.join(&item.name);
         let to = self.shared.at(&path);
-        let same = path.to_string_lossy().to_lowercase() == entry.path.to_string_lossy().to_lowercase();
-        if !same && disk::look(&to)?.is_some() {
+        if !same_path(&path, &entry.path) && disk::look(&to)?.is_some() {
             self.make_room(item.parent, &item.name, &above, item.id)?;
         }
         native::rename(&from, &to)?;
@@ -489,7 +599,7 @@ impl Keeper {
         let note = Note { name: format!(".mountli-{}", seen.note.id), ..seen.note };
         self.shared.index().set(note.clone(), seen.folder);
         self.later.insert(aside.clone(), Instant::now());
-        disk::remember(&self.shared.at(&aside), seen.folder, &note)?;
+        disk::remember(&self.shared.at(&aside), &note)?;
         Ok(())
     }
 
@@ -497,8 +607,8 @@ impl Keeper {
     /// came back from somewhere else.
     fn orphan(&mut self, entry: Entry, known: bool) -> Result<()> {
         let id = entry.found.note.as_ref().map(|note| note.id);
-        let untouched = entry.found.in_sync || !entry.found.whole;
-        if untouched && (known || (!entry.found.whole && !entry.found.folder)) {
+        let changed = entry.found.note.as_ref().is_some_and(|note| !entry.found.folder && entry.found.changed(note));
+        if !changed && (known || (!entry.found.whole && !entry.found.folder)) {
             let absent = |id: u64| matches!(self.files.there(id), Err(Error::Absent));
             if self.sweep(&entry.path, &entry.found, &absent)? {
                 tracing::debug!("something is not on the server any more");
@@ -543,12 +653,11 @@ impl Keeper {
         let same = || disk::usn(&path).is_ok_and(|now| now == usn);
         let item = match before {
             Some((item, _)) if same_content(found, &item) => item,
-            Some((item, note)) => {
-                self.runtime.block_on(self.files.take_if(item.id, note.edition, &path, modified, same))?
-            }
-            None => self.runtime.block_on(self.files.add_if(parent, &entry.name, &path, modified, same))?,
+            Some((item, note)) => self.wait(self.files.take_if(item.id, note.edition, &path, modified, same))?,
+            None => self.wait(self.files.add_if(parent, &entry.name, &path, modified, same))?,
         };
-        let note = Note { parent, name: entry.name.clone(), ..Note::of(&item) };
+        let (size, modified) = (found.size, millis(modified));
+        let note = Note { parent, name: entry.name.clone(), size, modified, ..Note::of(&item) };
         self.shared.index().set(note.clone(), false);
         tracing::debug!("a new file is taken over");
         if !disk::agree(&path, false, &note, usn)? {
@@ -557,7 +666,7 @@ impl Keeper {
         if (item.parent, &item.name) != (parent, &entry.name) {
             // Somebody else was faster with this name. Both stay.
             let name = entry.name.clone();
-            self.go_through([entry.path]);
+            self.go_through(vec![entry.path]);
             self.names_like(parent, &name)?;
         }
         Ok(())
@@ -578,14 +687,21 @@ impl Keeper {
         let path = self.shared.at(&entry.path);
         disk::agree(&path, true, &Note::of(&item), 0)?;
         self.shared.index().set(Note::of(&item), true);
-        self.shared.index().fill(item.id);
         tracing::debug!("a new folder is taken over");
-        let inside: Vec<_> = fs::read_dir(&path)?.flatten().map(|found| entry.path.join(found.file_name())).collect();
+        if !entry.found.whole {
+            // Windows asks for what is in it when somebody looks.
+            return Ok(());
+        }
+        self.shared.index().fill(item.id);
+        let mut inside: Vec<_> =
+            fs::read_dir(&path)?.flatten().map(|found| entry.path.join(found.file_name())).collect();
+        // If there was another folder with this name, whatever was in it is gone as well.
+        let before = self.shared.index().children(item.id);
+        inside.extend(before.into_iter().filter_map(|id| self.path(id)));
         self.go_through(inside);
         if !matches!(item.state, State::Waiting | State::Here) {
             // The server may have something in it.
-            let list = async { tokio::time::timeout(PATIENCE, self.files.list(item.id)).await };
-            let _ = self.runtime.block_on(list);
+            let _ = self.list(item.id);
             self.names(item.id);
         }
         Ok(())
@@ -661,6 +777,7 @@ impl Keeper {
 
     fn show(&mut self, item: &Item) {
         if let Err(trouble) = self.appear(item) {
+            self.memory.hidden.insert(item.id);
             let above = self.path(item.parent);
             if let Some(above) = above {
                 self.put_off(above.join(&item.name), &trouble);
@@ -688,16 +805,15 @@ impl Keeper {
             return Ok(());
         };
         if other {
-            if self.memory.hidden.insert(item.id) {
-                tracing::debug!("something is hidden behind another entry with the same name");
-            }
+            self.memory.hidden.insert(item.id);
             return Ok(());
         }
         match disk::create(&self.shared.at(&above), item, self.files.read_only()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                // Somebody has just put something else there.
-                self.later.insert(above.join(&item.name), Instant::now());
+                // Somebody has just put something else there. Perhaps it is on its way to another place.
+                self.memory.hidden.insert(item.id);
+                self.later.entry(above.join(&item.name)).or_insert_with(|| Instant::now() + GRACE);
                 return Ok(());
             }
             Err(error) => return Err(error.into()),
@@ -719,8 +835,9 @@ impl Keeper {
                 self.show(item);
             }
         }
+        let there: HashSet<_> = items.iter().map(|item| item.id).collect();
         let inside = self.shared.index().children(folder);
-        let gone: Vec<_> = inside.into_iter().filter(|id| !items.iter().any(|item| item.id == *id)).collect();
+        let gone: Vec<_> = inside.into_iter().filter(|id| !there.contains(id)).collect();
         let paths: Vec<_> = gone.into_iter().filter_map(|id| self.path(id)).collect();
         self.go_through(paths);
     }
@@ -740,7 +857,7 @@ impl Keeper {
         if item.kept != base.kept {
             // Somebody has said so in the app.
             if item.kept != pinned {
-                disk::pin(&path, item.folder, if item.kept { PinState::Pinned } else { PinState::Unspecified })?;
+                disk::pin(&path, if item.kept { PinState::Pinned } else { PinState::Unspecified })?;
             }
         } else if pinned != item.kept && !(pinned && self.shared.index().is_kept_above(item.id)) {
             // Somebody has said so in Explorer.
@@ -750,9 +867,9 @@ impl Keeper {
         if matches!(found.pin, PinState::Unpinned) {
             // The next program that reads the file brings its content back, and then it may stay.
             if !item.folder && found.whole && item.size > 0 {
-                disk::free(&path)?;
+                disk::free(&path, found)?;
             } else {
-                disk::pin(&path, item.folder, PinState::Unspecified)?;
+                disk::pin(&path, PinState::Unspecified)?;
             }
         }
         if (kept || (pinned && item.kept == base.kept)) && !item.folder && !found.whole {
@@ -764,7 +881,7 @@ impl Keeper {
     fn keep(&mut self, id: u64, folder: bool) -> Result<()> {
         let Some(path) = self.path(id) else { return Ok(()) };
         let path = self.shared.at(&path);
-        disk::pin(&path, folder, PinState::Pinned)?;
+        disk::pin(&path, PinState::Pinned)?;
         if folder {
             return self.bring_all(id);
         }
@@ -777,15 +894,16 @@ impl Keeper {
         let filled = self.shared.index().is_filled(folder);
         if !filled {
             let Some(path) = self.path(folder) else { return Ok(()) };
-            let late = |_| Error::Unreachable("it does not answer".to_owned());
-            let list = async { tokio::time::timeout(PATIENCE, self.files.list(folder)).await.map_err(late) };
-            self.runtime.block_on(list)??;
+            self.list(folder)?;
             self.shared.index().fill(folder);
             self.names(folder);
             disk::complete(&self.shared.at(&path))?;
         }
         let inside = self.shared.index().children(folder);
         for id in inside {
+            if self.ends() {
+                return Err(Trouble::Ending);
+            }
             let Some(seen) = self.seen(id) else { continue };
             self.keep(id, seen.folder)?;
         }
@@ -814,10 +932,10 @@ impl Keeper {
             let (Some(seen), Some(path)) = (self.seen(id), self.path(id)) else { continue };
             let path = self.shared.at(&path);
             let freed = match disk::look(&path) {
-                Ok(Some(found)) if !seen.folder && found.whole && found.in_sync && found.size > 0 => disk::free(&path),
-                Ok(Some(found)) if matches!(found.pin, PinState::Pinned) => {
-                    disk::pin(&path, seen.folder, PinState::Unspecified)
+                Ok(Some(found)) if !seen.folder && found.whole && found.size > 0 && !found.changed(&seen.note) => {
+                    disk::free(&path, &found)
                 }
+                Ok(Some(found)) if matches!(found.pin, PinState::Pinned) => disk::pin(&path, PinState::Unspecified),
                 _ => Ok(()),
             };
             if let Err(error) = freed {
@@ -904,7 +1022,10 @@ impl Keeper {
             // Mountli knew already that this one is gone. Somebody has brought it back.
             let back = matches!(files.there(note.id), Err(Error::Absent))
                 && news.as_ref().is_none_or(|news| !news.contains(&note.id));
-            if !back && seen.insert(note.id) {
+            // Two files can say that they are the same one, if the first was moved away for the second. Then the one that
+            // is still in its place counts.
+            let in_place = (note.parent, &note.name) == (entry.parent, &entry.name);
+            if !back && (seen.insert(note.id) || in_place) {
                 let mut index = shared.index();
                 index.set(note.clone(), entry.found.folder);
                 if entry.found.folder && entry.found.whole {
@@ -958,11 +1079,18 @@ impl Keeper {
             }
         }
         self.go_through(paths);
+        if self.ends() {
+            return Err(Trouble::Ending);
+        }
         let deletions = deleted.len();
         for item in deleted {
             let moved = self.seen(item.id).is_some();
+            let now = self.files.there(item.id).ok();
             if read_only {
                 self.show(&item);
+            } else if let Some(newer) = now.filter(|now| !moved && !now.folder && now.edition != item.edition) {
+                // Somebody else has changed it, and Mountli has heard of it only now. That is worth more.
+                self.show(&newer);
             } else if !moved {
                 self.files.remove(item.id, true).or_else(|error| match error {
                     Error::Absent => Ok(()),
@@ -988,9 +1116,8 @@ impl Keeper {
 
 /// See [`Keeper::sweep`].
 pub fn sweep(path: &Path, found: &Found, may: &dyn Fn(u64) -> bool) -> io::Result<bool> {
-    let untouched = found.in_sync || !found.whole;
-    let Some(note) = found.note.as_ref().filter(|_| untouched || found.folder) else { return Ok(false) };
-    if !may(note.id) {
+    let Some(note) = &found.note else { return Ok(false) };
+    if (!found.folder && found.changed(note)) || !may(note.id) {
         return Ok(false);
     }
     if !found.folder {

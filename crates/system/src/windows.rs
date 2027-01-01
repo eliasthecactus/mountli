@@ -18,20 +18,16 @@ pub struct Folders {
 impl Folders {
     pub fn new(data: &Path) -> Self {
         let usual = || dirs::home_dir().map(|home| home.join("Mountli"));
-        Self {
-            root: std::env::var_os(FOLDERS).map(PathBuf::from).or_else(usual),
-            data: std::path::absolute(data).unwrap_or_else(|_| data.to_owned()),
-        }
+        Self { root: std::env::var_os(FOLDERS).map(PathBuf::from).or_else(usual), data: data.to_owned() }
     }
 
     /// The folders that Windows knows, each with the identifier of its location.
     fn known(&self) -> Vec<(PathBuf, String)> {
-        let mine = |data: &Path| {
-            let id = data.file_name()?.to_str()?.to_owned();
-            data.starts_with(&self.data).then_some(id)
-        };
-        let all = mountli_cloudfiles::all().into_iter();
-        all.filter_map(|(folder, data)| mine(&data).map(|id| (folder, id))).collect()
+        // The same folder can be written in several ways.
+        let (Some(root), Ok(all)) = (&self.root, self.data.canonicalize()) else { return Vec::new() };
+        let mine = |data: &Path| data.starts_with(&all).then(|| data.file_name()?.to_str().map(str::to_owned))?;
+        let folders = mountli_cloudfiles::all(root).into_iter();
+        folders.filter_map(|(folder, data)| mine(&data).map(|id| (folder, id))).collect()
     }
 }
 

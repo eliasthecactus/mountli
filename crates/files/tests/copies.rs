@@ -62,6 +62,10 @@ async fn whole_files_go_in_and_out() {
     // The same once more is the same file, something else with this name is another one.
     let again = files.add(Files::ROOT, "Letter.txt", &desk.file("one"), time(1)).await.unwrap();
     assert_eq!(again.id, letter.id);
+    // Two people can write something of the same length in the same moment.
+    let twin = files.add(Files::ROOT, "Letter.txt", &desk.file("two"), time(1)).await.unwrap();
+    assert!(twin.id != letter.id && desk.read(files, &twin).await == "two");
+    files.remove(twin.id, false).unwrap();
     let other = files.add(Files::ROOT, "Letter.txt", &desk.file("other"), time(9)).await.unwrap();
     assert!(other.id != letter.id && other.name.starts_with("Letter (from this device, "), "{}", other.name);
     files.remove(other.id, false).unwrap();

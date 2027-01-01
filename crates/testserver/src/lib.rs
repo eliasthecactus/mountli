@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use axum::{
@@ -43,6 +44,9 @@ const PATH: &AsciiSet =
 pub enum Fault {
     /// The change happens, but nobody hears about it.
     LostAnswer,
+    /// A folder moves file by file, as on a storage without real folders. For half a second, the old one is still to be
+    /// seen, but empty.
+    SlowMove,
     /// The connection breaks when half of the file has arrived, and the server keeps that half.
     HalfAFile,
     /// The server says no, with this status.
@@ -272,7 +276,14 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
     if matches!(method.as_str(), "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY") {
         let to = request.headers().get("destination").and_then(|to| to.to_str().ok()).map(plain).unwrap_or_default();
         let (known, line) = (control.clone(), format!("{method} {path} {to}"));
+        let slow = lock(&known.faults).front() == Some(&Fault::SlowMove);
+        let from = path.clone();
         let answer = change(control, &method, path, request).await;
+        if slow {
+            lock(&known.files).create_folder(&from);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            lock(&known.files).remove(&from);
+        }
         lock(&known.history).push(format!("{line} {}", answer.status().as_u16()));
         return answer;
     }
@@ -424,7 +435,7 @@ fn describe(xml: &mut String, path: &str, node: &Node) {
 
 /// A time as HTTP writes it.
 fn date(seconds: u64) -> String {
-    httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+    httpdate::fmt_http_date(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
 fn part(control: Arc<Control>, path: String, file: File, headers: &HeaderMap) -> Response {

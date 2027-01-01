@@ -13,7 +13,7 @@ use mountli_storage::{Entry, Error, Expect, Mark, Progress, Result, Source, Stor
 use tokio::sync::Notify;
 
 use crate::{
-    Change, Core, Link, Shared, Upload,
+    Change, Core, Link, SOME, Shared, Upload,
     content::blocks,
     db::{ROOT, Row, moment},
     names,
@@ -72,6 +72,7 @@ impl Shared {
         if core.link != link {
             tracing::info!("the server is {}", if link == Link::Online { "reachable" } else { "not available" });
             core.link = link;
+            core.since = SystemTime::now();
             drop(core);
             self.announce(Change::Status);
         }
@@ -454,10 +455,15 @@ impl Shared {
             core.discard(self, id, store);
         }
         match answer {
-            Some(Ok(Sent::Done(entry))) => core.db.change(|db| {
-                db.set_there(id, Some((place.0, &place.1)))?;
-                db.set_sent(id, version, entry.mark.as_ref())
-            }),
+            Some(Ok(Sent::Done(entry))) => {
+                core.saved.retain(|(known, _)| *known != id);
+                core.saved.push_front((id, SystemTime::now()));
+                core.saved.truncate(SOME);
+                core.db.change(|db| {
+                    db.set_there(id, Some((place.0, &place.1)))?;
+                    db.set_sent(id, version, entry.mark.as_ref())
+                })
+            }
             Some(Ok(Sent::Conflict(entry))) if row.parent.is_some() => {
                 tracing::info!("a file was changed in two places, both versions are kept");
                 core.db.change(|db| {

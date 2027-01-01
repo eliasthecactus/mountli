@@ -24,7 +24,7 @@ pub struct Mount {
 
 impl Mount {
     /// `name` is what file managers show.
-    pub fn new(files: Files, name: &str, folder: &Path, runtime: Handle) -> io::Result<Self> {
+    pub fn new(files: Files, name: &str, folder: &Path, read_only: bool, runtime: Handle) -> io::Result<Self> {
         clear(folder)?;
         std::fs::create_dir_all(folder)?;
         // What is in the folder would be hidden for as long as Mountli runs.
@@ -39,6 +39,9 @@ impl Mount {
             MountOption::FSName(name.replace(',', " ")),
             MountOption::Subtype("mountli".to_owned()),
         ];
+        if read_only {
+            config.mount_options.push(MountOption::RO);
+        }
         let answers = files::Answers::new(files.clone(), runtime.clone());
         let session = fuser::spawn_mount(answers, folder, &config)?;
         let teller = runtime.spawn(tell(files.clone(), session.notifier()));

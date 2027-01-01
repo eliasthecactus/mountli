@@ -459,6 +459,18 @@ impl Db {
         Ok(self.one("SELECT coalesce(sum(here), 0) FROM item", [])?.unwrap_or(0))
     }
 
+    /// What programs have used last, and when.
+    pub fn opened(&self, count: usize) -> Result<Vec<(Row, u64)>> {
+        let rows =
+            self.rows("WHERE used > 0 AND NOT folder AND parent IS NOT NULL ORDER BY used DESC LIMIT ?1", [count])?;
+        rows.into_iter()
+            .map(|row| {
+                let used = self.one("SELECT used FROM item WHERE id = ?1", [row.id])?.unwrap_or(0);
+                Ok((row, used))
+            })
+            .collect()
+    }
+
     /// Content that could be fetched again, the longest unused first.
     pub fn spare(&self) -> Result<Vec<Row>> {
         self.rows("WHERE here > 0 AND version = sent AND above IS NOT NULL AND parent IS NOT NULL ORDER BY used", [])

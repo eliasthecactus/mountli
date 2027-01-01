@@ -1,0 +1,29 @@
+[package]
+name = "mountli-desktop"
+description = "What Mountli needs from Windows, Mac and Linux: folders, and a safe for the key"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+mountli-engine.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dirs = "6"
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "crypto-rust", "tokio"] }
+mountli-fuse.workspace = true
+
+[lints]
+workspace = true

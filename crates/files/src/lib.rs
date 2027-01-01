@@ -10,7 +10,7 @@ mod names;
 mod sync;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, TryLockError},
     ops::Range,
     path::{Path, PathBuf},
@@ -39,11 +39,19 @@ pub struct Options {
     pub quiet: Duration,
     /// How long a folder counts as current.
     pub fresh: Duration,
+    /// Nothing here ever changes anything on the server.
+    pub read_only: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { limit: 10 << 30, ask_above: 50, quiet: Duration::from_millis(1_500), fresh: Duration::from_secs(5) }
+        Self {
+            limit: 10 << 30,
+            ask_above: 50,
+            quiet: Duration::from_millis(1_500),
+            fresh: Duration::from_secs(5),
+            read_only: false,
+        }
     }
 }
 
@@ -114,9 +122,19 @@ pub struct Conflict {
     pub time: SystemTime,
 }
 
+/// Something that happened to a file a while ago.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Past {
+    pub path: String,
+    pub time: SystemTime,
+    pub state: State,
+}
+
 #[derive(Clone, Debug)]
 pub struct Status {
     pub link: Link,
+    /// Since when this is so.
+    pub since: SystemTime,
     pub waiting_files: usize,
     pub waiting_bytes: u64,
     /// Deletions that wait for a yes.
@@ -127,6 +145,12 @@ pub struct Status {
     pub problems: Vec<(String, String)>,
     /// Space on this device.
     pub here: u64,
+    /// The next ones that wait, with their sizes.
+    pub next: Vec<(String, u64)>,
+    /// What the server has confirmed since Mountli started, the newest first.
+    pub saved: Vec<Past>,
+    /// What programs have opened, the newest first.
+    pub opened: Vec<Past>,
 }
 
 /// What to do about two versions.
@@ -197,6 +221,8 @@ struct Core {
     clock: u64,
     listings: usize,
     link: Link,
+    since: SystemTime,
+    saved: VecDeque<(i64, SystemTime)>,
     again: Instant,
     pause: Duration,
     /// A person agreed to delete this many things.
@@ -233,7 +259,7 @@ impl Files {
         let lock = File::options().create(true).truncate(false).write(true).open(dir.join("lock")).map_err(here)?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(here("another Mountli already works with this location")),
+            Err(TryLockError::WouldBlock) => return Err(here(Self::IN_USE)),
             Err(TryLockError::Error(error)) => return Err(here(error)),
         }
         let mut core = Core {
@@ -251,6 +277,8 @@ impl Files {
             clock: 0,
             listings: 0,
             link: Link::Unknown,
+            since: SystemTime::now(),
+            saved: VecDeque::new(),
             again: Instant::now(),
             pause: Duration::ZERO,
             agreed: 0,
@@ -275,6 +303,8 @@ impl Files {
     }
 
     pub const ROOT: u64 = ROOT as u64;
+    /// What [`Files::open`] says while somebody else has the same folder open.
+    pub const IN_USE: &str = "another Mountli already works with this location";
 
     pub fn changes(&self) -> broadcast::Receiver<Change> {
         self.shared.changes.subscribe()
@@ -325,6 +355,7 @@ impl Files {
     }
 
     pub fn create_file(&self, folder: u64, name: &str) -> Result<Handle> {
+        self.shared.may_change()?;
         let id = {
             let mut core = self.shared.core();
             core.free(folder as i64, name)?;
@@ -337,6 +368,7 @@ impl Files {
     }
 
     pub fn create_folder(&self, folder: u64, name: &str) -> Result<Item> {
+        self.shared.may_change()?;
         let item = {
             let mut core = self.shared.core();
             core.free(folder as i64, name)?;
@@ -368,6 +400,7 @@ impl Files {
     }
 
     pub fn set_modified(&self, id: u64, time: SystemTime) -> Result<()> {
+        self.shared.may_change()?;
         let id = id as i64;
         let mut core = self.shared.core();
         let row = core.db.get(id)?;
@@ -513,6 +546,12 @@ impl Files {
         open.into_iter().try_for_each(|id| self.shared.save(id))
     }
 
+    /// Everything that a person wants to have on this device: its number, its path, and whether it is a folder.
+    pub fn kept(&self) -> Result<Vec<(u64, String, bool)>> {
+        let core = self.shared.core();
+        core.db.kept()?.into_iter().map(|row| Ok((row.id as u64, core.db.path(row.id)?, row.folder))).collect()
+    }
+
     pub fn status(&self) -> Result<Status> {
         self.shared.core().status()
     }
@@ -535,6 +574,9 @@ impl Files {
         }
     }
 }
+
+/// Enough for a screen.
+const SOME: usize = 20;
 
 fn here_or_full(error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::StorageFull { Error::Full } else { here(error) }
@@ -574,7 +616,14 @@ impl Shared {
         core.gates.entry(id).or_default().clone()
     }
 
+    fn may_change(&self) -> Result<()> {
+        if self.options.read_only { Err(Error::Refused("this location is read only".to_owned())) } else { Ok(()) }
+    }
+
     fn open(self: &Arc<Self>, id: i64, write: bool) -> Result<Handle> {
+        if write {
+            self.may_change()?;
+        }
         let mut core = self.core();
         let row = core.db.get(id)?;
         if row.folder {
@@ -730,6 +779,7 @@ impl Shared {
     }
 
     fn rename(self: &Arc<Self>, id: i64, folder: i64, name: &str, replace: bool) -> Result<()> {
+        self.may_change()?;
         check(name)?;
         let mut guard = self.core();
         let core = &mut *guard;
@@ -791,6 +841,7 @@ impl Shared {
     }
 
     fn remove(self: &Arc<Self>, id: i64, all: bool) -> Result<()> {
+        self.may_change()?;
         let mut guard = self.core();
         let core = &mut *guard;
         let row = core.db.get(id)?;
@@ -948,6 +999,7 @@ impl Core {
         let mut transfers: Vec<_> = self
             .uploads
             .iter()
+            .filter(|(id, _)| self.db.get(**id).is_ok_and(|row| row.parent.is_some()))
             .map(|(id, upload)| Transfer {
                 path: path(*id),
                 up: true,
@@ -964,6 +1016,10 @@ impl Core {
             time: moment(time),
         };
         let problems = self.db.troubled()?.into_iter().map(|row| (path(row.id), row.problem.unwrap_or_default()));
+        let next = waiting.iter().filter(|row| !self.uploads.contains_key(&row.id)).take(SOME);
+        let past = |row: Row, time| Past { path: path(row.id), time, state: self.state(&row) };
+        // Deleted in the meantime: nothing to say about it any more.
+        let saved = self.saved.iter().filter_map(|(id, time)| Some(past(self.db.get(*id).ok()?, *time)));
         Ok(Status {
             link: self.link.clone(),
             waiting_files: waiting.len(),
@@ -973,6 +1029,10 @@ impl Core {
             conflicts: self.db.conflicts()?.into_iter().map(conflict).collect(),
             problems: problems.collect(),
             here: self.db.space()?,
+            since: self.since,
+            next: next.map(|row| (path(row.id), row.size)).collect(),
+            saved: saved.collect(),
+            opened: self.db.opened(SOME)?.into_iter().map(|(row, time)| past(row, moment(time))).collect(),
         })
     }
 

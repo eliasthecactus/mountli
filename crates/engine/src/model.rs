@@ -2,6 +2,9 @@
 //!
 //! These are facts, not sentences. The words belong to the interface, so that it can speak more than one language.
 
+use std::collections::BTreeMap;
+
+pub use mountli_storage::Provider;
 use serde::{Deserialize, Serialize};
 
 /// Where a file is. The interface draws this as two dots: the left one is this device, the right one is the server.
@@ -22,18 +25,85 @@ pub enum Place {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Provider {
-    WebDav,
-    Sftp,
-    S3,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Kind {
     File,
     Folder,
     Image,
+}
+
+/// What a person fills in for a location. Secrets go the other way never again.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Form {
+    pub name: String,
+    pub provider: Provider,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+    /// Empty ones stay as they are, if the location exists already.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub read_only: bool,
+    /// How much of this device it may use, in bytes.
+    #[serde(default = "usual_limit")]
+    pub limit: u64,
+}
+
+fn usual_limit() -> u64 {
+    10_000_000_000
+}
+
+/// Something that needs a person. The interface decides by the code, and the message is for people.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Problem {
+    pub code: String,
+    pub message: String,
+    pub detail: Option<String>,
+}
+
+/// Two versions of one file. Both are kept until somebody decides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    /// The version from this device, which carries the new name.
+    pub id: u64,
+    pub mine: String,
+    pub other: String,
+    pub at: u64,
+}
+
+/// A change that the server does not take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    pub name: String,
+    pub reason: String,
+}
+
+/// One file or folder in a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: u64,
+    pub name: String,
+    pub kind: Kind,
+    pub size: u64,
+    /// In seconds since 1970.
+    pub modified: u64,
+    pub place: Place,
+    /// A person wants to have it on this device.
+    pub kept: bool,
+}
+
+/// What is in a folder, and the way to it from the top.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing {
+    pub folder: u64,
+    pub way: Vec<Step>,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub id: u64,
+    pub name: String,
 }
 
 /// One storage that Mountli shows as a folder.
@@ -45,19 +115,36 @@ pub struct Location {
     pub provider: Provider,
     /// The host, without a login.
     pub address: String,
+    /// Everything else about it that is not secret, for the form.
+    pub options: BTreeMap<String, String>,
     pub read_only: bool,
+    /// Where the folder is on this device, if there is one.
+    pub folder: Option<String>,
+    /// A person has disconnected it.
+    pub paused: bool,
+    pub problem: Option<Problem>,
     pub place: Place,
     /// Changes that are not on the server yet.
     pub waiting: Waiting,
     /// Files that were changed here and on the server.
-    pub conflicts: u32,
+    pub conflicts: Vec<Conflict>,
+    pub refused: Vec<Refused>,
+    /// So many deletions at once that somebody should have a look first.
+    pub deletions: u32,
     /// Since when the server cannot be reached, in seconds since 1970.
     pub unreachable_since: Option<u64>,
     pub space: Space,
     /// The newest first.
     pub activity: Vec<Activity>,
     /// Files and folders that always stay on this device.
-    pub kept: Vec<String>,
+    pub kept: Vec<Kept>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub id: u64,
+    pub name: String,
+    pub kind: Kind,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

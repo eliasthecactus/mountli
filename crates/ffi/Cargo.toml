@@ -1,0 +1,36 @@
+[package]
+name = "mountli-ffi"
+description = "Makes the storage of Mountli usable from Swift and Kotlin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mountli_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "bindings"
+required-features = ["bindings"]
+
+[features]
+# The program that writes the Swift and Kotlin side.
+bindings = ["uniffi/cli"]
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false }
+mountli-storage.workspace = true
+thiserror = "2"
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+uniffi = "0.33"
+
+[dev-dependencies]
+mountli-testserver.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

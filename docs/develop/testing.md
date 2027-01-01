@@ -9,6 +9,10 @@ A test describes what somebody can count on, not how the code does it. When you 
 | Engine | Database, lock, settings, calls | `cargo test -p mountli-engine` |
 | Web server | Who gets in, and who does not | `cargo test -p mountli-web` |
 | Command line | The real program, with its real output | `cargo test -p mountli` |
+| Storage | Listing, reading and a server that disappears, over WebDAV | `cargo test -p mountli-storage` |
+| Real folders | [The conditions for a mount](./systems#proving-a-mount), with a real folder on Linux and Windows | `cargo test -p mountli --test mount` |
+| Android folder | The same conditions, in an emulator | on GitHub, or [by hand](./systems#try-it-yourself) |
+| iPhone folder | The extension builds. The conditions are checked by hand | `scripts/apple.sh phone` |
 | Interface, small | Sizes, times, sentences, addresses | `npm test` |
 | Interface, real | The built interface with the real engine in a browser, as a computer and as a phone, light and dark, with a check for accessibility | `npm run test:e2e` |
 | App | The real app starts and shows its first page, on Mac, Windows and Linux | `npm run test:smoke` |
@@ -24,7 +28,7 @@ The tests in a browser start a server of their own each, on a free port, with a 
 | The same tests for every provider | [What they contain](./providers#the-tests), against Nextcloud, OpenSSH and MinIO in containers |
 | Pull the plug | The engine is stopped after each step of a save, and started again |
 | Two devices | Thousands of random changes and interruptions. No content may be missing in the end |
-| Real mounts | Finder, Explorer and Linux on real systems. The memory on a real iPhone |
+| Finder and iPhone | The conditions for a mount in Finder, and the memory on a real iPhone |
 
 ## Rules
 

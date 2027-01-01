@@ -16,3 +16,8 @@ playwright-report/
 *.keystore
 *.mobileprovision
 .DS_Store
+apple/generated/
+apple/Mountli.xcodeproj/
+android/files/generated/
+android/.gradle/
+android/**/build/

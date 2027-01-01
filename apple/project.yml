@@ -1,0 +1,85 @@
+# The File Provider extension for the Mac and the iPhone, with a small app around it that proves that it works.
+# `scripts/apple.sh` makes the Xcode project from this file.
+name: Mountli
+options:
+  bundleIdPrefix: ch.benavo.mountli
+  deploymentTarget: { macOS: "13.0", iOS: "16.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/generated
+    # By its path, because `-l` would prefer the dynamic library next to it, which no system loads from there.
+    OTHER_LDFLAGS: ['"$(MOUNTLI_LIBRARIES)/$(MOUNTLI_TARGET)/$(MOUNTLI_PROFILE)/libmountli_ffi.a"', -framework, SystemConfiguration, -framework, Security]
+    "MOUNTLI_TARGET[sdk=macosx*]": aarch64-apple-darwin
+    "MOUNTLI_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
+    "MOUNTLI_TARGET[sdk=iphoneos*]": aarch64-apple-ios
+    ARCHS: arm64
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    ENABLE_HARDENED_RUNTIME: YES
+    # On the Mac, a group belongs to a team. On the iPhone, it is registered with Apple.
+    "MOUNTLI_GROUP[sdk=macosx*]": $(DEVELOPMENT_TEAM).ch.benavo.mountli.proof
+    "MOUNTLI_GROUP[sdk=iphone*]": group.ch.benavo.mountli.proof
+
+targetTemplates:
+  App:
+    type: application
+    sources: [Proof, Shared.swift]
+    settings:
+      base:
+        PRODUCT_NAME: Mountli Proof
+        PRODUCT_BUNDLE_IDENTIFIER: ch.benavo.mountli.proof
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        OTHER_LDFLAGS: []
+    info:
+      path: generated/${target_name}.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        MountliGroup: $(MOUNTLI_GROUP)
+        LSUIElement: true
+  Extension:
+    type: app-extension
+    sources: [Files, Shared.swift, generated/mountli_ffi.swift]
+    settings:
+      base:
+        PRODUCT_NAME: Mountli Files
+        PRODUCT_BUNDLE_IDENTIFIER: ch.benavo.mountli.proof.files
+        APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: generated/${target_name}.plist
+      properties:
+        CFBundleDisplayName: Mountli
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        MountliGroup: $(MOUNTLI_GROUP)
+        # The test server speaks plain HTTP on this computer.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProvider
+          NSExtensionFileProviderDocumentGroup: $(MOUNTLI_GROUP)
+          NSExtensionFileProviderSupportsEnumeration: true
+
+targets:
+  ProofMac:
+    templates: [App]
+    platform: macOS
+    entitlements: { path: generated/ProofMac.entitlements, properties: &mac { com.apple.security.app-sandbox: true, com.apple.security.network.client: true, com.apple.security.application-groups: [$(MOUNTLI_GROUP)] } }
+    dependencies: [{ target: FilesMac }]
+  FilesMac:
+    templates: [Extension]
+    platform: macOS
+    entitlements: { path: generated/FilesMac.entitlements, properties: *mac }
+  ProofPhone:
+    templates: [App]
+    platform: iOS
+    entitlements: { path: generated/ProofPhone.entitlements, properties: &phone { com.apple.security.application-groups: [$(MOUNTLI_GROUP)] } }
+    dependencies: [{ target: FilesPhone }]
+  FilesPhone:
+    templates: [Extension]
+    platform: iOS
+    entitlements: { path: generated/FilesPhone.entitlements, properties: *phone }

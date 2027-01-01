@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- A big and a little mountain. `npm run icons` makes every picture of the icon from this file. -->
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#1f86f5"/><stop offset="1" stop-color="#0058c2"/></linearGradient>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <clipPath id="big"><path d="M239.3,764.0A52,52 0 0 1 194.1,686.3L403.3,317.8A56,56 0 0 1 500.7,317.8L709.9,686.3A52,52 0 0 1 664.7,764.0Z"/></clipPath>
+  <clipPath id="little"><path d="M582.5,764.0A46,46 0 0 1 543.3,693.8L660.1,504.7A46,46 0 0 1 738.8,505.4L850.8,694.5A46,46 0 0 1 811.3,764.0Z"/></clipPath>
+  <path d="M582.5,764.0A46,46 0 0 1 543.3,693.8L660.1,504.7A46,46 0 0 1 738.8,505.4L850.8,694.5A46,46 0 0 1 811.3,764.0Z" fill="#5fb2ff"/>
+  <path d="M560 0H860V566 q-26 40-58 6 q-28-28-56 6 q-34 40-68 0 q-26-28-54 2 q-26 20-64 -14Z" fill="#fff" opacity=".85" clip-path="url(#little)"/>
+  <path d="M239.3,764.0A52,52 0 0 1 194.1,686.3L403.3,317.8A56,56 0 0 1 500.7,317.8L709.9,686.3A52,52 0 0 1 664.7,764.0Z" fill="#9fd2ff"/>
+  <path d="M300 0H620V470 q-34 48-74 6 q-34-34-66 6 q-38 46-78 2 q-28-32-60 0 q-30 28-60 -14 Z" fill="#fff" clip-path="url(#big)"/>
+</svg>

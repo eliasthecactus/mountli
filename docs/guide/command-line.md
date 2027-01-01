@@ -2,7 +2,7 @@
 
 <Status is="works">
 
-Two commands work today: `status` and `serve`. Adding locations follows with release 0.1.
+`status` and `serve` work today, and `mount` as a first try on Linux and Windows. Adding locations follows with release 0.1.
 
 </Status>
 
@@ -30,6 +30,18 @@ Opens Mountli in a browser on this computer. It accepts nobody from outside. [Mo
 |---|---|
 | `--port <PORT>` | The port to listen on, 8717 if you name none. `0` takes any free one. |
 | `--examples`, `--dir` | As above |
+
+## `mountli mount` {#mount}
+
+Shows a WebDAV server as a folder, to try whether this works on your system. Only on Linux and Windows, and only for reading. It stays until you press Ctrl+C.
+
+```
+mountli mount https://cloud.example.ch/remote.php/dav/files/anna ~/Cloud --user anna
+```
+
+The folder has to be empty. The password comes from the variable `MOUNTLI_PASSWORD`, so that it does not end up in the list of running programs.
+
+If Mountli was ended by force, `mountli unmount ~/Cloud` takes the folder away. Starting `mount` again does the same.
 
 ## Where the data is
 

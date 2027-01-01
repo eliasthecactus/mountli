@@ -50,6 +50,17 @@ fn mountli(data: &Path) -> Command {
     command
 }
 
+/// Shows where every thread of a program is, if this computer has the tool for it.
+fn look_into(program: u32) {
+    let debugger = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe";
+    let look = ["-pv", "-p", &program.to_string(), "-c", "~*kn 60;q"].map(str::to_owned);
+    let places = std::env::var("PROGRAMS").unwrap_or_default();
+    match Command::new(debugger).args(["-y", &places]).args(look).stdin(Stdio::null()).output() {
+        Ok(output) => println!("{}", String::from_utf8_lossy(&output.stdout)),
+        Err(error) => println!("    no debugger: {error}"),
+    }
+}
+
 impl Windows {
     fn new(server: TestServer) -> Self {
         Self::with(server, &[])
@@ -117,9 +128,9 @@ impl Windows {
         fs::read_to_string(self.at(path)).is_ok_and(|found| found == text)
     }
 
-    /// Every file on the server with its text.
+    /// Every file on the server with its text, without the parts of an upload that was interrupted.
     fn texts(&self) -> BTreeMap<String, String> {
-        let all = self.server.control.all().into_iter();
+        let all = self.server.control.all().into_iter().filter(|(path, _)| !path.contains("/.mountli-"));
         all.filter_map(|(path, text)| Some((path, String::from_utf8(text?.to_vec()).unwrap()))).collect()
     }
 
@@ -136,6 +147,10 @@ impl Windows {
 impl Drop for Windows {
     fn drop(&mut self) {
         if let Some(mut program) = self.program.take() {
+            if thread::panicking() {
+                println!("    the program itself: {:?}", program.try_wait());
+                look_into(program.id());
+            }
             let _ = program.kill();
             let _ = program.wait();
         }
@@ -464,8 +479,7 @@ fn many_new_files_arrive() {
         }
     });
     soon("all of them are on the server", 100, || {
-        let all = windows.server.control.all();
-        all.iter().filter(|(path, text)| path.starts_with("/New/") && text.is_some()).count() == COUNT
+        windows.texts().keys().filter(|path| path.starts_with("/New/")).count() == COUNT
     });
     println!("    folders listed in the meantime: {}", windows.server.control.listed() - listed);
     for (path, text) in windows.texts().iter().filter(|(path, _)| path.starts_with("/New/")) {

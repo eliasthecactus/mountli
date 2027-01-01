@@ -623,7 +623,8 @@ impl Keeper {
             Some((item, note)) => self.wait(self.files.take_if(item.id, note.edition, &path, modified, same))?,
             None => self.wait(self.files.add_if(parent, &entry.name, &path, modified, same))?,
         };
-        let note = Note { parent, name: entry.name.clone(), ..Note::of(&item) };
+        let (size, modified) = (found.size, millis(modified));
+        let note = Note { parent, name: entry.name.clone(), size, modified, ..Note::of(&item) };
         self.shared.index().set(note.clone(), false);
         tracing::debug!("a new file is taken over");
         if !disk::agree(&path, false, &note, usn)? {

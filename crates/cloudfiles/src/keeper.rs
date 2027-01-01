@@ -384,8 +384,9 @@ impl Keeper {
         let (path, found) = (self.shared.at(&entry.path), &mut entry.found);
         let (newer, read_only) = (item.edition != base.edition, self.files.read_only());
         let note = Note { edition: item.edition, ..base.clone() };
-        // Without content, only something like a time was changed.
-        let changed = !found.in_sync && found.whole && !same_content(found, &item);
+        // Otherwise only something like a time was changed.
+        let other = found.whole || found.written || (!newer && found.size != item.size);
+        let changed = !found.in_sync && other && !same_content(found, &item);
         if changed && read_only {
             return Ok((item, None));
         }

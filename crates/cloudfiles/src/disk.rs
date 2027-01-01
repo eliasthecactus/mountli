@@ -39,6 +39,7 @@ pub const READ_ONLY: u32 = 0x1;
 const DIRECTORY: u32 = 0x10;
 const REPARSE_POINT: u32 = 0x400;
 
+const ERROR_INVALID_HANDLE: i32 = 6;
 pub const ERROR_SHARING_VIOLATION: i32 = 32;
 pub const ERROR_LOCK_VIOLATION: i32 = 33;
 
@@ -96,6 +97,8 @@ pub struct Found {
     pub in_sync: bool,
     /// All of its content is here. For a folder: all of its names.
     pub whole: bool,
+    /// Programs have written something into it since then.
+    pub written: bool,
     pub pin: PinState,
     pub size: u64,
     pub modified: SystemTime,
@@ -118,12 +121,14 @@ pub fn look(path: &Path) -> io::Result<Option<Found>> {
         return Ok(None);
     }
     let state = placeholder.state().map_err(plain)?;
+    tracing::debug!("found {info:?}, {state:?}, size {}", about.file_size());
     Ok(Some(Found {
         name,
         folder: about.file_attributes() & DIRECTORY != 0,
         note: info.as_ref().and_then(|info| Note::read(info.blob())),
         in_sync: info.as_ref().is_some_and(|info| info.is_in_sync()),
         whole: state.is_none_or(|state| !state.partial() && !state.partial_on_disk()),
+        written: info.as_ref().is_some_and(|info| info.modified_data_size() > 0),
         pin: info.map_or(PinState::Unspecified, |info| info.pin_state()),
         size: about.file_size(),
         modified: about.modified()?,
@@ -148,7 +153,8 @@ pub fn is_absent(error: &io::Error) -> bool {
 
 /// Another program has it open. That ends some time.
 pub fn is_in_use(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+    // The handle of somebody who has a file alone is not valid any more as soon as another program wants to have it.
+    matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_INVALID_HANDLE))
 }
 
 /// Never follows a link, and never asks for content.
@@ -230,23 +236,32 @@ pub fn remember(path: &Path, folder: bool, note: &Note) -> io::Result<()> {
 
 /// The server has another version. Fails if somebody has changed the file here.
 pub fn renew(path: &Path, note: &Note, item: &Item, read_only: bool) -> io::Result<()> {
-    let mut entry = alone(path, false)?;
-    if entry.info().map_err(plain)?.is_some_and(|info| matches!(info.pin_state(), PinState::Pinned)) {
-        // Windows never takes the content away from such a file.
-        entry.mark_pin(PinState::Unspecified, PinOptions::default()).map_err(plain)?;
-    }
     let blob = note.write();
     let options = UpdateOptions::default().metadata(metadata(item, read_only)).blob(&blob);
-    entry.update(options.update_if_in_sync().mark_in_sync().dehydrate(), None).map_err(plain)?;
-    Ok(())
+    empty(path, options.mark_in_sync())
 }
 
 /// Takes the content away. Fails if somebody has changed the file here.
 pub fn free(path: &Path) -> io::Result<()> {
-    let mut entry = alone(path, false)?;
-    entry.mark_pin(PinState::Unspecified, PinOptions::default()).map_err(plain)?;
-    entry.update(UpdateOptions::default().update_if_in_sync().dehydrate(), None).map_err(plain)?;
-    Ok(())
+    empty(path, UpdateOptions::default())?;
+    pin(path, false, PinState::Unspecified)
+}
+
+fn empty(path: &Path, options: UpdateOptions<'_>) -> io::Result<()> {
+    let info = alone(path, false)?.info().map_err(plain)?;
+    // Windows never takes the content away from a file that should always be here.
+    let pinned = info.is_some_and(|info| matches!(info.pin_state(), PinState::Pinned));
+    if pinned {
+        pin(path, false, PinState::Unspecified)?;
+    }
+    let emptied = alone(path, false).and_then(|mut entry| {
+        entry.update(options.update_if_in_sync().dehydrate(), None).map_err(plain)?;
+        Ok(())
+    });
+    if pinned && emptied.is_err() {
+        pin(path, false, PinState::Pinned)?;
+    }
+    emptied
 }
 
 pub fn pin(path: &Path, folder: bool, state: PinState) -> io::Result<()> {

@@ -1,0 +1,1091 @@
+//! Keeps the files of one location on this device, and every change until the server has it.
+//!
+//! Programs never wait for an upload. They write into a file on this disk, and Mountli sends it as soon as they are
+//! done. What was read once is there the next time, also without a network.
+
+mod content;
+mod db;
+mod merge;
+mod names;
+mod sync;
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, TryLockError},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant, SystemTime},
+};
+
+use bytes::Bytes;
+use mountli_storage::{Error, Progress, Result, Storage};
+use tokio::{
+    sync::{Notify, broadcast},
+    task::{AbortHandle, JoinHandle},
+};
+
+use content::{Content, here};
+use db::{Db, ROOT, Row, millis, moment};
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Content that was read may take this much space. Files that are kept on purpose, and changes that the server does
+    /// not have yet, are not counted.
+    pub limit: u64,
+    /// More deletions than this at once wait for a person.
+    pub ask_above: usize,
+    /// How long nothing may happen to a file before it is sent. Programs often write a file several times.
+    pub quiet: Duration,
+    /// How long a folder counts as current.
+    pub fresh: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { limit: 10 << 30, ask_above: 50, quiet: Duration::from_millis(1_500), fresh: Duration::from_secs(5) }
+    }
+}
+
+/// Where a file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Only its name is here.
+    Server,
+    /// Parts of it are here as well.
+    Partly,
+    /// The same on both sides.
+    Both,
+    /// Changed here, and not yet on the server.
+    Waiting,
+    Sending,
+    /// A file that a program writes only for itself. It is never sent.
+    Here,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: u64,
+    pub parent: u64,
+    pub name: String,
+    pub folder: bool,
+    pub size: u64,
+    pub modified: SystemTime,
+    pub state: State,
+    /// Marked by a person: always keep this on the device.
+    pub kept: bool,
+}
+
+/// What a system has to hear, because it remembers names and content on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Something with this name appeared or disappeared.
+    Name { parent: u64, name: String },
+    /// The file has other content now.
+    Content { id: u64 },
+    /// Worth asking for the status again.
+    Status,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// Nothing was asked yet.
+    Unknown,
+    Online,
+    Offline(String),
+    /// Nothing goes on before a person has done something. The error says what.
+    Stopped(Error),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub path: String,
+    pub up: bool,
+    pub done: u64,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub mine: u64,
+    pub mine_path: String,
+    pub other: u64,
+    pub other_path: String,
+    pub time: SystemTime,
+}
+
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub link: Link,
+    pub waiting_files: usize,
+    pub waiting_bytes: u64,
+    /// Deletions that wait for a yes.
+    pub asked_deletions: usize,
+    pub transfers: Vec<Transfer>,
+    pub conflicts: Vec<Conflict>,
+    /// Path and reason of everything that the server does not take.
+    pub problems: Vec<(String, String)>,
+    /// Space on this device.
+    pub here: u64,
+}
+
+/// What to do about two versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Both,
+    Mine,
+    Other,
+}
+
+/// One location. Cheap to clone; it ends with the last copy.
+#[derive(Clone)]
+pub struct Files {
+    shared: Arc<Shared>,
+    _tasks: Arc<Tasks>,
+}
+
+struct Tasks(Arc<Shared>);
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        // Every step can be repeated, so nobody has to wait for a server that may not answer.
+        for task in self.0.tasks.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+            task.abort();
+        }
+    }
+}
+
+struct Shared {
+    dir: PathBuf,
+    options: Options,
+    core: Mutex<Core>,
+    /// Something is to be done for the server.
+    wake: Notify,
+    /// Something is to be kept here.
+    keep: Notify,
+    changes: broadcast::Sender<Change>,
+    tasks: Mutex<Vec<AbortHandle>>,
+    _lock: File,
+}
+
+struct Upload {
+    store: i64,
+    size: u64,
+    progress: Progress,
+    cancel: Arc<Notify>,
+}
+
+/// Everything that changes, behind one lock. Nobody waits for a server while holding it.
+struct Core {
+    db: Db,
+    storage: Storage,
+    contents: HashMap<i64, Arc<Content>>,
+    /// Open files: how many read, how many write.
+    open: HashMap<i64, (usize, usize)>,
+    /// Files whose next write needs no preparation, and when they were last written.
+    ready: HashMap<i64, u64>,
+    gates: HashMap<i64, Arc<tokio::sync::Mutex<()>>>,
+    uploads: HashMap<i64, Upload>,
+    /// Nothing is done with these before this moment.
+    later: HashMap<i64, Instant>,
+    /// When a folder was last listed.
+    seen: HashMap<i64, Instant>,
+    /// Places on the server that are being changed right now.
+    busy: HashSet<(i64, String)>,
+    /// Places that were changed while somebody was listing. An older listing knows nothing about that.
+    touched: HashMap<(i64, String), u64>,
+    clock: u64,
+    listings: usize,
+    link: Link,
+    again: Instant,
+    pause: Duration,
+    /// A person agreed to delete this many things.
+    agreed: usize,
+    asked: usize,
+}
+
+/// An open file. Closes itself.
+pub struct Handle {
+    shared: Arc<Shared>,
+    id: i64,
+    write: bool,
+    /// Readers stay with the version that they have opened, as long as nobody changes it here.
+    content: Arc<Content>,
+}
+
+impl Handle {
+    pub fn id(&self) -> u64 {
+        self.id as u64
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.shared.close(self.id, self.write);
+    }
+}
+
+impl Files {
+    /// Must be called inside a Tokio runtime, which then does the work in the background.
+    pub fn open(dir: &Path, storage: Storage, options: Options) -> Result<Self> {
+        fs::create_dir_all(dir.join("content")).map_err(here)?;
+        let lock = File::options().create(true).truncate(false).write(true).open(dir.join("lock")).map_err(here)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Err(here("another Mountli already works with this location")),
+            Err(TryLockError::Error(error)) => return Err(here(error)),
+        }
+        let mut core = Core {
+            db: Db::open(dir)?,
+            storage,
+            contents: HashMap::new(),
+            open: HashMap::new(),
+            ready: HashMap::new(),
+            gates: HashMap::new(),
+            uploads: HashMap::new(),
+            later: HashMap::new(),
+            seen: HashMap::new(),
+            busy: HashSet::new(),
+            touched: HashMap::new(),
+            clock: 0,
+            listings: 0,
+            link: Link::Unknown,
+            again: Instant::now(),
+            pause: Duration::ZERO,
+            agreed: 0,
+            asked: 0,
+        };
+        core.recover(dir)?;
+        let shared = Arc::new(Shared {
+            dir: dir.to_owned(),
+            options,
+            core: Mutex::new(core),
+            wake: Notify::new(),
+            keep: Notify::new(),
+            changes: broadcast::channel(1_024).0,
+            tasks: Mutex::default(),
+            _lock: lock,
+        });
+        shared.spawn(sync::run(shared.clone()));
+        shared.spawn(sync::keep(shared.clone()));
+        shared.spawn(sync::tidy(shared.clone()));
+        Ok(Self { shared: shared.clone(), _tasks: Arc::new(Tasks(shared)) })
+    }
+
+    pub const ROOT: u64 = ROOT as u64;
+
+    pub fn changes(&self) -> broadcast::Receiver<Change> {
+        self.shared.changes.subscribe()
+    }
+
+    /// Everything in a folder. Without a connection, what was known last.
+    pub async fn list(&self, folder: u64) -> Result<Vec<Item>> {
+        let folder = folder as i64;
+        self.shared.refresh(folder, self.shared.options.fresh).await?;
+        let core = self.shared.core();
+        Ok(core.db.children(folder)?.into_iter().map(|row| core.item(row)).collect())
+    }
+
+    pub async fn find(&self, folder: u64, name: &str) -> Result<Item> {
+        self.shared.refresh(folder as i64, self.shared.options.fresh).await?;
+        let core = self.shared.core();
+        core.db.child(folder as i64, name)?.map(|row| core.item(row)).ok_or(Error::Absent)
+    }
+
+    /// By the path from the top of the location.
+    pub async fn at(&self, path: &str) -> Result<Item> {
+        let mut item = self.about(Self::ROOT)?;
+        for name in path.split('/').filter(|name| !name.is_empty()) {
+            item = self.find(item.id, name).await?;
+        }
+        Ok(item)
+    }
+
+    pub fn about(&self, id: u64) -> Result<Item> {
+        let core = self.shared.core();
+        core.db.get(id as i64).map(|row| core.item(row))
+    }
+
+    /// What is known about a folder, without asking anybody.
+    pub fn known(&self, folder: u64) -> Result<Vec<Item>> {
+        let core = self.shared.core();
+        Ok(core.db.children(folder as i64)?.into_iter().map(|row| core.item(row)).collect())
+    }
+
+    pub fn path(&self, id: u64) -> Result<String> {
+        self.shared.core().db.path(id as i64)
+    }
+
+    pub fn open_file(&self, id: u64, write: bool) -> Result<Handle> {
+        self.shared.open(id as i64, write)
+    }
+
+    pub fn create_file(&self, folder: u64, name: &str) -> Result<Handle> {
+        let id = {
+            let mut core = self.shared.core();
+            core.free(folder as i64, name)?;
+            let store = core.db.next_store()?;
+            File::create(self.shared.content_path(store)).map_err(here)?;
+            core.db.insert_new(folder as i64, name, false, store)?
+        };
+        self.shared.announce_name(folder as i64, name);
+        self.shared.open(id, true)
+    }
+
+    pub fn create_folder(&self, folder: u64, name: &str) -> Result<Item> {
+        let item = {
+            let mut core = self.shared.core();
+            core.free(folder as i64, name)?;
+            let id = core.db.insert_new(folder as i64, name, true, 0)?;
+            core.wait(id, self.shared.options.quiet);
+            core.item(core.db.get(id)?)
+        };
+        self.shared.announce_name(folder as i64, name);
+        self.shared.wake.notify_one();
+        Ok(item)
+    }
+
+    pub async fn read(&self, handle: &Handle, range: Range<u64>) -> Result<Bytes> {
+        self.shared.read(handle, range).await
+    }
+
+    pub async fn write(&self, handle: &Handle, offset: u64, bytes: &[u8]) -> Result<()> {
+        if !handle.write {
+            return Err(Error::Refused("the file is only open for reading".to_owned()));
+        }
+        let content = self.shared.prepare(handle.id, u64::MAX).await?;
+        content.write(bytes, offset).map_err(here_or_full)
+    }
+
+    pub async fn set_size(&self, id: u64, size: u64) -> Result<()> {
+        let handle = self.open_file(id, true)?;
+        let content = self.shared.prepare(handle.id, size).await?;
+        content.set_size(size).map_err(here_or_full)
+    }
+
+    pub fn set_modified(&self, id: u64, time: SystemTime) -> Result<()> {
+        let id = id as i64;
+        let mut core = self.shared.core();
+        let row = core.db.get(id)?;
+        if let Some(last) = core.ready.get_mut(&id) {
+            *last = millis(time);
+        }
+        let size = core.item(row).size;
+        core.db.set_about(id, size, millis(time))
+    }
+
+    /// Everything that was written is on the disk of this device when this returns.
+    pub fn save(&self, handle: &Handle) -> Result<()> {
+        if handle.write { self.shared.save(handle.id) } else { Ok(()) }
+    }
+
+    /// Replaces the whole content with that of another file on this device. For systems that write into files of their
+    /// own.
+    pub async fn take(&self, id: u64, from: &Path, modified: SystemTime) -> Result<()> {
+        let handle = self.open_file(id, true)?;
+        let _gate = self.shared.gate(handle.id).lock_owned().await;
+        let store = self.shared.core().db.next_store()?;
+        let (from, to) = (from.to_owned(), self.shared.content_path(store));
+        let size = tokio::task::spawn_blocking(move || {
+            let size = fs::copy(from, &to)?;
+            File::options().write(true).open(&to)?.sync_data()?;
+            Ok::<_, std::io::Error>(size)
+        });
+        let size = size.await.map_err(here)?.map_err(here_or_full)?;
+        let mut core = self.shared.core();
+        core.start_change(&self.shared, handle.id, Some(store))?;
+        core.ready.insert(handle.id, millis(modified));
+        core.db.set_about(handle.id, size, millis(modified))
+    }
+
+    /// Gives something a new place. With `replace`, a file there disappears, in the one step that programs rely on.
+    pub fn rename(&self, id: u64, folder: u64, name: &str, replace: bool) -> Result<()> {
+        self.shared.rename(id as i64, folder as i64, name, replace)
+    }
+
+    /// Without `all`, a folder has to be empty.
+    pub fn remove(&self, id: u64, all: bool) -> Result<()> {
+        self.shared.remove(id as i64, all)
+    }
+
+    /// Keeps a file, or everything in a folder, on this device.
+    pub fn keep(&self, id: u64, keep: bool) -> Result<()> {
+        self.shared.core().db.set_kept(id as i64, keep)?;
+        self.shared.keep.notify_one();
+        self.shared.announce(Change::Status);
+        Ok(())
+    }
+
+    /// Frees the space of a file, or of everything in a folder. Changes that the server does not have yet stay.
+    pub fn free(&self, id: u64) -> Result<()> {
+        let mut core = self.shared.core();
+        let mut rows = core.db.below(id as i64)?;
+        rows.push(core.db.get(id as i64)?);
+        for row in rows {
+            if row.kept {
+                core.db.set_kept(row.id, false)?;
+            }
+            core.forget_content(&self.shared, &row)?;
+        }
+        drop(core);
+        self.shared.announce(Change::Status);
+        Ok(())
+    }
+
+    /// The network is back, or somebody does not want to wait.
+    pub fn wake(&self) {
+        {
+            let mut core = self.shared.core();
+            core.again = Instant::now();
+            core.pause = Duration::ZERO;
+            core.later.clear();
+            core.seen.clear();
+        }
+        self.shared.wake.notify_one();
+        self.shared.keep.notify_one();
+    }
+
+    /// A person agrees to everything that is waiting to be deleted now.
+    pub fn agree_to_delete(&self) {
+        {
+            let mut core = self.shared.core();
+            core.agreed = core.asked;
+        }
+        self.shared.wake.notify_one();
+    }
+
+    /// Brings back everything that is waiting to be deleted.
+    pub fn undo_delete(&self) -> Result<()> {
+        self.shared.undo_delete()
+    }
+
+    /// Goes on with another login.
+    pub fn set_storage(&self, storage: Storage) {
+        {
+            let mut core = self.shared.core();
+            core.storage = storage;
+            core.link = Link::Unknown;
+        }
+        self.wake();
+    }
+
+    pub fn decide(&self, mine: u64, choice: Choice) -> Result<()> {
+        let other = {
+            let core = self.shared.core();
+            let conflicts = core.db.conflicts()?;
+            let (_, other, _) = conflicts.into_iter().find(|(known, ..)| *known == mine as i64).ok_or(Error::Absent)?;
+            core.db.end_conflict(mine as i64)?;
+            core.db.get(other)
+        };
+        match (choice, other) {
+            (Choice::Mine, Ok(Row { parent: Some(parent), name, .. })) => {
+                self.shared.rename(mine as i64, parent, &name, true)?;
+            }
+            (Choice::Other, _) => self.shared.remove(mine as i64, false)?,
+            _ => {}
+        }
+        self.shared.announce(Change::Status);
+        Ok(())
+    }
+
+    pub fn status(&self) -> Result<Status> {
+        self.shared.core().status()
+    }
+
+    /// Waits until the server has everything. For programs that end afterwards.
+    pub async fn finished(&self) -> Result<()> {
+        loop {
+            {
+                let core = self.shared.core();
+                match &core.link {
+                    Link::Offline(why) => return Err(Error::Unreachable(why.clone())),
+                    Link::Stopped(error) => return Err(error.clone()),
+                    _ => {}
+                }
+                if !core.unfinished()? {
+                    return Ok(());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+fn here_or_full(error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::StorageFull { Error::Full } else { here(error) }
+}
+
+impl Shared {
+    fn core(&self) -> MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Work that ends together with the location.
+    fn spawn<T: Send + 'static>(&self, work: impl Future<Output = T> + Send + 'static) -> JoinHandle<T> {
+        let task = tokio::spawn(work);
+        let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task.abort_handle());
+        task
+    }
+
+    fn content_path(&self, store: i64) -> PathBuf {
+        content_path(&self.dir, store)
+    }
+
+    fn announce(&self, change: Change) {
+        // Nobody has to listen.
+        let _ = self.changes.send(change);
+    }
+
+    fn announce_name(&self, parent: i64, name: &str) {
+        self.announce(Change::Name { parent: parent as u64, name: name.to_owned() });
+    }
+
+    /// Only one at a time prepares a file for changes.
+    fn gate(&self, id: i64) -> Arc<tokio::sync::Mutex<()>> {
+        let mut core = self.core();
+        core.gates.retain(|_, gate| Arc::strong_count(gate) > 1);
+        core.gates.entry(id).or_default().clone()
+    }
+
+    fn open(self: &Arc<Self>, id: i64, write: bool) -> Result<Handle> {
+        let mut core = self.core();
+        let row = core.db.get(id)?;
+        if row.folder {
+            return Err(Error::Refused("this is a folder".to_owned()));
+        }
+        let content = core.content(self, &row)?;
+        core.db.use_now(id)?;
+        let count = core.open.entry(id).or_default();
+        if write {
+            count.1 += 1
+        } else {
+            count.0 += 1
+        }
+        Ok(Handle { shared: self.clone(), id, write, content })
+    }
+
+    fn close(self: &Arc<Self>, id: i64, write: bool) {
+        let mut core = self.core();
+        let Some(count) = core.open.get_mut(&id) else { return };
+        if write {
+            count.1 -= 1
+        } else {
+            count.0 -= 1
+        }
+        let (last, last_writer) = (*count == (0, 0), write && count.1 == 0);
+        if last {
+            core.open.remove(&id);
+        }
+        if !last_writer || !core.ready.contains_key(&id) {
+            return;
+        }
+        if let Err(error) = core.note(id) {
+            tracing::error!("a change cannot be noted: {error}");
+        }
+        core.wait(id, self.options.quiet);
+        drop(core);
+        // The program does not have to wait for the disk. Until this is done, the change counts as unsafe.
+        let shared = self.clone();
+        let save = move || {
+            if let Err(error) = shared.save(id) {
+                tracing::error!("a change cannot be written to this disk: {error}");
+            }
+            shared.wake.notify_one();
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(save)),
+            Err(_) => save(),
+        }
+        self.announce(Change::Status);
+    }
+
+    fn save(&self, id: i64) -> Result<()> {
+        let (content, version, done) = {
+            let mut core = self.core();
+            let row = match core.db.get(id) {
+                Ok(row) if row.changed() => row,
+                // Deleted in the meantime, or nothing to save.
+                Ok(_) | Err(Error::Absent) => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            let content = core.content(self, &row)?;
+            core.note(id)?;
+            // As long as a program writes, more can follow at any time.
+            let done = core.open.get(&id).is_none_or(|(_, writers)| *writers == 0);
+            if done {
+                // Whoever writes again has to say so first.
+                core.ready.remove(&id);
+            }
+            (content, row.version, done)
+        };
+        content.save().map_err(here_or_full)?;
+        if done { self.core().db.set_safe(id, version) } else { Ok(()) }
+    }
+
+    async fn read(self: &Arc<Self>, handle: &Handle, range: Range<u64>) -> Result<Bytes> {
+        let (content, row) = {
+            let core = self.core();
+            match core.db.get(handle.id) {
+                // Somebody changes the file here, and everybody sees that.
+                Ok(row) if row.changed() => {
+                    (core.contents.get(&handle.id).cloned().unwrap_or_else(|| handle.content.clone()), Some(row))
+                }
+                Ok(row) => (handle.content.clone(), Some(row)),
+                // A program may go on reading a file that was deleted.
+                Err(_) => (handle.content.clone(), None),
+            }
+        };
+        let answer = content.read(range, || self.reader(row.as_ref().ok_or(Error::Absent)?, &content)).await;
+        self.heard(&answer);
+        if matches!(answer, Err(Error::Changed | Error::Absent))
+            && let Some(parent) = row.and_then(|row| row.parent)
+        {
+            // There is a newer version. Whoever opens the file again gets it.
+            self.core().seen.remove(&parent);
+        }
+        answer
+    }
+
+    fn reader(&self, row: &Row, content: &Content) -> Result<mountli_storage::Reader> {
+        let core = self.core();
+        Ok(core.storage.open(&core.db.server_path(row.id)?, content.size(), row.mark.clone()))
+    }
+
+    /// Makes a file ready to be changed. `needed` is how much of the old content has to stay.
+    async fn prepare(self: &Arc<Self>, id: i64, needed: u64) -> Result<Arc<Content>> {
+        let now = millis(SystemTime::now());
+        {
+            let mut core = self.core();
+            if let (Some(last), true) = (core.ready.get_mut(&id).map(|last| *last = now), needed > 0) {
+                let () = last;
+                if let Some(content) = core.contents.get(&id) {
+                    return Ok(content.clone());
+                }
+            }
+        }
+        let _gate = self.gate(id).lock_owned().await;
+        let content = {
+            let mut core = self.core();
+            let row = core.db.get(id)?;
+            core.content(self, &row)?
+        };
+        // The rest of the old version has to be here first. Later it may not exist any more.
+        let needed = needed.min(content.size());
+        for block in 0..content::blocks(needed) {
+            let fetched = content.fetch(block, || {
+                let row = self.core().db.get(id)?;
+                self.reader(&row, &content)
+            });
+            let fetched = fetched.await;
+            self.heard(&fetched);
+            if fetched?.is_some() {
+                return Err(Error::Full);
+            }
+        }
+        // An upload reads from the old file, which therefore stays as it is.
+        let sending = self.core().uploads.get(&id).is_some_and(|upload| upload.store == content.store);
+        let mut store = None;
+        if sending || needed == 0 {
+            let new = self.core().db.next_store()?;
+            let path = self.content_path(new);
+            if needed == 0 {
+                File::create(path).map_err(here_or_full)?;
+            } else {
+                let content = content.clone();
+                tokio::task::spawn_blocking(move || content.copy(&path)).await.map_err(here)?.map_err(here_or_full)?;
+            }
+            store = Some(new);
+        }
+        let mut core = self.core();
+        let content = core.start_change(self, id, store)?;
+        core.ready.insert(id, now);
+        Ok(content)
+    }
+
+    fn rename(self: &Arc<Self>, id: i64, folder: i64, name: &str, replace: bool) -> Result<()> {
+        check(name)?;
+        let mut guard = self.core();
+        let core = &mut *guard;
+        let row = core.db.get(id)?;
+        let old = (row.parent.ok_or(Error::Absent)?, row.name.clone());
+        if old == (folder, name.to_owned()) {
+            return Ok(());
+        }
+        if !core.db.get(folder)?.folder || core.db.inside(folder, id)? {
+            return Err(Error::Refused("this folder cannot be the target".to_owned()));
+        }
+        let target = core.db.child(folder, name)?;
+        let mut gone = None;
+        if let Some(target) = &target {
+            if !replace || target.folder != row.folder {
+                return Err(Error::Exists);
+            }
+            if target.folder && !core.db.children(target.id)?.is_empty() {
+                return Err(Error::Refused("the folder is not empty".to_owned()));
+            }
+            gone = Some(target.clone());
+        }
+        let sending = gone.as_ref().is_some_and(|gone| core.uploads.contains_key(&gone.id));
+        core.db.change(|db| {
+            if let Some(gone) = &gone {
+                db.set_place(gone.id, None)?;
+                match &gone.there {
+                    // Mine is not on the server as it is, so it becomes a new version of the other one. That is one step
+                    // on the server, and the file there is never missing.
+                    Some((above, called)) if row.changed() && !row.folder && !sending => {
+                        db.set_there(gone.id, None)?;
+                        db.set_there(id, Some((*above, called)))?;
+                        db.set_mark(id, gone.mark.as_ref())?;
+                        match &row.there {
+                            Some((above, called)) => {
+                                db.set_there(gone.id, Some((*above, called)))?;
+                                db.set_mark(gone.id, row.mark.as_ref())?;
+                            }
+                            None => db.delete(gone.id)?,
+                        }
+                    }
+                    None if !sending => db.delete(gone.id)?,
+                    _ => {}
+                }
+            }
+            db.set_place(id, Some((folder, name)))
+        })?;
+        if let Some(gone) = gone {
+            core.drop_content(self, &gone)?;
+            core.wait(gone.id, self.options.quiet);
+        }
+        // A folder that was never listed cannot be shown without a connection, and that stays so.
+        core.wait(id, self.options.quiet);
+        drop(guard);
+        self.announce_name(old.0, &old.1);
+        self.announce_name(folder, name);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn remove(self: &Arc<Self>, id: i64, all: bool) -> Result<()> {
+        let mut guard = self.core();
+        let core = &mut *guard;
+        let row = core.db.get(id)?;
+        let parent = row.parent.ok_or(Error::Absent)?;
+        let below = if row.folder { core.db.below(id)? } else { Vec::new() };
+        if !all && !below.is_empty() {
+            return Err(Error::Refused("the folder is not empty".to_owned()));
+        }
+        let sending: HashSet<i64> = core.uploads.keys().copied().collect();
+        core.db.change(|db| {
+            for item in &below {
+                match &item.there {
+                    // Goes together with the folder above it.
+                    Some((above, _)) if Some(*above) == item.parent => {}
+                    // Was moved into this folder, but is still somewhere else on the server.
+                    Some(_) => db.set_place(item.id, None)?,
+                    None if sending.contains(&item.id) => db.set_place(item.id, None)?,
+                    None => db.delete(item.id)?,
+                }
+            }
+            if row.there.is_some() || sending.contains(&id) { db.set_place(id, None) } else { db.delete(id) }
+        })?;
+        for item in below.iter().chain([&row]).filter(|item| !item.folder) {
+            core.drop_content(self, item)?;
+        }
+        core.wait(id, self.options.quiet);
+        drop(guard);
+        self.announce_name(parent, &row.name);
+        self.announce(Change::Status);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn undo_delete(self: &Arc<Self>) -> Result<()> {
+        let mut guard = self.core();
+        let core = &mut *guard;
+        for row in core.db.deleted()? {
+            if let Some((above, called)) = &row.there {
+                core.revive(&row, *above, called)?;
+                self.announce_name(*above, called);
+            }
+        }
+        core.asked = 0;
+        drop(guard);
+        self.announce(Change::Status);
+        Ok(())
+    }
+}
+
+/// Names that no system could show, or that would lead somewhere else.
+fn check(name: &str) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) || name.len() > 255 {
+        return Err(Error::Refused("this name is not possible".to_owned()));
+    }
+    Ok(())
+}
+
+fn content_path(dir: &Path, store: i64) -> PathBuf {
+    dir.join("content").join(format!("{store:x}"))
+}
+
+impl Core {
+    /// After a crash or a normal end: looks at what is really on the disk.
+    fn recover(&mut self, dir: &Path) -> Result<()> {
+        self.db.delete_ghosts()?;
+        for row in self.db.waiting()? {
+            let path = content_path(dir, row.store);
+            let Ok(about) = fs::metadata(&path) else {
+                tracing::error!("the content of a change is not on this disk any more");
+                // The server still has the old version, if there was one.
+                match row.there {
+                    Some(_) => {
+                        self.db.set_sent(row.id, row.version, None)?;
+                        self.db.set_store(row.id, 0)?;
+                    }
+                    None => self.db.delete(row.id)?,
+                }
+                continue;
+            };
+            if row.safe == row.version {
+                continue;
+            }
+            // Nobody knows whether the program was done. What is there is kept, but it does not replace anything.
+            let time = about.modified().map_or(row.modified, millis);
+            self.db.set_about(row.id, about.len(), time)?;
+            if let (Some(parent), Some((above, called))) = (row.parent, &row.there) {
+                let name = self.second_name(parent, &row.name)?;
+                self.db.change(|db| {
+                    db.set_there(row.id, None)?;
+                    db.set_mark(row.id, None)?;
+                    db.set_place(row.id, Some((parent, &name)))
+                })?;
+                // The next listing brings the version of the server back under the old name.
+                tracing::warn!("a file was open when Mountli ended, both versions are kept");
+                let _ = (above, called);
+            }
+        }
+        for row in self.db.below(ROOT)?.into_iter().filter(|row| !row.folder && row.store != 0 && !row.changed()) {
+            if !content_path(dir, row.store).exists() {
+                self.db.set_store(row.id, 0)?;
+            }
+        }
+        let known: HashSet<String> = self.db.stores()?.into_iter().map(|store| format!("{store:x}")).collect();
+        for file in fs::read_dir(dir.join("content")).map_err(here)?.flatten() {
+            if file.file_name().to_str().is_some_and(|name| !known.contains(name)) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+        Ok(())
+    }
+
+    fn item(&self, row: Row) -> Item {
+        let mut item = Item {
+            id: row.id as u64,
+            parent: row.parent.unwrap_or(ROOT) as u64,
+            state: self.state(&row),
+            name: row.name,
+            folder: row.folder,
+            size: row.size,
+            modified: moment(row.modified),
+            kept: row.kept,
+        };
+        if row.version != row.sent
+            && let Some(last) = self.ready.get(&row.id)
+            && let Some(content) = self.contents.get(&row.id)
+        {
+            item.size = content.size();
+            item.modified = moment(*last);
+        }
+        item
+    }
+
+    fn state(&self, row: &Row) -> State {
+        if self.uploads.contains_key(&row.id) {
+            State::Sending
+        } else if row.there.is_none() && row.id != ROOT && names::stays_here(&row.name) {
+            State::Here
+        } else if row.changed() || !row.on_server() {
+            State::Waiting
+        } else if row.folder {
+            State::Both
+        } else {
+            match &row.blocks {
+                _ if row.size == 0 => State::Both,
+                Some(blocks) if blocks.is_empty() => State::Both,
+                Some(_) => State::Partly,
+                None => State::Server,
+            }
+        }
+    }
+
+    fn status(&self) -> Result<Status> {
+        let waiting = self.waiting()?;
+        let path = |id| self.db.path(id).unwrap_or_default();
+        let mut transfers: Vec<_> = self
+            .uploads
+            .iter()
+            .map(|(id, upload)| Transfer {
+                path: path(*id),
+                up: true,
+                done: upload.progress.bytes().min(upload.size),
+                size: upload.size,
+            })
+            .collect();
+        transfers.sort_by(|a, b| a.path.cmp(&b.path));
+        let conflict = |(mine, other, time)| Conflict {
+            mine: mine as u64,
+            mine_path: path(mine),
+            other: other as u64,
+            other_path: path(other),
+            time: moment(time),
+        };
+        let problems = self.db.troubled()?.into_iter().map(|row| (path(row.id), row.problem.unwrap_or_default()));
+        Ok(Status {
+            link: self.link.clone(),
+            waiting_files: waiting.len(),
+            waiting_bytes: waiting.iter().map(|row| row.size).sum(),
+            asked_deletions: self.asked,
+            transfers,
+            conflicts: self.db.conflicts()?.into_iter().map(conflict).collect(),
+            problems: problems.collect(),
+            here: self.db.space()?,
+        })
+    }
+
+    /// Files that are on their way to the server, without those that stay here.
+    fn waiting(&self) -> Result<Vec<Row>> {
+        let mut rows = self.db.waiting()?;
+        rows.retain(|row| row.there.is_some() || !names::stays_here(&row.name));
+        Ok(rows)
+    }
+
+    fn unfinished(&self) -> Result<bool> {
+        let folders = self.db.new_folders()?.iter().any(|row| !names::stays_here(&row.name));
+        Ok(folders
+            || !self.waiting()?.is_empty()
+            || !self.uploads.is_empty()
+            || !self.db.moved()?.is_empty()
+            || !self.db.deleted()?.is_empty())
+    }
+
+    /// Nothing is sent for a while, because more is likely to follow.
+    fn wait(&mut self, id: i64, quiet: Duration) {
+        self.later.insert(id, Instant::now() + quiet);
+    }
+
+    /// Checks that something new can have this name.
+    fn free(&mut self, folder: i64, name: &str) -> Result<()> {
+        check(name)?;
+        let row = self.db.get(folder)?;
+        if !row.folder || (row.parent.is_none() && row.id != ROOT) {
+            return Err(Error::Absent);
+        }
+        if self.db.child(folder, name)?.is_some() { Err(Error::Exists) } else { Ok(()) }
+    }
+
+    fn content(&mut self, shared: &Shared, row: &Row) -> Result<Arc<Content>> {
+        if let Some(content) = self.contents.get(&row.id) {
+            return Ok(content.clone());
+        }
+        let (mut store, mut blocks) = (row.store, row.blocks.clone());
+        if store == 0 {
+            store = self.db.next_store()?;
+            self.db.set_store(row.id, store)?;
+            blocks = None;
+        }
+        let content = Content::open(shared.content_path(store), store, row.size, blocks).map_err(here_or_full)?;
+        let content = Arc::new(content);
+        self.contents.insert(row.id, content.clone());
+        Ok(content)
+    }
+
+    /// Writes down that the content here is not the one of the server any more, before that is so.
+    fn start_change(&mut self, shared: &Shared, id: i64, store: Option<i64>) -> Result<Arc<Content>> {
+        let old = self.db.get(id)?;
+        self.db.set_changed(id, store.unwrap_or(old.store))?;
+        if let Some(store) = store {
+            let size = fs::metadata(shared.content_path(store)).map_err(here)?.len();
+            self.db.set_about(id, size, old.modified)?;
+            self.contents.remove(&id);
+            self.discard(shared, id, old.store);
+        }
+        if let Some(upload) = self.uploads.get(&id) {
+            // As long as a part is missing, the server cannot have taken the file. Then stopping is safe, and saves time.
+            if upload.progress.bytes() + (1 << 20) < upload.size {
+                upload.cancel.notify_one();
+            }
+        }
+        let row = self.db.get(id)?;
+        let content = self.content(shared, &row)?;
+        content.own();
+        content.rest();
+        Ok(content)
+    }
+
+    /// Writes down size and time of a file that was changed.
+    fn note(&mut self, id: i64) -> Result<()> {
+        let Some(last) = self.ready.get(&id).copied() else { return Ok(()) };
+        let Some(content) = self.contents.get(&id) else { return Ok(()) };
+        let _ = content.set_modified(moment(last));
+        match self.db.get(id) {
+            Ok(_) => self.db.set_about(id, content.size(), last),
+            Err(Error::Absent) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Deletes a file with content that nobody needs any more. An upload that still reads it keeps it alive.
+    fn discard(&self, shared: &Shared, id: i64, store: i64) {
+        let sending = self.uploads.get(&id).is_some_and(|upload| upload.store == store);
+        if store != 0 && !sending {
+            let _ = fs::remove_file(shared.content_path(store));
+        }
+    }
+
+    /// For something that was deleted here.
+    fn drop_content(&mut self, shared: &Shared, row: &Row) -> Result<()> {
+        self.contents.remove(&row.id);
+        self.ready.remove(&row.id);
+        self.discard(shared, row.id, row.store);
+        if self.db.get(row.id).is_ok() {
+            self.db.set_sent(row.id, row.version, self.db.get(row.id)?.mark.as_ref())?;
+            self.db.set_store(row.id, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Frees space, if the server has the same content and nobody uses it.
+    fn forget_content(&mut self, shared: &Shared, row: &Row) -> Result<bool> {
+        let used = self.open.contains_key(&row.id) || self.uploads.contains_key(&row.id);
+        if row.folder || row.changed() || !row.on_server() || row.store == 0 || used {
+            return Ok(false);
+        }
+        self.contents.remove(&row.id);
+        self.db.set_store(row.id, 0)?;
+        self.discard(shared, row.id, row.store);
+        Ok(true)
+    }
+
+    /// A name for the second version, next to the first.
+    fn second_name(&self, folder: i64, name: &str) -> Result<String> {
+        let today = self.db.today()?;
+        let mut number = 1;
+        loop {
+            let second = names::second(name, today, number);
+            if self.db.child(folder, &second)?.is_none() && self.db.at_server(folder, &second)?.is_none() {
+                return Ok(second);
+            }
+            number += 1;
+        }
+    }
+
+    /// Something that was deleted here comes back, because the server has something newer.
+    fn revive(&mut self, row: &Row, above: i64, called: &str) -> Result<()> {
+        let name = match self.db.child(above, called)? {
+            None => called.to_owned(),
+            Some(_) => self.second_name(above, called)?,
+        };
+        self.db.set_place(row.id, Some((above, &name)))?;
+        self.seen.remove(&above);
+        Ok(())
+    }
+}

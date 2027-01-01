@@ -95,7 +95,10 @@ async fn check(server: Server) {
     let (mut found, mut wanted) = (names(listed.clone()), NAMES.to_vec());
     found.sort_by_key(|name| alike(name));
     wanted.sort_by_key(|name| alike(name));
-    assert_eq!(found.iter().map(|name| alike(name)).collect::<Vec<_>>(), wanted.iter().map(|name| alike(name)).collect::<Vec<_>>());
+    assert_eq!(
+        found.iter().map(|name| alike(name)).collect::<Vec<_>>(),
+        wanted.iter().map(|name| alike(name)).collect::<Vec<_>>()
+    );
     for entry in &listed {
         let looked = storage.look(&format!("{folder}/{}", entry.name), false).await.unwrap();
         assert_eq!(looked.size, entry.size);

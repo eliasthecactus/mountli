@@ -96,6 +96,10 @@ impl Control {
         lock(&self.faults).extend(faults);
     }
 
+    pub fn fail_no_more(&self) {
+        lock(&self.faults).clear();
+    }
+
     /// Requests that changed something, such as `PUT /Letter.txt`, in order.
     pub fn changed(&self) -> Vec<String> {
         lock(&self.changed).clone()

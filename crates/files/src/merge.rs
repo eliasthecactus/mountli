@@ -1,0 +1,260 @@
+//! Brings together what the server shows and what is known here.
+
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use mountli_storage::{Entry, Error, Mark, Result};
+
+use crate::{
+    Change, Core, Link, Shared,
+    content::here,
+    db::{ROOT, Row},
+    names,
+};
+
+/// A folder that is known is shown after this time at the latest. What the server says then comes later.
+const IMPATIENCE: Duration = Duration::from_millis(1_500);
+/// A folder with more files than this does not become empty without a second look.
+const SUSPICIOUS: usize = 3;
+
+impl Shared {
+    /// Makes sure that a folder is known, and not older than `fresh` if the server can be reached.
+    pub(crate) async fn refresh(self: &Arc<Self>, folder: i64, fresh: Duration) -> Result<()> {
+        let listed = {
+            let core = self.core();
+            let row = core.db.get(folder)?;
+            if !row.folder || (row.parent.is_none() && row.id != ROOT) {
+                return Err(Error::Absent);
+            }
+            if !row.on_server() || core.seen.get(&folder).is_some_and(|seen| seen.elapsed() < fresh) {
+                return Ok(());
+            }
+            if let Link::Stopped(error) = &core.link {
+                return if row.listed { Ok(()) } else { Err(error.clone()) };
+            }
+            row.listed
+        };
+        let shared = self.clone();
+        let work = self.spawn(async move { shared.look_at(folder, fresh).await });
+        if !listed {
+            return work.await.map_err(here)?;
+        }
+        match tokio::time::timeout(IMPATIENCE, work).await {
+            // The folder itself is gone.
+            Ok(Ok(Err(Error::Absent))) if self.core().db.get(folder).is_err() => Err(Error::Absent),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) async fn look_at(self: Arc<Self>, folder: i64, fresh: Duration) -> Result<()> {
+        // Many programs ask at the same time. One question is enough. The number keeps it apart from the file itself.
+        let _gate = self.gate(-folder).lock_owned().await;
+        let (storage, path, clock) = {
+            let mut core = self.core();
+            if core.seen.get(&folder).is_some_and(|seen| seen.elapsed() < fresh) {
+                return Ok(());
+            }
+            let path = core.db.server_path(folder)?;
+            core.listings += 1;
+            (core.storage.clone(), path, core.clock)
+        };
+        let listing = Listing(self.clone());
+        let mut answer = storage.list(&path).await;
+        if answer.as_ref().is_ok_and(Vec::is_empty) && self.core().db.children_on_server(folder)?.len() > SUSPICIOUS {
+            // A disk that is not mounted looks exactly like this.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            answer = storage.list(&path).await;
+        }
+        self.heard(&answer);
+        let entries = match answer {
+            Ok(entries) => entries,
+            Err(Error::Absent) if folder != ROOT => {
+                // Whoever listed the folder above knows more.
+                let above = self.core().db.get(folder)?.there.map(|(above, _)| above);
+                if let Some(above) = above {
+                    Box::pin(self.clone().look_at(above, Duration::ZERO)).await?;
+                }
+                return Err(Error::Absent);
+            }
+            Err(error) => return Err(error),
+        };
+        let changes = self.core().merge(&self, folder, &entries, clock)?;
+        drop(listing);
+        let news = !changes.is_empty();
+        for change in changes {
+            self.announce(change);
+        }
+        if news {
+            self.wake.notify_one();
+        }
+        let storage = storage.clone();
+        self.spawn(async move { storage.sweep().await });
+        Ok(())
+    }
+}
+
+/// While somebody lists, changes are written down.
+struct Listing(Arc<Shared>);
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        let mut core = self.0.core();
+        core.listings -= 1;
+        if core.listings == 0 {
+            core.touched.clear();
+        }
+    }
+}
+
+fn same(a: Option<&Mark>, b: Option<&Mark>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.same(b))
+}
+
+impl Core {
+    /// Mountli itself is changing these places, so nobody else should believe what the server shows there.
+    pub(crate) fn begin(&mut self, places: &[(i64, String)]) {
+        self.busy.extend(places.iter().cloned());
+    }
+
+    pub(crate) fn end(&mut self, places: &[(i64, String)]) {
+        self.clock += 1;
+        for place in places {
+            self.busy.remove(place);
+            if self.listings > 0 {
+                self.touched.insert(place.clone(), self.clock);
+            }
+        }
+    }
+
+    fn outdated(&self, folder: i64, name: &str, clock: u64) -> bool {
+        let place = (folder, name.to_owned());
+        self.busy.contains(&place) || self.touched.get(&place).is_some_and(|touched| *touched > clock)
+    }
+
+    fn merge(&mut self, shared: &Shared, folder: i64, entries: &[Entry], clock: u64) -> Result<Vec<Change>> {
+        let mut changes = Vec::new();
+        let row = self.db.get(folder)?;
+        // Deleted here, but the server still has it. What is new in there stays unknown, so that it is not deleted.
+        let gone = row.parent.is_none() && folder != ROOT;
+        let known = self.db.children_on_server(folder)?;
+        let mut known: HashMap<String, Row> =
+            known.into_iter().filter_map(|row| Some((row.there.clone()?.1, row))).collect();
+        // All or nothing. The content files are only touched after that.
+        let mut old = Vec::new();
+        self.db.change(|_| {
+            for entry in entries {
+                let row = known.remove(&entry.name);
+                if self.outdated(folder, &entry.name, clock) {
+                    continue;
+                }
+                match row {
+                    Some(row) if row.folder == entry.folder => {
+                        if !row.folder && !same(row.mark.as_ref(), entry.mark.as_ref()) {
+                            self.newer(&row, entry, &mut changes, &mut old)?;
+                        }
+                        continue;
+                    }
+                    Some(row) => self.vanish(&row, &mut changes, &mut old)?,
+                    None => {}
+                }
+                if !gone {
+                    self.appear(folder, entry, &mut changes)?;
+                }
+            }
+            for (name, row) in known {
+                if !names::stays_here(&name) && !self.outdated(folder, &name, clock) {
+                    self.vanish(&row, &mut changes, &mut old)?;
+                }
+            }
+            self.db.set_listed(folder)
+        })?;
+        for row in old {
+            self.contents.remove(&row.id);
+            self.discard(shared, row.id, row.store);
+        }
+        self.seen.insert(folder, Instant::now());
+        Ok(changes)
+    }
+
+    /// Somebody else has changed this file.
+    fn newer(&self, row: &Row, entry: &Entry, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
+        // If it was deleted or changed here as well, the next step for this file notices it.
+        if row.parent.is_some() && !row.changed() && !self.written(row.id) {
+            self.db.adopt(row.id, entry)?;
+            old.push(row.clone());
+            changes.push(Change::Content { id: row.id as u64 });
+        }
+        Ok(())
+    }
+
+    fn written(&self, id: i64) -> bool {
+        self.open.get(&id).is_some_and(|(_, writers)| *writers > 0) || self.uploads.contains_key(&id)
+    }
+
+    /// The server has something that nobody here knows.
+    pub(crate) fn appear(&self, folder: i64, entry: &Entry, changes: &mut Vec<Change>) -> Result<()> {
+        match self.db.child(folder, &entry.name)? {
+            None => {
+                self.db.insert_known(folder, entry)?;
+                changes.push(Change::Name { parent: folder as u64, name: entry.name.clone() });
+            }
+            // The same folder was created on both sides. From now on it is one.
+            Some(row) if row.folder && entry.folder && row.there.is_none() => {
+                self.db.set_there(row.id, Some((folder, &entry.name)))?;
+            }
+            // Two different things want the same name. That is decided when it is the turn of the one here.
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Something is not on the server any more.
+    fn vanish(&self, row: &Row, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
+        if !row.folder {
+            return self.vanish_file(row, changes, old);
+        }
+        let below = self.db.below_on_server(row.id)?;
+        for item in below.iter().filter(|item| !item.folder) {
+            self.vanish_file(item, changes, old)?;
+        }
+        // What is left in there was changed here, or is new. It keeps its folder, which is then created again.
+        let mut folders: Vec<&Row> = below.iter().filter(|item| item.folder).chain([row]).collect();
+        for folder in &folders {
+            self.db.set_there(folder.id, None)?;
+        }
+        loop {
+            let before = folders.len();
+            let mut left = Vec::new();
+            for folder in folders {
+                if folder.parent.is_some() && !self.db.children(folder.id)?.is_empty() {
+                    left.push(folder);
+                    continue;
+                }
+                self.db.delete(folder.id)?;
+                if let Some(parent) = folder.parent {
+                    changes.push(Change::Name { parent: parent as u64, name: folder.name.clone() });
+                }
+            }
+            folders = left;
+            if folders.len() == before {
+                return Ok(());
+            }
+        }
+    }
+
+    fn vanish_file(&self, row: &Row, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
+        let Some(parent) = row.parent else { return self.db.delete(row.id) };
+        if row.changed() || self.written(row.id) {
+            // A change is worth more than a deletion. It is sent as a new file.
+            self.db.set_there(row.id, None)?;
+            return self.db.set_mark(row.id, None);
+        }
+        self.db.delete(row.id)?;
+        old.push(row.clone());
+        changes.push(Change::Name { parent: parent as u64, name: row.name.clone() });
+        Ok(())
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "mountli-files"
+description = "Keeps files on the device, and every change until the server has it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes = "1"
+futures-util = { version = "0.3", default-features = false }
+mountli-storage = { workspace = true }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+serde = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+mountli-testserver = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

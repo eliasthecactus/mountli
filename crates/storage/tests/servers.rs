@@ -1,0 +1,189 @@
+//! What every storage has to be able to do. Runs against real servers, see `servers.sh`.
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use futures_util::{StreamExt, stream};
+use mountli_storage::{Entry, Error, Expect, Guard, Progress, Provider, Secrets, Source, Storage, Target};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Server {
+    name: String,
+    #[serde(flatten)]
+    target: Target,
+    secrets: Secrets,
+}
+
+const NAMES: [&str; 9] = [
+    "plain.txt",
+    "two  spaces and 100%.txt",
+    "Grüsse aus Zürich.txt",
+    "Gru\u{308}sse.txt",
+    "question? & more + #1.txt",
+    "it's [here] {now}; a=b, c@d!.txt",
+    "日本語 🏔️.txt",
+    ".hidden",
+    "UPPER and lower.TXT",
+];
+
+/// The same bytes for the same number, and different ones everywhere in the file.
+fn content(seed: u8, size: usize) -> Vec<u8> {
+    (0..size).map(|at| (at as u32).wrapping_mul(2_654_435_761).to_le_bytes()[2] ^ seed).collect()
+}
+
+async fn put(storage: &Storage, path: &str, expect: Expect, bytes: Vec<u8>) -> Result<Entry, Error> {
+    storage.replace(path, &expect, &Source::bytes(bytes), &Progress::default()).await
+}
+
+fn names(mut entries: Vec<Entry>) -> Vec<String> {
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries.into_iter().map(|entry| entry.name).collect()
+}
+
+async fn check(server: Server) {
+    let Server { name, mut target, secrets } = server;
+    let start = Instant::now();
+    let mut storage = Storage::new(&target, &secrets).unwrap();
+    if target.provider == Provider::Sftp {
+        // Before anybody has said that this is the right server, not even the login is sent.
+        let Err(Error::Fingerprint(found)) = storage.list("/").await else { panic!("the key was not compared") };
+        assert!(found.starts_with("SHA256:"));
+        target.options.insert("fingerprint".to_owned(), found);
+        storage = Storage::new(&target, &secrets).unwrap();
+    }
+    if !target.get("user").is_empty() {
+        let mut wrong = secrets.clone();
+        wrong.0 = BTreeMap::from([("password".to_owned(), "d3Jvbmc=".to_owned())]);
+        let answer = Storage::new(&target, &wrong).unwrap().list("/").await;
+        assert_eq!(answer, Err(Error::Login), "{name}");
+    }
+
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let top = format!("/Test {time}");
+    storage.create_folder(&top).await.unwrap();
+    storage.create_folder(&top).await.unwrap();
+    assert!(names(storage.list("/").await.unwrap()).contains(&top[1..].to_owned()));
+    assert_eq!(storage.list(&top).await.unwrap(), []);
+    assert_eq!(storage.list(&format!("{top}/nothing")).await, Err(Error::Absent));
+    assert_eq!(storage.look(&format!("{top}/nothing"), false).await, Err(Error::Absent));
+    assert_eq!(storage.look(&format!("{top}/nothing"), true).await, Err(Error::Absent));
+    assert!(storage.look(&top, true).await.unwrap().folder);
+
+    // Names and sizes.
+    let folder = format!("{top}/Names & more 100%");
+    storage.create_folder(&folder).await.unwrap();
+    for (number, name) in NAMES.iter().enumerate() {
+        let size = [0, 1, 70_000][number % 3];
+        let path = format!("{folder}/{name}");
+        let entry = put(&storage, &path, Expect::Absent, content(number as u8, size)).await;
+        let entry = entry.unwrap_or_else(|error| panic!("{name:?}: {error:?}"));
+        assert_eq!((entry.name.as_str(), entry.size, entry.folder), (*name, size as u64, false));
+        let mut reader = storage.open(&path, entry.size, entry.mark);
+        assert_eq!(reader.read(0..size as u64).await.unwrap(), content(number as u8, size), "{name}");
+    }
+    let listed = storage.list(&folder).await.unwrap();
+    let mut wanted = NAMES.map(str::to_owned).to_vec();
+    wanted.sort();
+    assert_eq!(names(listed.clone()), wanted);
+    for entry in &listed {
+        let looked = storage.look(&format!("{folder}/{}", entry.name), false).await.unwrap();
+        assert_eq!(looked.size, entry.size);
+        assert!(looked.mark.as_ref().unwrap().same(entry.mark.as_ref().unwrap()), "{looked:?} {entry:?}");
+        let age = entry.modified.unwrap().elapsed().unwrap_or_default();
+        assert!(age < Duration::from_secs(600), "{entry:?}");
+    }
+
+    // A file that is sent in parts, and parts of it.
+    let big = content(9, 21_000_003);
+    let path = format!("{top}/Big file.bin");
+    let progress = Progress::default();
+    let mut source = Source::bytes(big.clone());
+    source.modified = Some(UNIX_EPOCH + Duration::from_secs(1_234_567_890));
+    let entry = storage.replace(&path, &Expect::Absent, &source, &progress).await.unwrap();
+    assert!(progress.bytes() >= source.size(), "{}", progress.bytes());
+    let keeps = entry.modified == source.modified;
+    let mut reader = storage.open(&path, entry.size, entry.mark.clone());
+    for start in [0, 12_345_678, 20_999_990, 5, 1_000_000] {
+        let end = (start + 100_000).min(big.len());
+        assert_eq!(reader.read(start as u64..end as u64).await.unwrap(), big[start..end], "{start}");
+    }
+    let mut whole = storage.stream(&path, 0..entry.size, entry.mark.as_ref()).await.unwrap();
+    let mut found = Vec::new();
+    while let Some(piece) = whole.next().await {
+        found.extend_from_slice(&piece.unwrap());
+    }
+    assert!(found == big);
+
+    // Only the right version is replaced or deleted.
+    let old = entry.mark.unwrap();
+    let new = put(&storage, &path, Expect::Same(old.clone()), content(1, 20)).await.unwrap();
+    let again = put(&storage, &path, Expect::Same(old.clone()), content(2, 30)).await;
+    assert_eq!(again, Err(Error::Changed));
+    assert_eq!(put(&storage, &path, Expect::Absent, content(2, 30)).await, Err(Error::Exists));
+    assert_eq!(storage.delete_file(&path, Some(&old)).await, Err(Error::Changed));
+    assert_eq!(storage.open(&path, 20, new.mark.clone()).read(0..20).await.unwrap(), content(1, 20));
+    let old_reader = storage.open(&path, 21_000_003, Some(old)).read(0..20).await;
+    assert!(old_reader.is_err() || storage.guard() == Guard::Look, "{old_reader:?}");
+
+    // New names.
+    let other = format!("{top}/Small ä file.bin");
+    storage.rename(&path, &other, false).await.unwrap();
+    assert_eq!(storage.look(&path, false).await, Err(Error::Absent));
+    assert_eq!(storage.look(&other, false).await.unwrap().size, 20);
+    put(&storage, &path, Expect::Absent, content(3, 3)).await.unwrap();
+    assert_eq!(storage.rename(&path, &other, false).await, Err(Error::Exists));
+    let moved = format!("{top}/Moved");
+    storage.create_folder(&format!("{folder}/Inside")).await.unwrap();
+    put(&storage, &format!("{folder}/Inside/deep.txt"), Expect::Absent, content(4, 4)).await.unwrap();
+    storage.rename(&folder, &moved, true).await.unwrap();
+    assert_eq!(storage.list(&folder).await, Err(Error::Absent));
+    assert_eq!(storage.list(&moved).await.unwrap().len(), NAMES.len() + 1);
+    assert_eq!(names(storage.list(&format!("{moved}/Inside")).await.unwrap()), ["deep.txt"]);
+    assert_eq!(names(storage.list(&top).await.unwrap()), ["Big file.bin", "Moved", "Small ä file.bin"]);
+
+    // A folder stays when its last file goes.
+    storage.delete_file(&format!("{moved}/Inside/deep.txt"), None).await.unwrap();
+    assert_eq!(storage.list(&format!("{moved}/Inside")).await.unwrap(), []);
+    let mark = storage.look(&other, false).await.unwrap().mark;
+    storage.delete_file(&other, mark.as_ref()).await.unwrap();
+    assert_eq!(storage.look(&other, false).await, Err(Error::Absent));
+
+    // More files than fit into one answer.
+    let many = format!("{top}/Many");
+    storage.create_folder(&many).await.unwrap();
+    let files = stream::iter(0..1_050).map(|number| {
+        let (storage, path) = (&storage, format!("{many}/{number}.txt"));
+        async move { put(storage, &path, Expect::Absent, vec![b'x'; number % 7]).await.unwrap() }
+    });
+    files.buffer_unordered(8).collect::<Vec<_>>().await;
+    assert_eq!(storage.list(&many).await.unwrap().len(), 1_050);
+
+    storage.delete_folder(&top).await.unwrap();
+    assert_eq!(storage.list(&top).await, Err(Error::Absent));
+    let guard = if storage.guard() == Guard::Server { "the server itself" } else { "a look right before" };
+    let time = if keeps { "kept" } else { "not kept" };
+    let space = storage.space().await.unwrap().is_some();
+    println!("{name}: fine after {:.1?}. Guard: {guard}. Times: {time}. Space: {space}", start.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn every_server_behaves_the_same() {
+    let list = std::env::var("MOUNTLI_TEST_SERVERS").expect("MOUNTLI_TEST_SERVERS, see servers.sh");
+    let servers: Vec<Server> = serde_json::from_slice(&std::fs::read(Path::new(&list)).unwrap()).unwrap();
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let running = servers.into_iter().filter(|server| server.name.contains(&only));
+    let running: Vec<_> = running.map(|server| (server.name.clone(), tokio::spawn(check(server)))).collect();
+    let mut failed = Vec::new();
+    for (name, test) in running {
+        if test.await.is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}

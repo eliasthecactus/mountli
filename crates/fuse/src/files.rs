@@ -42,8 +42,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn number(error: &Error) -> Errno {
     match error {
         Error::Absent => Errno::ENOENT,
-        Error::Login | Error::Refused => Errno::EACCES,
-        Error::Unreachable(_) | Error::Address(_) => Errno::EIO,
+        Error::Login | Error::Refused(_) => Errno::EACCES,
+        Error::Exists => Errno::EEXIST,
+        Error::Full => Errno::ENOSPC,
+        _ => Errno::EIO,
     }
 }
 
@@ -57,21 +59,10 @@ impl Shared {
             tree.get(folder).ok_or(Errno::ENOENT)?.path.clone()
         };
         let entries = self.storage.list(&path).await.map_err(|error| {
-            tracing::warn!("a folder cannot be listed: {}", kind(&error));
+            tracing::warn!("a folder cannot be listed: {}", error.kind());
             number(&error)
         })?;
         Ok(lock(&self.tree).store(folder, entries))
-    }
-}
-
-/// For the log, which never contains names or addresses.
-fn kind(error: &Error) -> &'static str {
-    match error {
-        Error::Absent => "it is not there",
-        Error::Login => "the login is not accepted",
-        Error::Refused => "the server refuses",
-        Error::Unreachable(_) => "the server is not reachable",
-        Error::Address(_) => "the address is wrong",
     }
 }
 
@@ -118,7 +109,7 @@ impl Filesystem for Files {
         else {
             return reply.error(Errno::ENOENT);
         };
-        let mut reader = self.shared.storage.open(&path, size);
+        let mut reader = self.shared.storage.open(&path, size, None);
         // One task for each open file. It answers in the order in which the kernel asks.
         let (sender, mut questions) = mpsc::unbounded_channel::<Question>();
         self.runtime.spawn(async move {
@@ -126,7 +117,7 @@ impl Filesystem for Files {
                 match reader.read(offset..offset + u64::from(size)).await {
                     Ok(bytes) => reply.data(&bytes),
                     Err(error) => {
-                        tracing::warn!("a file cannot be read: {}", kind(&error));
+                        tracing::warn!("a file cannot be read: {}", error.kind());
                         reply.error(number(&error));
                     }
                 }

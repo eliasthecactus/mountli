@@ -12,14 +12,38 @@ publish.workspace = true
 [dependencies]
 bytes = "1"
 futures-util = { version = "0.3", default-features = false }
-opendal = { version = "0.60", default-features = false, features = ["executors-tokio", "layers-timeout", "services-webdav"] }
-opendal-http-transport-reqwest = "0.60"
-reqwest = { version = "0.13", default-features = false }
+http = "1"
+memmap2 = "0.9"
+opendal = { version = "0.60", default-features = false, features = [
+  "executors-tokio",
+  "services-azblob",
+  "services-dropbox",
+  "services-gcs",
+  "services-gdrive",
+  "services-koofr",
+  "services-onedrive",
+  "services-pcloud",
+  "services-s3",
+  "services-seafile",
+  "services-swift",
+  "services-webdav",
+] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+russh = "0.67"
+russh-sftp = "4"
+rustls-platform-verifier = "0.7"
+serde.workspace = true
+serde_json.workspace = true
+# "deprecated" stands for encryption from the first byte, which some servers still want.
+suppaftp = { version = "13", features = ["deprecated", "tokio-rustls-aws-lc-rs"] }
 thiserror = "2"
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+tracing.workspace = true
 
 [dev-dependencies]
 mountli-testserver.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tempfile = "3"
 
 [lints]
 workspace = true

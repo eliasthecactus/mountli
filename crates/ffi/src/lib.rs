@@ -17,7 +17,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use mountli_storage::{Login, Reader, Storage};
+use mountli_storage::{Provider, Reader, Secrets, Storage, Target};
 use tokio::{runtime::Runtime, sync::Notify};
 
 uniffi::setup_scaffolding!();
@@ -51,8 +51,11 @@ impl From<mountli_storage::Error> for Problem {
         match error {
             Error::Absent => Self::Absent,
             Error::Login => Self::Login,
-            Error::Refused => Self::Refused,
-            Error::Unreachable(why) | Error::Address(why) => Self::Unreachable(why),
+            Error::Refused(_) | Error::Exists | Error::Full => Self::Refused,
+            Error::Here(why) => Self::Here(why),
+            error @ (Error::Changed | Error::Unreachable(_) | Error::Address(_) | Error::Fingerprint(_)) => {
+                Self::Unreachable(error.to_string())
+            }
         }
     }
 }
@@ -114,7 +117,8 @@ pub struct Location {
 impl Location {
     #[uniffi::constructor]
     pub fn webdav(address: String, user: String, password: String) -> Result<Arc<Self>, Problem> {
-        Ok(Arc::new(Self { storage: Storage::webdav(&address, Login::new(&user, &password))? }))
+        let target = Target::new(Provider::WebDav, &[("address", &address), ("user", &user)]);
+        Ok(Arc::new(Self { storage: Storage::new(&target, &Secrets::password(&password))? }))
     }
 
     pub fn list(&self, folder: String) -> Result<Vec<Item>, Problem> {
@@ -145,7 +149,7 @@ impl Location {
         }
         RUNTIME.block_on(async {
             let mut pieces = tokio::select! {
-                pieces = self.storage.stream(&file, start..end) => pieces?,
+                pieces = self.storage.stream(&file, start..end, None) => pieces?,
                 () = transfer.cancelled() => return Err(Problem::Cancelled),
             };
             let mut missing = end - start;
@@ -168,7 +172,7 @@ impl Location {
     }
 
     pub fn open(&self, file: String, size: u64) -> Arc<OpenFile> {
-        Arc::new(OpenFile { reader: Mutex::new(self.storage.open(&file, size)) })
+        Arc::new(OpenFile { reader: Mutex::new(self.storage.open(&file, size, None)) })
     }
 }
 

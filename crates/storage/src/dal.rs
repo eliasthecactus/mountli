@@ -1,0 +1,499 @@
+//! Every storage that speaks HTTP, through OpenDAL.
+
+use std::ops::Range;
+
+use futures_util::{StreamExt, TryStreamExt};
+use opendal::{Buffer, EntryMode, HttpTransporter, Metadata, Operator, services};
+
+use crate::{
+    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Target, beside,
+    http::{Extra, Transport},
+};
+
+/// Up to this size, a file is sent in one request.
+const WHOLE: u64 = 16 << 20;
+/// The parts of a bigger file, if the server takes parts.
+const PART: u64 = 8 << 20;
+/// Amazon takes at most 10,000 parts.
+const PARTS: u64 = 9_000;
+/// For bigger files it is worth asking whether they are welcome before they are sent.
+const WORTH_ASKING: u64 = 1 << 20;
+
+/// How a service tells versions apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Etag,
+    /// Google Cloud Storage counts versions, and compares only those numbers.
+    Number,
+    Time,
+}
+
+#[derive(Clone, Debug)]
+pub struct Dal {
+    operator: Operator,
+    transport: Transport,
+    by: By,
+    /// The new file is written next to the old one and then takes its place, because this service would show half a
+    /// file otherwise.
+    beside: bool,
+    /// There are only files with long names, and no real folders.
+    flat: bool,
+}
+
+impl std::fmt::Debug for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Transport")
+    }
+}
+
+impl Dal {
+    pub fn new(target: &Target, secrets: &Secrets) -> Result<Self> {
+        let folder = target.folder();
+        let mut by = By::Time;
+        let mut beside = false;
+        let mut flat = false;
+        let operator = match target.provider {
+            Provider::WebDav => {
+                let address = target.need("address")?.trim_end_matches('/');
+                let mut service = services::Webdav::default().endpoint(address).root(&folder);
+                if !target.get("user").is_empty() {
+                    service = service.username(target.get("user")).password(secrets.get("password"));
+                }
+                by = By::Etag;
+                // Nextcloud and ownCloud never show half a file, and a file that is moved there would lose its
+                // history and everybody it is shared with.
+                beside = !address.contains("/remote.php/");
+                Operator::new(service)?
+            }
+            Provider::S3 => {
+                let region = match target.get("region") {
+                    "" => "us-east-1",
+                    region => region,
+                };
+                let mut service = services::S3::default()
+                    .bucket(target.need("bucket")?)
+                    .root(&folder)
+                    .region(region)
+                    .disable_config_load();
+                if !target.get("address").is_empty() {
+                    service = service.endpoint(target.get("address").trim_end_matches('/'));
+                }
+                if target.get("address").is_empty() || target.get("style") == "host" {
+                    service = service.enable_virtual_host_style();
+                }
+                service = if target.get("user").is_empty() {
+                    service.skip_signature()
+                } else {
+                    service.access_key_id(target.get("user")).secret_access_key(secrets.get("password"))
+                };
+                (by, flat) = (By::Etag, true);
+                Operator::new(service)?
+            }
+            Provider::Azure => {
+                let account = target.need("account")?;
+                let usual = format!("https://{account}.blob.core.windows.net");
+                let address = if target.get("address").is_empty() { &usual } else { target.get("address") };
+                let service = services::Azblob::default()
+                    .account_name(account)
+                    .container(target.need("container")?)
+                    .endpoint(address)
+                    .root(&folder);
+                let key = secrets.get("password").trim();
+                // A signature for shared access looks like the end of an address.
+                let service = if key.contains("sig=") {
+                    service.sas_token(key.trim_start_matches('?'))
+                } else {
+                    service.account_key(key)
+                };
+                (by, flat) = (By::Etag, true);
+                Operator::new(service)?
+            }
+            Provider::Gcs => {
+                let mut service = services::Gcs::default()
+                    .bucket(target.need("bucket")?)
+                    .root(&folder)
+                    .disable_config_load()
+                    .disable_vm_metadata();
+                if !target.get("address").is_empty() {
+                    service = service.endpoint(target.get("address"));
+                }
+                service = match secrets.get("password") {
+                    "" => service.skip_signature(),
+                    key => service.credential(&base64(key)),
+                };
+                (by, flat) = (By::Number, true);
+                Operator::new(service)?
+            }
+            Provider::Swift => {
+                let or = |name, usual| if target.get(name).is_empty() { usual } else { target.get(name) };
+                let service = services::Swift::default()
+                    .auth_url(target.need("address")?)
+                    .username(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .user_domain_name(or("domain", "Default"))
+                    .project_name(target.need("project")?)
+                    .project_domain_name(or("domain", "Default"))
+                    .container(target.need("container")?)
+                    .root(&folder);
+                flat = true;
+                Operator::new(service)?
+            }
+            Provider::Seafile => Operator::new(
+                services::Seafile::default()
+                    .endpoint(target.need("address")?)
+                    .username(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .repo_name(target.need("library")?)
+                    .root(&folder),
+            )?,
+            Provider::Koofr => Operator::new(
+                services::Koofr::default()
+                    .endpoint(if target.get("address").is_empty() {
+                        "https://app.koofr.net"
+                    } else {
+                        target.get("address")
+                    })
+                    .email(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .root(&folder),
+            )?,
+            Provider::PCloud => Operator::new(
+                services::Pcloud::default()
+                    .endpoint(if target.get("region") == "us" {
+                        "https://api.pcloud.com"
+                    } else {
+                        "https://eapi.pcloud.com"
+                    })
+                    .username(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .root(&folder),
+            )?,
+            Provider::Dropbox => Operator::new(
+                services::Dropbox::default()
+                    .refresh_token(secrets.get("refresh"))
+                    .client_id(target.need("client")?)
+                    .client_secret(secrets.get("client"))
+                    .root(&folder),
+            )?,
+            Provider::GoogleDrive => Operator::new(
+                services::Gdrive::default()
+                    .refresh_token(secrets.get("refresh"))
+                    .client_id(target.need("client")?)
+                    .client_secret(secrets.get("client"))
+                    .root(&folder),
+            )?,
+            Provider::OneDrive => {
+                let mut service = services::Onedrive::default()
+                    .refresh_token(secrets.get("refresh"))
+                    .client_id(target.need("client")?)
+                    .root(&folder);
+                if !secrets.get("client").is_empty() {
+                    service = service.client_secret(secrets.get("client"));
+                }
+                by = By::Etag;
+                Operator::new(service)?
+            }
+            Provider::Sftp | Provider::Ftp => return Err(Error::Address("this does not speak HTTP".to_owned())),
+        };
+        let transport = Transport::new()?;
+        let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
+        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat })
+    }
+
+    pub fn guard(&self) -> Guard {
+        let can = self.operator.info().capability();
+        let server = match self.by {
+            By::Etag => can.write_with_if_match(),
+            By::Number => can.write_with_if_version_match(),
+            By::Time => false,
+        };
+        if server && !self.beside { Guard::Server } else { Guard::Look }
+    }
+
+    fn mark(&self, about: &Metadata) -> Mark {
+        let own = match self.by {
+            By::Etag => about.etag(),
+            By::Number => about.version(),
+            By::Time => None,
+        };
+        own.and_then(Mark::server)
+            .unwrap_or_else(|| Mark::time(about.content_length(), about.last_modified().map(Into::into)))
+    }
+
+    fn entry(&self, name: &str, about: &Metadata) -> Entry {
+        let folder = about.mode() == EntryMode::DIR;
+        Entry {
+            name: name.trim_matches('/').to_owned(),
+            folder,
+            size: if folder { 0 } else { about.content_length() },
+            modified: about.last_modified().map(Into::into),
+            mark: (!folder).then(|| self.mark(about)),
+        }
+    }
+
+    pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        let folder = as_folder(folder);
+        let mut entries = Vec::new();
+        let mut exists = false;
+        let mut found = self.operator.lister(&folder).await?;
+        while let Some(entry) = found.try_next().await? {
+            // A server lists the folder itself as well.
+            if entry.path().trim_matches('/') == folder.trim_matches('/') {
+                exists = true;
+            } else {
+                entries.push(self.entry(entry.name(), entry.metadata()));
+            }
+        }
+        // OpenDAL reports a folder that does not exist as an empty one. Believing that could look like a deletion.
+        // Only the top of a bucket may really be empty without existing.
+        if entries.is_empty() && !exists && !(self.flat && folder == "/") {
+            self.operator.stat(&folder).await?;
+        }
+        Ok(entries)
+    }
+
+    pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
+        let about = if folder { self.operator.stat(&as_folder(path)).await? } else { self.operator.stat(path).await? };
+        if folder != about.is_dir() {
+            return Err(Error::Absent);
+        }
+        Ok(self.entry(name(path), &about))
+    }
+
+    pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        let can = self.operator.info().capability();
+        let mut options = self.operator.reader_with(file);
+        if let Some(mark) = mark.filter(|mark| mark.strong()) {
+            match self.by {
+                By::Etag if can.read_with_if_match() => options = options.if_match(&mark.quoted()),
+                By::Number if can.read_with_version() => options = options.version(mark.as_str()),
+                _ => {}
+            }
+        }
+        let reader = options.await?;
+        Ok(reader.into_bytes_stream(range).await?.map_err(Error::from).boxed())
+    }
+
+    /// Whether the file is still what the person saw who changed it.
+    async fn check(&self, file: &str, expect: &Expect) -> Result<()> {
+        expect.check(self.look(file, false).await)
+    }
+
+    pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        let can = self.operator.info().capability();
+        let server = !self.beside
+            && match expect {
+                Expect::Absent => can.write_with_if_not_exists(),
+                Expect::Same(mark) => mark.strong() && self.guard() == Guard::Server,
+            };
+        if !server || source.size() > WORTH_ASKING {
+            self.check(file, expect).await?;
+        }
+        let only_if = match expect {
+            Expect::Same(mark) if mark.strong() && self.by == By::Etag => Some(mark.quoted()),
+            _ => None,
+        };
+        let extra = Extra { progress: progress.clone(), modified: source.modified, only_if };
+        let transport = HttpTransporter::new(self.transport.with(extra));
+        let operator =
+            self.operator.clone().with_context(self.operator.context().clone().with_http_transport(transport));
+        let written = if self.beside {
+            let new = beside(file);
+            let result = self.swap(&operator, &new, file, expect, source).await;
+            if result.is_err() {
+                // It is only in the way. If this fails as well, it is removed some other day.
+                let _ = self.operator.delete(&new).await;
+            }
+            result?;
+            None
+        } else {
+            let condition = server.then_some(expect);
+            let written = match send(&operator, file, condition, self.by, source).await {
+                Ok(written) => written,
+                Err(error) => {
+                    let error = expect.meant(error);
+                    if error == Error::Changed {
+                        // The same answer stands for "it is another one" and for "it is gone".
+                        self.look(file, false).await?;
+                    }
+                    return Err(error);
+                }
+            };
+            match self.by {
+                By::Etag => written.etag().and_then(Mark::server),
+                By::Number => written.version().and_then(Mark::server),
+                By::Time => None,
+            }
+        };
+        let mut entry = self.look(file, false).await?;
+        if entry.size != source.size() {
+            return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
+        }
+        // Somebody may already have replaced it again. Then their mark must not be taken for ours.
+        if let Some(mark) = written.filter(Mark::strong) {
+            entry.mark = Some(mark);
+        }
+        Ok(entry)
+    }
+
+    async fn swap(&self, operator: &Operator, new: &str, file: &str, expect: &Expect, source: &Source) -> Result<()> {
+        send(operator, new, None, self.by, source).await?;
+        if self.look(new, false).await?.size != source.size() {
+            return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
+        }
+        self.check(file, expect).await?;
+        let absent = matches!(expect, Expect::Absent) && operator.info().capability().rename_with_if_not_exists();
+        operator.rename_with(new, file).if_not_exists(absent).await.map_err(|error| expect.meant(error))
+    }
+
+    pub async fn rename(&self, from: &str, to: &str, folder: bool) -> Result<()> {
+        let can = self.operator.info().capability();
+        let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+        if !can.rename_with_if_not_exists() {
+            match self.look(to, folder).await {
+                Err(Error::Absent) => {}
+                Ok(_) => return Err(Error::Exists),
+                Err(error) => return Err(error),
+            }
+        }
+        if can.rename() {
+            let result = self.operator.rename_with(from, to).if_not_exists(can.rename_with_if_not_exists()).await;
+            return result.map_err(|error| Expect::Absent.meant(error));
+        }
+        if !folder {
+            self.operator.copy(from, to).await?;
+            return Ok(self.operator.delete(from).await?);
+        }
+        // Without real folders, every file in it gets a new name. First all copies, then all deletions: if this stops
+        // halfway, the old folder is still complete and the same call finishes the work.
+        let start = as_folder(from);
+        let inside =
+            |path: &str| path.trim_start_matches('/').strip_prefix(start.trim_start_matches('/')).map(str::to_owned);
+        let found = self.operator.list_with(&start).recursive(true).await?;
+        self.operator.create_dir(&as_folder(to)).await?;
+        for entry in &found {
+            let Some(rest) = inside(entry.path()).filter(|rest| !rest.is_empty()) else { continue };
+            let target = format!("{to}/{rest}");
+            if entry.metadata().is_dir() {
+                self.operator.create_dir(&as_folder(&target)).await?;
+            } else {
+                self.operator.copy(entry.path(), &target).await?;
+            }
+        }
+        self.delete_folder(from).await
+    }
+
+    pub async fn delete_file(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        let can = self.operator.info().capability();
+        if let Some(mark) = mark {
+            self.check(file, &Expect::Same(mark.clone())).await?;
+        }
+        if self.flat {
+            self.keep_folder(file).await?;
+        }
+        match mark {
+            Some(mark) if mark.strong() && self.by == By::Etag && can.delete_with_if_match() => {
+                self.operator.delete_with(file).if_match(&mark.quoted()).await?;
+            }
+            _ => self.operator.delete(file).await?,
+        }
+        Ok(())
+    }
+
+    /// A folder without real folders disappears together with its last file, unless there is something in its place.
+    async fn keep_folder(&self, file: &str) -> Result<()> {
+        match file.trim_start_matches('/').rsplit_once('/') {
+            Some((folder, _)) => Ok(self.operator.create_dir(&as_folder(folder)).await?),
+            None => Ok(()),
+        }
+    }
+
+    pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        if self.flat {
+            self.keep_folder(folder.trim_end_matches('/')).await?;
+        }
+        Ok(self.operator.delete_with(&as_folder(folder)).recursive(true).await?)
+    }
+
+    pub async fn create_folder(&self, folder: &str) -> Result<()> {
+        Ok(self.operator.create_dir(&as_folder(folder)).await?)
+    }
+}
+
+async fn send(
+    operator: &Operator,
+    file: &str,
+    condition: Option<&Expect>,
+    by: By,
+    source: &Source,
+) -> opendal::Result<Metadata> {
+    let content = Buffer::from(source.content().clone());
+    let in_parts = operator.info().capability().write_can_multi() && source.size() > WHOLE;
+    if in_parts {
+        let mut options = operator
+            .writer_with(file)
+            .chunk(PART.max(source.size().div_ceil(PARTS).next_multiple_of(1 << 20)) as usize)
+            .concurrent(2);
+        options = match condition {
+            None => options,
+            Some(Expect::Absent) => options.if_not_exists(true),
+            Some(Expect::Same(mark)) if by == By::Number => options.if_version_match(mark.as_str()),
+            Some(Expect::Same(mark)) => options.if_match(&mark.quoted()),
+        };
+        let mut writer = options.await?;
+        let sent = async {
+            writer.write(content).await?;
+            writer.close().await
+        };
+        match sent.await {
+            Ok(about) => Ok(about),
+            Err(error) => {
+                // Otherwise the parts stay in the bucket and cost money.
+                let _ = writer.abort().await;
+                Err(error)
+            }
+        }
+    } else {
+        let options = operator.write_with(file, content);
+        match condition {
+            None => options.await,
+            Some(Expect::Absent) => options.if_not_exists(true).await,
+            Some(Expect::Same(mark)) if by == By::Number => options.if_version_match(mark.as_str()).await,
+            Some(Expect::Same(mark)) => options.if_match(&mark.quoted()).await,
+        }
+    }
+}
+
+fn as_folder(path: &str) -> String {
+    format!("{}/", path.trim_end_matches('/'))
+}
+
+fn name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+/// The key of a service account is given as the file that Google hands out, and wanted in this form.
+fn base64(text: &str) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(text.len().div_ceil(3) * 4);
+    for three in text.as_bytes().chunks(3) {
+        let bits = three.iter().fold(0_u32, |bits, byte| bits << 8 | u32::from(*byte)) << (8 * (3 - three.len()));
+        for place in 0..4 {
+            let sign = SIGNS[(bits >> (18 - 6 * place)) as usize & 63] as char;
+            out.push(if place <= three.len() { sign } else { '=' });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base64;
+
+    #[test]
+    fn a_key_is_written_as_google_wants_it() {
+        for (plain, written) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {
+            assert_eq!(base64(plain), written);
+        }
+    }
+}

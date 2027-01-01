@@ -1,17 +1,18 @@
-//! A WebDAV server for tests. It invents its files, remembers which parts were asked for, and can fall silent in the
-//! middle of a transfer, which is what a real server never does on request.
+//! A WebDAV server for tests. It invents its files, remembers which parts were asked for, and can fall silent, lose an
+//! answer or break off in the middle of a transfer, which is what a real server never does on request.
 
 pub mod content;
+mod files;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, VecDeque},
     convert::Infallible,
     fmt::Write as _,
     io,
     net::SocketAddr,
     ops::Range,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -29,20 +30,77 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_enco
 use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, sync::watch};
 
+use files::{File, Files, Node};
+
 const PIECE: u64 = 64 * 1024;
 const PATH: &AsciiSet =
     &CONTROLS.add(b' ').add(b'"').add(b'#').add(b'%').add(b'<').add(b'>').add(b'?').add(b'`').add(b'&');
 
+/// What goes wrong with the next request that changes something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The change happens, but nobody hears about it.
+    LostAnswer,
+    /// The connection breaks when half of the file has arrived, and the server keeps that half.
+    HalfAFile,
+    /// The server says no, with this status.
+    Refused(u16),
+    /// Nothing unusual. To let some requests pass before the one that fails.
+    None,
+}
+
 pub struct Control {
-    sizes: HashMap<String, Option<u64>>,
-    order: Vec<String>,
+    files: Mutex<Files>,
     silent: watch::Sender<bool>,
+    faults: Mutex<VecDeque<Fault>>,
     asked: Mutex<Vec<(String, Range<u64>)>>,
+    changed: Mutex<Vec<String>>,
     sent: AtomicU64,
     listed: AtomicUsize,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Control {
+    /// Somebody else writes a file.
+    pub fn write(&self, path: &str, content: impl Into<Bytes>) {
+        lock(&self.files).put(path, content.into(), None);
+    }
+
+    /// Somebody else deletes a file, or a folder with everything in it.
+    pub fn remove(&self, path: &str) {
+        lock(&self.files).remove(path);
+    }
+
+    pub fn rename(&self, from: &str, to: &str) {
+        lock(&self.files).rename(from, to);
+    }
+
+    pub fn create_folder(&self, path: &str) {
+        lock(&self.files).create_folder(path);
+    }
+
+    /// Everything that is on the server. A folder has no content.
+    pub fn all(&self) -> BTreeMap<String, Option<Bytes>> {
+        lock(&self.files).all()
+    }
+
+    pub fn read(&self, path: &str) -> Option<Bytes> {
+        lock(&self.files).get(path)?.as_ref().map(|file| file.part(0, file.size as usize))
+    }
+
+    /// The next requests that change something go wrong in this order.
+    pub fn fail(&self, faults: impl IntoIterator<Item = Fault>) {
+        lock(&self.faults).extend(faults);
+    }
+
+    /// Requests that changed something, such as `PUT /Letter.txt`, in order.
+    pub fn changed(&self) -> Vec<String> {
+        lock(&self.changed).clone()
+    }
+
     /// From now on nothing is answered, and running transfers stop. The connections stay open, as with a server whose
     /// network cable was pulled.
     pub fn fall_silent(&self) {
@@ -55,7 +113,7 @@ impl Control {
 
     /// The parts of this file that were asked for, in order.
     pub fn asked(&self, path: &str) -> Vec<Range<u64>> {
-        self.asked.lock().expect("no panic").iter().filter(|(p, _)| p == path).map(|(_, range)| range.clone()).collect()
+        lock(&self.asked).iter().filter(|(p, _)| p == path).map(|(_, range)| range.clone()).collect()
     }
 
     /// Bytes of content sent so far, for all files together.
@@ -81,12 +139,16 @@ pub struct TestServer {
 impl TestServer {
     /// Runs until the process ends, on threads of its own, so a test may block.
     pub fn start(listen: SocketAddr) -> io::Result<Self> {
-        let items = content::items();
+        Self::with(listen, Files::new())
+    }
+
+    fn with(listen: SocketAddr, files: Files) -> io::Result<Self> {
         let control = Arc::new(Control {
-            order: items.iter().map(|item| item.path.clone()).collect(),
-            sizes: items.into_iter().map(|item| (item.path, item.size)).collect(),
+            files: Mutex::new(files),
             silent: watch::Sender::new(false),
+            faults: Mutex::default(),
             asked: Mutex::default(),
+            changed: Mutex::default(),
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
         });
@@ -115,6 +177,11 @@ impl TestServer {
         Self::start(([127, 0, 0, 1], 0).into())
     }
 
+    /// The same, without the invented files.
+    pub fn empty() -> io::Result<Self> {
+        Self::with(([127, 0, 0, 1], 0).into(), Files::empty())
+    }
+
     pub fn address(&self) -> String {
         format!("http://{}", self.address)
     }
@@ -130,24 +197,19 @@ async fn asked(State(control): State<Arc<Control>>, Query(file): Query<HashMap<S
 }
 
 async fn sha256(State(control): State<Arc<Control>>, Query(file): Query<HashMap<String, String>>) -> Response {
-    let Some((path, Some(size))) = file.get("path").and_then(|path| Some((path.clone(), *control.sizes.get(path)?)))
-    else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let sum = tokio::task::spawn_blocking(move || sum(&path, size)).await;
+    let found = file.get("path").and_then(|path| lock(&control.files).get(path).cloned().flatten());
+    let Some(file) = found else { return StatusCode::NOT_FOUND.into_response() };
+    let sum = tokio::task::spawn_blocking(move || checksum(&file)).await;
     sum.map_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response(), IntoResponse::into_response)
 }
 
-/// The checksum of an invented file.
-pub fn sum(path: &str, size: u64) -> String {
+fn checksum(file: &File) -> String {
     let mut sum = Sha256::new();
-    let mut piece = vec![0; 1 << 20];
     let mut at = 0;
-    while at < size {
-        let count = (size - at).min(piece.len() as u64) as usize;
-        content::fill(path, at, &mut piece[..count]);
-        sum.update(&piece[..count]);
-        at += count as u64;
+    while at < file.size {
+        let count = (file.size - at).min(1 << 20);
+        sum.update(file.part(at, count as usize));
+        at += count;
     }
     sum.finalize().iter().fold(String::new(), |mut text, byte| {
         let _ = write!(text, "{byte:02x}");
@@ -155,59 +217,169 @@ pub fn sum(path: &str, size: u64) -> String {
     })
 }
 
+/// The path in an address, without a `/` at the end.
+fn plain(address: &str) -> String {
+    let path = percent_decode_str(address).decode_utf8_lossy().into_owned();
+    if path == "/" { path } else { path.trim_end_matches('/').to_owned() }
+}
+
 async fn serve(State(control): State<Arc<Control>>, request: Request) -> Response {
     control.wait_while_silent().await;
-    let path = percent_decode_str(request.uri().path()).decode_utf8_lossy().into_owned();
-    let path = if path == "/" { path } else { path.trim_end_matches('/').to_owned() };
-    let Some(size) = (if path == "/" { Some(None) } else { control.sizes.get(&path).copied() }) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    match (request.method().as_str(), size) {
-        ("PROPFIND", _) => {
+    let path = plain(request.uri().path());
+    let method = request.method().as_str().to_owned();
+    if matches!(method.as_str(), "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY") {
+        return change(control, &method, path, request).await;
+    }
+    let Some(node) = lock(&control.files).get(&path).cloned() else { return StatusCode::NOT_FOUND.into_response() };
+    match (method.as_str(), node) {
+        ("PROPFIND", node) => {
             let deep = request.headers().get("depth").is_none_or(|depth| depth != "0");
-            list(&control, &path, size, deep)
+            list(&control, &path, &node, deep)
         }
-        ("GET", Some(size)) => part(control, path, size, request.headers()),
-        ("HEAD", Some(size)) => ([(header::CONTENT_LENGTH, size)], ()).into_response(),
-        ("OPTIONS", _) => [("dav", "1"), ("allow", "OPTIONS, GET, HEAD, PROPFIND")].into_response(),
+        ("GET", Some(file)) => part(control, path, file, request.headers()),
+        ("HEAD", Some(file)) => {
+            ([(header::CONTENT_LENGTH, file.size.to_string()), (header::ETAG, file.mark())], ()).into_response()
+        }
+        ("OPTIONS", _) => {
+            let allow = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY";
+            [("dav", "1"), ("allow", allow)].into_response()
+        }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }
 
-fn list(control: &Control, path: &str, size: Option<u64>, deep: bool) -> Response {
+/// Ends the connection without an answer. This is the only way axum offers.
+fn cut() -> ! {
+    std::panic::resume_unwind(Box::new("the connection is cut"))
+}
+
+async fn change(control: Arc<Control>, method: &str, path: String, request: Request) -> Response {
+    let fault = lock(&control.faults).pop_front().unwrap_or(Fault::None);
+    if let Fault::Refused(status) = fault {
+        return StatusCode::from_u16(status).unwrap_or(StatusCode::IM_A_TEAPOT).into_response();
+    }
+    let (parts, body) = request.into_parts();
+    let text = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let content = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(content) => content,
+        // Whoever sent this is gone. The old file stays.
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    // A server that became silent while the file arrived does not take it.
+    control.wait_while_silent().await;
+    let mut files = lock(&control.files);
+    let mark = files.get(&path).and_then(|node| node.as_ref().map(File::mark));
+    let exists = files.get(&path).is_some();
+    if text("if-match").is_some_and(|wanted| Some(&wanted) != mark.as_ref())
+        || (text("if-none-match").is_some() && exists)
+    {
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
+    let status = match method {
+        "PUT" => {
+            if !files.has_parent(&path) {
+                return StatusCode::CONFLICT.into_response();
+            }
+            if matches!(files.get(&path), Some(None)) {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            let content = if fault == Fault::HalfAFile { content.slice(..content.len() / 2) } else { content };
+            files.put(&path, content, text("x-oc-mtime").and_then(|time| time.parse().ok()));
+            if exists { StatusCode::NO_CONTENT } else { StatusCode::CREATED }
+        }
+        "MKCOL" => {
+            if exists {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            if !files.has_parent(&path) {
+                return StatusCode::CONFLICT.into_response();
+            }
+            files.create_folder(&path);
+            StatusCode::CREATED
+        }
+        "DELETE" => {
+            if !exists {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            files.remove(&path);
+            StatusCode::NO_CONTENT
+        }
+        _ => {
+            let Some(target) = text("destination") else { return StatusCode::BAD_REQUEST.into_response() };
+            let address = target.parse::<axum::http::Uri>().ok().map(|address| plain(address.path()));
+            let Some(target) = address else { return StatusCode::BAD_REQUEST.into_response() };
+            if !exists {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            if !files.has_parent(&target) {
+                return StatusCode::CONFLICT.into_response();
+            }
+            let there = files.get(&target).cloned();
+            let mark = there.clone().flatten().map(|file| file.mark());
+            let changed = text("if").is_some_and(|wanted| !mark.is_some_and(|mark| wanted.contains(&mark)));
+            if changed || (there.is_some() && text("overwrite").as_deref() == Some("F")) {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
+            files.remove(&target);
+            files.rename(&path, &target);
+            if there.is_some() { StatusCode::NO_CONTENT } else { StatusCode::CREATED }
+        }
+    };
+    lock(&control.changed).push(format!("{method} {path}"));
+    if matches!(fault, Fault::LostAnswer | Fault::HalfAFile) {
+        drop(files);
+        cut();
+    }
+    let mark = files.get(&path).and_then(|node| node.as_ref().map(File::mark));
+    match mark {
+        Some(mark) if method == "PUT" => (status, [(header::ETAG, mark)]).into_response(),
+        _ => status.into_response(),
+    }
+}
+
+fn list(control: &Control, path: &str, node: &Node, deep: bool) -> Response {
     let mut xml = String::from(r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#);
-    describe(&mut xml, path, size);
-    if deep && size.is_none() {
+    describe(&mut xml, path, node);
+    if deep && node.is_none() {
         control.listed.fetch_add(1, Ordering::Relaxed);
-        let start = if path == "/" { "/".to_owned() } else { format!("{path}/") };
-        let inside =
-            |child: &&String| child.strip_prefix(&start).is_some_and(|name| !name.is_empty() && !name.contains('/'));
-        for child in control.order.iter().filter(inside) {
-            describe(&mut xml, child, control.sizes[child]);
+        for (path, node) in lock(&control.files).children(path) {
+            describe(&mut xml, path, node);
         }
     }
     xml.push_str("</D:multistatus>");
     (StatusCode::MULTI_STATUS, [(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml).into_response()
 }
 
-fn describe(xml: &mut String, path: &str, size: Option<u64>) {
+fn describe(xml: &mut String, path: &str, node: &Node) {
     let address = utf8_percent_encode(path, PATH);
-    let end = if size.is_none() && path != "/" { "/" } else { "" };
-    let kind = match size {
+    let end = if node.is_none() && path != "/" { "/" } else { "" };
+    let kind = match node {
         None => "<D:resourcetype><D:collection/></D:resourcetype>".to_owned(),
-        Some(size) => format!(
-            "<D:resourcetype/><D:getcontentlength>{size}</D:getcontentlength><D:getetag>\"1-{size}\"</D:getetag>"
+        Some(file) => format!(
+            "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getetag>{}</D:getetag>",
+            file.size,
+            file.mark()
         ),
     };
+    let time = date(node.as_ref().map_or(1_798_718_400, |file| file.modified));
     let _ = write!(
         xml,
         "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}\
-         <D:getlastmodified>Thu, 31 Dec 2026 12:00:00 GMT</D:getlastmodified></D:prop>\
+         <D:getlastmodified>{time}</D:getlastmodified></D:prop>\
          <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
     );
 }
 
-fn part(control: Arc<Control>, path: String, size: u64, headers: &HeaderMap) -> Response {
+/// A time as HTTP writes it.
+fn date(seconds: u64) -> String {
+    httpdate::fmt_http_date(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+}
+
+fn part(control: Arc<Control>, path: String, file: File, headers: &HeaderMap) -> Response {
+    let (size, mark) = (file.size, file.mark());
+    if headers.get(header::IF_MATCH).is_some_and(|wanted| wanted.as_bytes() != mark.as_bytes()) {
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
     let range =
         headers.get(header::RANGE).and_then(|range| range.to_str().ok()?.strip_prefix("bytes=")?.split_once('-'));
     let (status, range) = match range {
@@ -222,23 +394,22 @@ fn part(control: Arc<Control>, path: String, size: u64, headers: &HeaderMap) -> 
             (StatusCode::PARTIAL_CONTENT, start..end)
         }
     };
-    control.asked.lock().expect("no panic").push((path.clone(), range.clone()));
+    lock(&control.asked).push((path, range.clone()));
     let about = [
         (header::CONTENT_LENGTH, (range.end - range.start).to_string()),
         (header::CONTENT_RANGE, format!("bytes {}-{}/{size}", range.start, range.end.max(1) - 1)),
         (header::ACCEPT_RANGES, "bytes".to_owned()),
-        (header::ETAG, format!("\"1-{size}\"")),
+        (header::ETAG, mark),
     ];
-    let pieces = futures_util::stream::unfold((control, path, range), |(control, path, range)| async move {
+    let pieces = futures_util::stream::unfold((control, file, range), |(control, file, range)| async move {
         if range.is_empty() {
             return None;
         }
         control.wait_while_silent().await;
-        let mut piece = vec![0; (range.end - range.start).min(PIECE) as usize];
-        content::fill(&path, range.start, &mut piece);
+        let piece = file.part(range.start, (range.end - range.start).min(PIECE) as usize);
         control.sent.fetch_add(piece.len() as u64, Ordering::Relaxed);
         let rest = range.start + piece.len() as u64..range.end;
-        Some((Ok::<_, Infallible>(Bytes::from(piece)), (control, path, rest)))
+        Some((Ok::<_, Infallible>(piece), (control, file, rest)))
     });
     (status, about, Body::from_stream(pieces)).into_response()
 }

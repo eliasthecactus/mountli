@@ -2,14 +2,15 @@
 
 use std::time::{Duration, Instant};
 
-use mountli_storage::{Error, Storage};
+use mountli_storage::{Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     TestServer,
     content::{self, BIG, BIG_SIZE, MANY, MANY_COUNT, ODD},
 };
 
 fn connect(server: &TestServer) -> Storage {
-    Storage::webdav(&server.address(), None).unwrap()
+    let target = Target::new(Provider::WebDav, &[("address", &server.address())]);
+    Storage::new(&target, &Secrets::default()).unwrap()
 }
 
 fn expected(path: &str, offset: u64, count: usize) -> Vec<u8> {
@@ -40,7 +41,7 @@ async fn a_folder_shows_everything_in_it_and_not_itself() {
 #[tokio::test]
 async fn odd_names_can_be_read() {
     let server = TestServer::local().unwrap();
-    let mut file = connect(&server).open(ODD, 4_321);
+    let mut file = connect(&server).open(ODD, 4_321, None);
     // The mounts read in tasks, so it has to work there as well.
     let content = tokio::spawn(async move { file.read(0..10_000).await }).await.unwrap();
     assert_eq!(content.unwrap(), expected(ODD, 0, 4_321));
@@ -49,7 +50,7 @@ async fn odd_names_can_be_read() {
 #[tokio::test]
 async fn a_jump_fetches_only_what_is_there() {
     let server = TestServer::local().unwrap();
-    let mut file = connect(&server).open(BIG, BIG_SIZE);
+    let mut file = connect(&server).open(BIG, BIG_SIZE, None);
     let middle = BIG_SIZE / 2 + 5;
     assert_eq!(file.read(middle..middle + 1_000).await.unwrap(), expected(BIG, middle, 1_000));
     let end = BIG_SIZE - 10;
@@ -61,7 +62,7 @@ async fn a_jump_fetches_only_what_is_there() {
 #[tokio::test]
 async fn a_long_run_needs_few_requests() {
     let server = TestServer::local().unwrap();
-    let mut file = connect(&server).open(BIG, BIG_SIZE);
+    let mut file = connect(&server).open(BIG, BIG_SIZE, None);
     let step = 128 * 1024;
     for n in 0..512 {
         assert_eq!(file.read(n * step..(n + 1) * step).await.unwrap(), expected(BIG, n * step, step as usize));
@@ -73,7 +74,7 @@ async fn a_long_run_needs_few_requests() {
 async fn a_silent_server_is_an_error_and_not_a_wait_without_end() {
     let server = TestServer::local().unwrap();
     let storage = connect(&server);
-    let mut file = storage.open(BIG, BIG_SIZE);
+    let mut file = storage.open(BIG, BIG_SIZE, None);
     file.read(0..1_000).await.unwrap();
     server.control.fall_silent();
     let start = Instant::now();

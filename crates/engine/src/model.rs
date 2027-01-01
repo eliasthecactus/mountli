@@ -42,6 +42,9 @@ pub struct Form {
     /// Empty ones stay as they are, if the location exists already.
     #[serde(default)]
     pub secrets: BTreeMap<String, String>,
+    /// The number of a login in the browser. What came out of it goes before everything that was typed.
+    #[serde(default)]
+    pub login: Option<String>,
     #[serde(default)]
     pub read_only: bool,
     /// How much of this device it may use, in bytes.
@@ -201,12 +204,23 @@ pub enum Event {
 
 /// Everything the first screen needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub version: String,
     /// True while made-up locations are shown to try the interface.
     pub examples: bool,
     pub settings: Settings,
+    pub sign_in: SignIn,
     pub locations: Vec<Location>,
+}
+
+/// What works for a service that has a page of its own for the login, such as Dropbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    /// The browser is on the same computer, so it finds the way back to Mountli.
+    pub here: bool,
+    /// Mountli is registered with these. All others want a client ID of the person.
+    pub known: Vec<Provider>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -28,6 +28,18 @@ pub enum Error {
     System(String),
     #[error("{0} changes are not on the server yet. They would be lost.")]
     Waiting(usize),
+    #[error("The login was refused in the browser.")]
+    Declined,
+    #[error("Nobody confirmed the login in the browser in time. Please start again.")]
+    Late,
+    #[error("This login is over. Please sign in again.")]
+    Over,
+    #[error("This login only works in the Mountli app on a computer, because the browser has to find the way back.")]
+    OtherBrowser,
+    #[error("Another program uses the port {0} of this computer, which the login needs. Close it and try again.")]
+    Port(u16),
+    #[error("These locations are made up. Hide the examples first.")]
+    Examples,
     #[error(transparent)]
     Storage(#[from] mountli_storage::Error),
 }
@@ -54,6 +66,12 @@ impl Error {
             Self::Vault(_) => "vault",
             Self::System(_) => "system",
             Self::Waiting(_) => "waiting",
+            Self::Declined => "login-declined",
+            Self::Late => "login-late",
+            Self::Over => "login-over",
+            Self::OtherBrowser => "login-elsewhere",
+            Self::Port(_) => "login-port",
+            Self::Examples => "examples",
             Self::Storage(error) => error.kind(),
         }
     }

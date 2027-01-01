@@ -33,7 +33,7 @@ A **mark** is whatever the storage uses to tell two versions apart: an ETag, a r
 
 There are two ways, and each provider takes the safest one that it has:
 
-1. **In one request**, with a condition such as `If-Match`. The server decides. This is how S3, Azure, Google Cloud Storage and OneDrive work.
+1. **In one request**, with a condition such as `If-Match`. The server decides. This is how S3, Azure, Google Cloud Storage, OneDrive and Dropbox work.
 2. **Beside the old one.** The new version arrives under a hidden name that starts with `.mountli-`. When it is complete, it takes the place of the old one. This is how WebDAV, SFTP and FTP work.
 
 A hidden file that a broken connection left behind is removed after two days.

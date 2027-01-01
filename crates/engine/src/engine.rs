@@ -1113,6 +1113,37 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_version_comes_back_from_every_service() {
+        for provider in ["onedrive", "dropbox", "googledrive"] {
+            let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+            let engine = open_with(&accounts, dir.path());
+            let begun = engine.call("login.begin", json!({ "form": service_form(provider) })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            ended(&engine, &begun["login"]);
+            let added = engine.call("location.add", with_login(service_form(provider), &begun["login"])).unwrap();
+            assert_eq!(added["locations"][0]["versions"], true, "{provider}");
+            let id = added["locations"][0]["id"].clone();
+            let letter = || engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0].clone();
+            let file = letter()["id"].clone();
+            let versions = || {
+                let found = engine.call("files.versions", json!({ "id": id, "file": file }));
+                found.unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()))
+            };
+            let found = versions();
+            assert_eq!((found.as_array().unwrap().len(), &found[0]["size"]), (1, &json!(21)), "{provider}: {found}");
+
+            let wish = json!({ "id": id, "file": file, "version": found[0]["id"] });
+            let back = engine.call("files.restore", wish);
+            back.unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()));
+            assert_eq!(accounts.letter(), ["The very first letter", "Hello", "The very first letter"], "{provider}");
+            assert_eq!(letter()["size"], 21, "{provider}");
+            assert_eq!(versions().as_array().unwrap().len(), 2, "{provider}");
+            let wish = json!({ "id": id, "file": file, "version": "made up" });
+            assert_eq!(json!(engine.call("files.restore", wish).unwrap_err())["code"], "absent", "{provider}");
+        }
+    }
+
+    #[test]
     fn a_no_in_the_browser_is_a_no() {
         let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
         let engine = open_with(&accounts, dir.path());

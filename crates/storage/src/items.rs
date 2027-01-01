@@ -13,7 +13,7 @@ pub fn concerns(url: &Url) -> bool {
     let path = url.path();
     path.ends_with("/v3/files")
         || path.contains("/files/list_folder")
-        || (path.contains("/me/drive/") && !path.ends_with("/content"))
+        || (path.contains("/me/drive/") && !path.ends_with("/content") && !path.ends_with("/versions"))
 }
 
 /// `None` if nothing has to change, or if this is something else.

@@ -77,14 +77,13 @@ With an account from work or school, somebody there may have to allow the app fi
 
 | | OneDrive | Google Drive | Dropbox |
 |---|---|---|---|
-| Replace only if unchanged | Yes | Look right before | Look right before |
+| Replace only if unchanged | Yes | Look right before | Yes |
+| [Earlier versions](/guide/versions) | Yes | Yes | Yes |
 | Changes from elsewhere | Every open folder is listed | Every open folder is listed | Every open folder is listed |
 | Shared with you | Later | Later | What is in your Dropbox |
 | Documents without a real file | OneNote notebooks and shortcuts to shared folders are not shown yet | Google Docs, Sheets and shortcuts are not shown yet | Paper is not shown yet |
 
 **Deleting a folder** also deletes the documents in it that Mountli does not show. All three services keep them in their own trash for a while, where you can get them back.
-
-Dropbox could refuse to replace a file that somebody else has changed. The library that Mountli uses does not pass this on yet.
 
 ## How long a login lasts
 

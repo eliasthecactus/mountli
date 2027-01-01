@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
+    drive::Drive,
     http::{Extra, LATER, Transport, base64},
     oauth::{Access, Tokens},
     properties::Properties,
@@ -24,7 +25,7 @@ const PART: u64 = 8 << 20;
 /// Amazon takes at most 10,000 parts.
 const PARTS: u64 = 9_000;
 /// For bigger files it is worth asking whether they are welcome before they are sent.
-const WORTH_ASKING: u64 = 1 << 20;
+pub const WORTH_ASKING: u64 = 1 << 20;
 
 /// The sign for a folder that is still on its way. It is hidden like everything that is not finished.
 const MOVING: &str = ".mountli-moving";
@@ -63,6 +64,8 @@ pub struct Dal {
     properties: Option<Properties>,
     /// Only for a Nextcloud.
     history: Option<History>,
+    /// Only for the three services with a page for the login.
+    drive: Option<Drive>,
 }
 
 impl std::fmt::Debug for Transport {
@@ -215,11 +218,20 @@ impl Dal {
         let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
         let transport = Transport::new(tokens)?;
+        let drive = by_browser.then(|| Drive::new(target.provider, transport.clone(), folder));
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
-        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, properties, history })
+        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, properties, history, drive })
+    }
+
+    /// Dropbox needs more than OpenDAL does for it.
+    fn dropbox(&self) -> Option<&Drive> {
+        self.drive.as_ref().filter(|drive| drive.provider == Provider::Dropbox)
     }
 
     pub fn guard(&self) -> Guard {
+        if self.dropbox().is_some() {
+            return Guard::Server;
+        }
         let can = self.operator.info().capability();
         let server = match self.by {
             By::Etag => can.write_with_if_match(),
@@ -304,7 +316,12 @@ impl Dal {
             Some(mark) => compare = Some(Expect::Same(mark.clone())),
             None => {}
         }
-        let pieces = async { Ok(options.await?.into_bytes_stream(range).await?) };
+        let pieces = async {
+            match self.dropbox() {
+                Some(dropbox) => dropbox.read(file, Some(range)).await,
+                None => Ok(options.await?.into_bytes_stream(range).await?.map_err(Error::from).boxed()),
+            }
+        };
         let same = async {
             match &compare {
                 Some(expect) => self.check(file, expect).await,
@@ -313,7 +330,7 @@ impl Dal {
         };
         let (pieces, same) = futures_util::join!(pieces, same);
         same?;
-        Ok(pieces.map_err(|error: Error| error)?.map_err(Error::from).boxed())
+        pieces
     }
 
     pub async fn space(&self) -> Result<Option<Space>> {
@@ -324,6 +341,9 @@ impl Dal {
     }
 
     pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
+        if let Some(drive) = &self.drive {
+            return drive.list(file).await;
+        }
         let now = self.operator.stat(file).await?;
         if let Some(history) = &self.history {
             return history.list(file, now.last_modified().map(Into::into)).await;
@@ -349,14 +369,18 @@ impl Dal {
     }
 
     pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
-        match &self.history {
-            Some(history) => history.stream(file, version).await,
-            None => versions::pieces(self.operator.reader_with(file).version(&version.id).await?, version.size).await,
+        match (&self.history, &self.drive) {
+            (Some(history), _) => history.stream(file, version).await,
+            (_, Some(drive)) => drive.stream(file, version).await,
+            _ => versions::pieces(self.operator.reader_with(file).version(&version.id).await?, version.size).await,
         }
     }
 
     /// A whole file, for somebody who does not know its size.
     pub async fn whole(&self, file: &str) -> Result<Pieces> {
+        if let Some(dropbox) = self.dropbox() {
+            return dropbox.read(file, None).await;
+        }
         Ok(self.operator.reader(file).await?.into_bytes_stream(..).await?.map_err(Error::from).boxed())
     }
 
@@ -366,6 +390,10 @@ impl Dal {
     }
 
     pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        if let Some(dropbox) = self.dropbox() {
+            dropbox.save(file, expect, source, progress).await?;
+            return self.arrived(file, source).await;
+        }
         let can = self.operator.info().capability();
         let server = !self.beside
             && match expect {
@@ -409,15 +437,21 @@ impl Dal {
                 By::Time => None,
             }
         };
-        let mut entry = self.look(file, false).await?;
-        if entry.size != source.size() {
-            return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
-        }
+        let mut entry = self.arrived(file, source).await?;
         // Somebody may already have replaced it again. Then their mark must not be taken for ours.
         if let Some(mark) = written.filter(Mark::strong) {
             entry.mark = Some(mark);
         }
         Ok(entry)
+    }
+
+    async fn arrived(&self, file: &str, source: &Source) -> Result<Entry> {
+        let entry = self.look(file, false).await?;
+        if entry.size == source.size() {
+            Ok(entry)
+        } else {
+            Err(Error::Unreachable("the file did not arrive completely".to_owned()))
+        }
     }
 
     fn with(&self, extra: Extra) -> Operator {
@@ -741,6 +775,6 @@ fn as_folder(path: &str) -> String {
     format!("{}/", path.trim_end_matches('/'))
 }
 
-fn name(path: &str) -> &str {
+pub fn name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }

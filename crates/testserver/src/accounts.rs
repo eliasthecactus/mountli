@@ -1,5 +1,5 @@
 //! A service such as Dropbox, Google Drive or OneDrive, imitated: the page for the login, the keys that come out of
-//! it, and just enough of the files to see whether a key works.
+//! it, and one file with a history.
 //!
 //! It is stricter than the real ones. A lasting key works exactly once and is replaced each time.
 
@@ -13,19 +13,20 @@ use std::{
 use axum::{
     Router,
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::post,
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::{invented, lock, run, word};
+use crate::{drives, invented, lock, run, word};
 
 #[derive(Default)]
-struct Book {
+pub(crate) struct Book {
     /// For each code: the checksum and the address that the page was called with.
     codes: HashMap<String, (String, String)>,
     /// The only one that works.
@@ -33,6 +34,13 @@ struct Book {
     key: String,
     secret: Option<String>,
     asked: Vec<String>,
+    /// Every version of the only file, the oldest first.
+    pub(crate) letter: Vec<String>,
+    pub(crate) port: u16,
+    /// What somebody else saves right before the next upload arrives.
+    pub(crate) rival: Option<String>,
+    /// A big file that is not complete yet.
+    pub(crate) parts: Option<Vec<u8>>,
 }
 
 pub struct Accounts {
@@ -42,19 +50,34 @@ pub struct Accounts {
 
 impl Accounts {
     pub fn start() -> io::Result<Self> {
-        let book = Arc::<Mutex<Book>>::default();
-        let router = Router::new()
-            .route("/keys", post(keys))
-            .route("/v1.0/me/drive/root", get(onedrive))
-            .route("/v1.0/me/drive/root/children", get(onedrive))
-            .route("/2/files/list_folder", post(dropbox))
-            .route("/drive/v3/files", get(google))
-            .with_state(book.clone());
-        Ok(Self { book, address: run(([127, 0, 0, 1], 0).into(), router)? })
+        let letter = vec!["The very first letter".to_owned(), "Hello".to_owned()];
+        let book = Arc::new(Mutex::new(Book { letter, ..Book::default() }));
+        let files = drives::router().layer(middleware::from_fn_with_state(book.clone(), with_key));
+        let router = Router::new().route("/keys", post(keys)).merge(files).merge(drives::open());
+        let address = run(([127, 0, 0, 1], 0).into(), router.with_state(book.clone()))?;
+        lock(&book).port = address.port();
+        Ok(Self { book, address })
     }
 
     pub fn address(&self) -> String {
         format!("http://{}", self.address)
+    }
+
+    /// Somebody has signed in some time ago. Answers with the lasting key.
+    pub fn sign_in(&self) -> String {
+        let mut book = lock(&self.book);
+        book.lasting = invented();
+        book.lasting.clone()
+    }
+
+    /// Every version of the file, the oldest first.
+    pub fn letter(&self) -> Vec<String> {
+        lock(&self.book).letter.clone()
+    }
+
+    /// Somebody else saves this, right before the next upload to Dropbox arrives.
+    pub fn be_faster(&self, text: &str) {
+        lock(&self.book).rival = Some(text.to_owned());
     }
 
     /// The program has to bring this secret as well.
@@ -132,52 +155,12 @@ async fn keys(State(book): Shared, body: String) -> Response {
     keys.to_string().into_response()
 }
 
-fn open(book: &Mutex<Book>, uri: &Uri, headers: &HeaderMap, answer: &Value) -> Response {
-    let mut book = lock(book);
-    let given = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "));
-    let good = !book.key.is_empty() && given == Some(&book.key);
-    let status = if good { StatusCode::OK } else { StatusCode::UNAUTHORIZED };
-    book.asked.push(format!("{} {}", uri.path(), status.as_u16()));
-    if good { answer.to_string().into_response() } else { status.into_response() }
-}
-
-async fn onedrive(State(book): Shared, request: Request) -> Response {
-    let item = |name: &str, kind: &str, about: Value| {
-        json!({
-            "id": name, "name": name, "size": 5, "eTag": "\"1\"", "lastModifiedDateTime": "2026-12-31T12:00:00Z",
-            "parentReference": { "path": "/drive/root:", "driveId": "d", "id": "0" }, kind: about,
-        })
-    };
-    let answer = match request.uri().path().ends_with("/children") {
-        // Real ones have such things between the files.
-        true => json!({ "value": [
-            item("Notebook", "package", json!({ "type": "oneNote" })),
-            item("Letter.txt", "file", json!({ "mimeType": "text/plain" })),
-        ] }),
-        false => item("root", "folder", json!({ "childCount": 1 })),
-    };
-    open(&book, request.uri(), request.headers(), &answer)
-}
-
-async fn dropbox(State(book): Shared, request: Request) -> Response {
-    let file = json!({
-        ".tag": "file", "id": "1", "name": "Letter.txt", "size": 5, "path_display": "/Letter.txt",
-        "path_lower": "/letter.txt", "client_modified": "2026-12-31T12:00:00Z", "rev": "1",
-    });
-    let paper = json!({ ".tag": "file", "id": "2", "name": "Ideas.paper", "size": 5, "path_display": "/Ideas.paper",
-        "path_lower": "/ideas.paper", "client_modified": "2026-12-31T12:00:00Z", "rev": "1", "is_downloadable": false });
-    let answer = json!({ "entries": [paper, file], "cursor": "", "has_more": false });
-    open(&book, request.uri(), request.headers(), &answer)
-}
-
-async fn google(State(book): Shared, request: Request) -> Response {
-    let file = json!({
-        "id": "1", "name": "Letter.txt", "size": "5", "mimeType": "text/plain",
-        "modifiedTime": "2026-12-31T12:00:00Z", "parents": ["root"],
-    });
-    let document = json!({
-        "id": "2", "name": "Ideas", "mimeType": "application/vnd.google-apps.document",
-        "modifiedTime": "2026-12-31T12:00:00Z", "parents": ["root"],
-    });
-    open(&book, request.uri(), request.headers(), &json!({ "files": [document, file] }))
+async fn with_key(State(book): Shared, request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_owned();
+    let given = request.headers().get(header::AUTHORIZATION);
+    let given = given.and_then(|value| value.to_str().ok()?.strip_prefix("Bearer ")).unwrap_or_default();
+    let good = !given.is_empty() && given == lock(&book).key;
+    let answer = if good { next.run(request).await } else { StatusCode::UNAUTHORIZED.into_response() };
+    lock(&book).asked.push(format!("{path} {}", answer.status().as_u16()));
+    answer
 }

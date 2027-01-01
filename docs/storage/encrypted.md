@@ -34,12 +34,12 @@ Mountli never turns a folder with files into an encrypted one. Create an empty o
 
 ## What the server still sees
 
-- How many files and folders there are, and about how big each file is
+- How many files and folders there are, and how big each file is
 - When something changes, and which encrypted file it is
 - How many things are in each folder. The names of the folders and which one is inside which are hidden, but whoever watches for a long time can guess some of it.
 - That this is a vault of Cryptomator
 
-It can also delete files, or give back an older version of one. An encrypted folder protects what is in your files. It does not replace a backup.
+It can also delete files, give back an older version of one, or cut off the end of a file between two of the pieces that are described below. The format has no way to notice that. An encrypted folder keeps your files secret. It does not replace a backup.
 
 ## If you lose the password
 
@@ -47,7 +47,7 @@ Then the files are lost. Nobody can bring them back, neither the provider nor th
 
 ## Damage is noticed
 
-A file is encrypted in pieces of 32 KB, and each piece carries its own proof. If something in it was changed or is missing, Mountli says that the content is damaged and never shows wrong content. A folder whose content is missing is an error as well, and never looks like an empty one.
+A file is encrypted in pieces of 32 KB, and each piece carries its own proof. If something in a piece was changed, Mountli says that the content is damaged and never shows wrong content. A folder whose content is missing is an error as well, and never looks like an empty one.
 
 ## What to know
 
@@ -59,6 +59,7 @@ A file is encrypted in pieces of 32 KB, and each piece carries its own proof. If
 - **Two devices at the same time:** if somebody puts a file into a folder that you are just deleting, the folder comes back with everything in it that was not deleted yet. If its name is taken by then, it gets a number.
 - **Interruptions:** if Mountli is stopped in the middle of a deletion, encrypted content can stay behind that nobody sees any more. It only takes space. The health check of Cryptomator finds it.
 - **Once encrypted, always encrypted:** a location remembers that it is a vault. If the password gets lost on this device, Mountli asks for it and never shows the encrypted names as if they were your files.
+- **The command line:** `mountli add` cannot ask for this password yet. Add the location in the app or in the browser.
 
 ## The format of rclone
 

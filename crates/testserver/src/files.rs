@@ -24,11 +24,13 @@ pub struct File {
     pub version: u64,
     /// Seconds since 1970.
     pub modified: u64,
+    /// The server only promises that two versions with the same mark are about the same.
+    pub weak: bool,
 }
 
 impl File {
     pub fn mark(&self) -> String {
-        format!("\"{}-{}\"", self.version, self.size)
+        format!("{}\"{}-{}\"", if self.weak { "W/" } else { "" }, self.version, self.size)
     }
 
     pub fn part(&self, start: u64, count: usize) -> Bytes {
@@ -52,21 +54,22 @@ const INVENTED: u64 = 1_798_718_400;
 pub struct Files {
     nodes: BTreeMap<String, Node>,
     version: u64,
+    pub weak: bool,
 }
 
 impl Files {
     pub fn new() -> Self {
         let node = |item: content::Item| {
             let content = Content::Invented(item.path.clone());
-            (item.path, item.size.map(|size| File { size, content, version: 1, modified: INVENTED }))
+            (item.path, item.size.map(|size| File { size, content, version: 1, modified: INVENTED, weak: false }))
         };
         let mut nodes: BTreeMap<_, _> = content::items().into_iter().map(node).collect();
         nodes.insert("/".to_owned(), None);
-        Self { nodes, version: 1 }
+        Self { nodes, version: 1, weak: false }
     }
 
     pub fn empty() -> Self {
-        Self { nodes: BTreeMap::from([("/".to_owned(), None)]), version: 1 }
+        Self { nodes: BTreeMap::from([("/".to_owned(), None)]), version: 1, weak: false }
     }
 
     pub fn get(&self, path: &str) -> Option<&Node> {
@@ -95,6 +98,7 @@ impl Files {
             size: content.len() as u64,
             content: Content::Given(content),
             version: self.version,
+            weak: self.weak,
             modified: modified.unwrap_or(now),
         };
         self.nodes.insert(path.to_owned(), Some(file));

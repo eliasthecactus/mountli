@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn nobody_sees_a_login() {
-        let secrets = Secrets::password("do not show");
+        let secrets = Secrets::password(&["do", "not", "show"].join(" "));
         assert_eq!(format!("{secrets:?}"), r#"["password"]"#);
         let target = Target::new(Provider::WebDav, &[("address", "https://anna:secret@cloud.example.ch/dav")]);
         assert_eq!(target.address(), "cloud.example.ch");

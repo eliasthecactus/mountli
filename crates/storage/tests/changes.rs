@@ -1,9 +1,9 @@
 //! Everything that changes a file on a server, and everything that can go wrong with it.
 #![allow(clippy::unwrap_used)]
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mountli_storage::{Error, Expect, Guard, Progress, Provider, Result, Secrets, Source, Storage, Target};
+use mountli_storage::{AWAY, Error, Expect, Guard, Progress, Provider, Result, Secrets, Source, Storage, Target};
 use mountli_testserver::{Fault, TestServer};
 
 /// Servers behave in two ways, and the address tells which: some take conditions, others need a file next to the old one.
@@ -147,22 +147,36 @@ async fn nextcloud_keeps_the_time_and_is_asked_in_one_step() {
 
 #[tokio::test]
 async fn a_reader_never_mixes_two_versions() {
-    let place = place("");
-    let first = place.write("/Letter.txt", &Expect::Absent, &"a".repeat(3 << 20)).await.unwrap();
-    let mut reader = place.storage.open("/Letter.txt", first.size, first.mark.clone());
-    assert_eq!(reader.read(0..3).await.unwrap(), "aaa");
-    place.server.control.write("/Letter.txt", "b".repeat(3 << 20));
-    assert_eq!(reader.read((2 << 20)..(2 << 20) + 3).await, Err(Error::Changed));
+    for weak in [false, true] {
+        let place = place("");
+        if weak {
+            place.server.control.only_weak_marks();
+        }
+        let first = place.write("/Letter.txt", &Expect::Absent, &"a".repeat(3 << 20)).await.unwrap();
+        let mut reader = place.storage.open("/Letter.txt", first.size, first.mark.clone());
+        assert_eq!(reader.read(0..3).await.unwrap(), "aaa");
+        place.server.control.write("/Letter.txt", "b".repeat(3 << 20));
+        assert_eq!(reader.read((2 << 20)..(2 << 20) + 3).await, Err(Error::Changed), "weak: {weak}");
+    }
 }
 
 #[tokio::test]
-async fn unfinished_files_are_hidden() {
+async fn names_that_only_mountli_needs_are_hidden() {
     let place = place("");
-    place.server.control.write("/.mountli-abc", "half");
-    place.server.control.write("/Letter.txt", "whole");
+    let name = |start: &str, hours: u64| {
+        let time = SystemTime::now() - Duration::from_secs(hours * 3600);
+        format!("{start}{:x}-1-1", time.duration_since(UNIX_EPOCH).unwrap().as_nanos())
+    };
+    let (new, old) = (name(".mountli-", 1), name(".mountli-", 72));
+    let (away, lost) = (name(AWAY, 0), name(AWAY, 72));
+    for name in ["Letter.txt", ".mountli-abc", &new, &old, &away, &lost] {
+        place.server.control.write(&format!("/{name}"), "text");
+    }
     let names: Vec<_> = place.storage.list("/").await.unwrap().into_iter().map(|entry| entry.name).collect();
-    assert_eq!(names, ["Letter.txt"]);
-    // It is new, so somebody may still be working on it.
+    // Whoever moved the file away did not come back. It is the only copy, so somebody has to see it.
+    assert_eq!(names, [lost.as_str(), "Letter.txt"]);
     place.storage.sweep().await;
-    assert_eq!(place.names(), ["/.mountli-abc", "/Letter.txt"]);
+    let left = place.names();
+    assert!(!left.contains(&format!("/{old}")), "nobody works on this one any more");
+    assert_eq!(left.len(), 5, "{left:?}");
 }

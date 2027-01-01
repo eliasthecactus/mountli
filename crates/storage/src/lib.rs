@@ -42,6 +42,11 @@ const REST: Duration = Duration::from_secs(3);
 const UNFINISHED: &str = ".mountli-";
 /// Nobody works on an unfinished file for longer than this.
 const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+/// The start of a name for something that left its place for a moment, for example while two files swap their names.
+/// Unlike an unfinished file, it is the only copy, so nobody ever cleans it up.
+pub const AWAY: &str = ".mountli-away-";
+/// Whoever moved it away does not come back. After this time everybody sees it again.
+const LOST: Duration = Duration::from_secs(60 * 60);
 
 /// A file on its way from the server.
 pub type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
@@ -142,6 +147,14 @@ impl Storage {
         Ok(Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default() })
     }
 
+    /// Whether a folder moves in one step, with everything in it. Without real folders, every file has to move.
+    pub fn moves_folders(&self) -> bool {
+        match self.service.as_ref() {
+            Service::Dal(service) => service.moves_folders(),
+            Service::Sftp(_) | Service::Ftp(_) => true,
+        }
+    }
+
     pub fn guard(&self) -> Guard {
         match self.service.as_ref() {
             Service::Dal(service) => service.guard(),
@@ -158,12 +171,15 @@ impl Storage {
         };
         let mut entries = self.remember(answer)?;
         entries.retain(|entry| {
-            let unfinished = entry.name.starts_with(UNFINISHED);
-            if unfinished && entry.modified.and_then(|time| time.elapsed().ok()).is_some_and(|age| age > ABANDONED) {
+            let age = || age(&entry.name).unwrap_or_default();
+            let away = entry.name.starts_with(AWAY);
+            let unfinished = !away && entry.name.starts_with(UNFINISHED);
+            if unfinished && !entry.folder && age() > ABANDONED {
                 let path = format!("{}/{}", folder.trim_end_matches('/'), entry.name);
                 self.abandoned.lock().unwrap_or_else(PoisonError::into_inner).push(path);
             }
             !unfinished
+                && !(away && age() < LOST)
                 && !entry.name.is_empty()
                 && entry.name != "."
                 && entry.name != ".."
@@ -257,11 +273,29 @@ impl Storage {
     }
 }
 
-/// A name next to this file that nobody else uses.
-fn beside(file: &str) -> String {
+/// Something that nobody else uses, and that begins with the time.
+fn unique() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    format!("{time:x}-{:x}-{count}", std::process::id())
+}
+
+/// A name next to this file for what is not complete yet.
+fn beside(file: &str) -> String {
     let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
-    format!("{folder}/{UNFINISHED}{time:x}-{:x}-{count}", std::process::id())
+    format!("{folder}/{UNFINISHED}{}", unique())
+}
+
+/// A name for something that has to leave its place for a moment.
+pub fn away() -> String {
+    format!("{AWAY}{}", unique())
+}
+
+/// How long ago Mountli chose this name. The time of the file itself says something else: when a person changed it.
+fn age(name: &str) -> Option<Duration> {
+    let name = name.strip_prefix(AWAY).or_else(|| name.strip_prefix(UNFINISHED))?;
+    let [time, _, _] = name.split('-').collect::<Vec<_>>().try_into().ok()?;
+    let time = u64::from_str_radix(time, 16).ok()?;
+    (UNIX_EPOCH + Duration::from_nanos(time)).elapsed().ok()
 }

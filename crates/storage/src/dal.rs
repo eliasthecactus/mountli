@@ -265,15 +265,29 @@ impl Dal {
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
         let can = self.operator.info().capability();
         let mut options = self.operator.reader_with(file);
-        if let Some(mark) = mark.filter(|mark| mark.strong()) {
-            match self.by {
-                By::Etag if can.read_with_if_match() => options = options.if_match(&mark.quoted()),
-                By::Number if can.read_with_version() => options = options.version(mark.as_str()),
-                _ => {}
+        let mut compare = None;
+        match mark {
+            Some(mark) if mark.strong() && self.by == By::Etag && can.read_with_if_match() => {
+                options = options.if_match(&mark.quoted());
             }
+            Some(mark) if mark.strong() && self.by == By::Number && can.read_with_version() => {
+                options = options.version(mark.as_str());
+            }
+            // The server cannot compare this one, so somebody has to look. That happens at the same time and costs
+            // no time.
+            Some(mark) => compare = Some(Expect::Same(mark.clone())),
+            None => {}
         }
-        let reader = options.await?;
-        Ok(reader.into_bytes_stream(range).await?.map_err(Error::from).boxed())
+        let pieces = async { Ok(options.await?.into_bytes_stream(range).await?) };
+        let same = async {
+            match &compare {
+                Some(expect) => self.check(file, expect).await,
+                None => Ok(()),
+            }
+        };
+        let (pieces, same) = futures_util::join!(pieces, same);
+        same?;
+        Ok(pieces.map_err(|error: Error| error)?.map_err(Error::from).boxed())
     }
 
     /// Whether the file is still what the person saw who changed it.
@@ -346,6 +360,10 @@ impl Dal {
         self.check(file, expect).await?;
         let absent = matches!(expect, Expect::Absent) && operator.info().capability().rename_with_if_not_exists();
         operator.rename_with(new, file).if_not_exists(absent).await.map_err(|error| expect.meant(error))
+    }
+
+    pub fn moves_folders(&self) -> bool {
+        !self.flat && self.operator.info().capability().rename()
     }
 
     pub async fn rename(&self, from: &str, to: &str, folder: bool) -> Result<()> {

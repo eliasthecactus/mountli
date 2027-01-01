@@ -55,6 +55,7 @@ pub struct Control {
     faults: Mutex<VecDeque<Fault>>,
     asked: Mutex<Vec<(String, Range<u64>)>>,
     changed: Mutex<Vec<String>>,
+    history: Mutex<Vec<String>>,
     sent: AtomicU64,
     listed: AtomicUsize,
 }
@@ -64,6 +65,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Control {
+    /// From now on, new versions get marks that are not good enough for a comparison by the server.
+    pub fn only_weak_marks(&self) {
+        lock(&self.files).weak = true;
+    }
+
     /// Somebody else writes a file.
     pub fn write(&self, path: &str, content: impl Into<Bytes>) {
         lock(&self.files).put(path, content.into(), None);
@@ -103,6 +109,11 @@ impl Control {
     /// Requests that changed something, such as `PUT /Letter.txt`, in order.
     pub fn changed(&self) -> Vec<String> {
         lock(&self.changed).clone()
+    }
+
+    /// Every request that wanted to change something, with the start of its content and the answer. For a test that fails.
+    pub fn history(&self) -> Vec<String> {
+        lock(&self.history).clone()
     }
 
     /// From now on nothing is answered, and running transfers stop. The connections stay open, as with a server whose
@@ -153,6 +164,7 @@ impl TestServer {
             faults: Mutex::default(),
             asked: Mutex::default(),
             changed: Mutex::default(),
+            history: Mutex::default(),
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
         });
@@ -232,7 +244,11 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
     let path = plain(request.uri().path());
     let method = request.method().as_str().to_owned();
     if matches!(method.as_str(), "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY") {
-        return change(control, &method, path, request).await;
+        let to = request.headers().get("destination").and_then(|to| to.to_str().ok()).map(plain).unwrap_or_default();
+        let (known, line) = (control.clone(), format!("{method} {path} {to}"));
+        let answer = change(control, &method, path, request).await;
+        lock(&known.history).push(format!("{line} {}", answer.status().as_u16()));
+        return answer;
     }
     let Some(node) = lock(&control.files).get(&path).cloned() else { return StatusCode::NOT_FOUND.into_response() };
     match (method.as_str(), node) {
@@ -287,6 +303,8 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
             if matches!(files.get(&path), Some(None)) {
                 return StatusCode::METHOD_NOT_ALLOWED.into_response();
             }
+            let start = String::from_utf8_lossy(&content[..content.len().min(24)]).into_owned();
+            lock(&control.history).push(format!("  content for {path}: {start}"));
             let content = if fault == Fault::HalfAFile { content.slice(..content.len() / 2) } else { content };
             files.put(&path, content, text("x-oc-mtime").and_then(|time| time.parse().ok()));
             if exists { StatusCode::NO_CONTENT } else { StatusCode::CREATED }

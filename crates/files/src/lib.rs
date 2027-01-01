@@ -21,7 +21,7 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use mountli_storage::{AWAY, Error, Progress, Result, Space, Storage};
+use mountli_storage::{AWAY, Error, Mark, Progress, Result, Space, Storage};
 use tokio::{
     sync::{Notify, broadcast},
     task::{AbortHandle, JoinHandle},
@@ -344,6 +344,11 @@ impl Files {
         self.shared.options.read_only
     }
 
+    /// The folder with the data of this location. What a system has to remember about it belongs here as well.
+    pub fn dir(&self) -> &Path {
+        &self.shared.dir
+    }
+
     pub fn changes(&self) -> broadcast::Receiver<Change> {
         self.shared.changes.subscribe()
     }
@@ -467,9 +472,22 @@ impl Files {
     /// Creates a file with the content of another file on this device. What has the name already stays, and the new one
     /// gets another, unless both are the same.
     pub async fn add(&self, folder: u64, name: &str, from: &Path, modified: SystemTime) -> Result<Item> {
+        self.add_if(folder, name, from, modified, || true).await
+    }
+
+    /// The same for a file that somebody may still write into. `same` is asked after the copy, and says whether it is
+    /// still the same file. Otherwise the answer is [`Error::Changed`], and nothing has happened.
+    pub async fn add_if(
+        &self,
+        folder: u64,
+        name: &str,
+        from: &Path,
+        modified: SystemTime,
+        same: impl FnOnce() -> bool,
+    ) -> Result<Item> {
         self.shared.may_change()?;
         check(name)?;
-        let (store, size) = self.shared.copy_in(from).await?;
+        let (store, size) = self.shared.copy_in(from, same).await?;
         let (item, old) = {
             let mut core = self.shared.core();
             let free = core.free(folder as i64, name);
@@ -503,10 +521,22 @@ impl Files {
     /// Replaces the whole content with that of another file on this device. `edition` is the one that was changed. If
     /// there is a newer one by now, both are kept.
     pub async fn take(&self, id: u64, edition: u64, from: &Path, modified: SystemTime) -> Result<Item> {
+        self.take_if(id, edition, from, modified, || true).await
+    }
+
+    /// The same for a file that somebody may still write into, see [`Files::add_if`].
+    pub async fn take_if(
+        &self,
+        id: u64,
+        edition: u64,
+        from: &Path,
+        modified: SystemTime,
+        same: impl FnOnce() -> bool,
+    ) -> Result<Item> {
         self.shared.may_change()?;
         let id = id as i64;
         let _gate = self.shared.gate(id).lock_owned().await;
-        let (store, size) = self.shared.copy_in(from).await?;
+        let (store, size) = self.shared.copy_in(from, same).await?;
         let item = {
             let mut core = self.shared.core();
             let row = match core.db.get(id) {
@@ -537,18 +567,9 @@ impl Files {
     /// Writes a part of a file into another file on this device, at the same place, without keeping it. Returns what
     /// the file was when that began.
     pub async fn copy_out(&self, id: u64, range: Range<u64>, to: &Path, arrived: impl Fn(u64)) -> Result<Item> {
-        let (item, source) = {
-            let core = self.shared.core();
-            let row = core.db.get(id as i64)?;
-            let item = core.item(row.clone());
-            let whole = row.store != 0 && row.blocks.as_ref().is_some_and(Vec::is_empty);
-            let path = if whole || row.size == 0 { String::new() } else { core.db.server_path(row.id)? };
-            let store = if whole { Some(self.shared.content_path(row.store)) } else { None };
-            (item, (store, core.storage.clone(), path, row.mark))
-        };
+        let (item, source) = self.source(id)?;
         let range = range.start.min(item.size)..range.end.min(item.size);
-        let (store, storage, path, mark) = source;
-        if let Some(store) = store {
+        if let Source::Here(store) = source {
             let (to, all, part) = (to.to_owned(), range == (0..item.size), range.clone());
             let copy = move || if all { fs::copy(store, to).map(drop) } else { copy_part(&store, &to, part) };
             tokio::task::spawn_blocking(copy).await.map_err(here)?.map_err(here_or_full)?;
@@ -557,18 +578,75 @@ impl Files {
         }
         let mut target = File::options().create(true).truncate(false).write(true).open(to).map_err(here)?;
         target.seek(SeekFrom::Start(range.start)).map_err(here)?;
-        if range.is_empty() {
-            return Ok(item);
+        let write = |piece: &[u8]| {
+            target.write_all(piece).map_err(here_or_full)?;
+            arrived(piece.len() as u64);
+            Ok(())
+        };
+        self.pieces(&item, source, range, write).await.map(|()| item)
+    }
+
+    /// Hands over a part of a file piece by piece, without keeping it. Another content than that of `edition` would not
+    /// fit to what the system shows, and is refused with [`Error::Changed`].
+    pub async fn hand_out(
+        &self,
+        id: u64,
+        edition: u64,
+        range: Range<u64>,
+        piece: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let (item, source) = self.source(id)?;
+        if item.edition != edition || range.end > item.size {
+            return Err(Error::Changed);
         }
+        self.pieces(&item, source, range, piece).await
+    }
+
+    fn source(&self, id: u64) -> Result<(Item, Source)> {
+        let core = self.shared.core();
+        let row = core.db.get(id as i64)?;
+        let source = if row.store != 0 && row.blocks.as_ref().is_some_and(Vec::is_empty) {
+            Source::Here(self.shared.content_path(row.store))
+        } else if row.size == 0 {
+            Source::Nothing
+        } else {
+            Source::Server(core.storage.clone(), core.db.server_path(row.id)?, row.mark.clone())
+        };
+        Ok((core.item(row), source))
+    }
+
+    async fn pieces(
+        &self,
+        item: &Item,
+        source: Source,
+        range: Range<u64>,
+        mut piece: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
         let mut missing = range.end - range.start;
+        let (storage, path, mark) = match source {
+            _ if missing == 0 => return Ok(()),
+            Source::Nothing => return Err(Error::Changed),
+            Source::Here(store) => {
+                let mut store = File::open(store).map_err(here)?;
+                store.seek(SeekFrom::Start(range.start)).map_err(here)?;
+                let mut bytes = vec![0; 1 << 20];
+                while missing > 0 {
+                    let count = missing.min(bytes.len() as u64) as usize;
+                    store.read_exact(&mut bytes[..count]).map_err(here)?;
+                    piece(&bytes[..count])?;
+                    missing -= count as u64;
+                }
+                return Ok(());
+            }
+            Source::Server(storage, path, mark) => (storage, path, mark),
+        };
         let answer = async {
             let mark = mark.as_ref().ok_or(Error::Changed)?;
             let mut pieces = storage.stream(&path, range, Some(mark)).await?;
-            while let Some(piece) = pieces.next().await {
-                let piece = piece?;
-                target.write_all(&piece).map_err(here_or_full)?;
-                missing = missing.saturating_sub(piece.len() as u64);
-                arrived(piece.len() as u64);
+            while let Some(found) = pieces.next().await {
+                let found = found?;
+                piece(&found)?;
+                missing = missing.saturating_sub(found.len() as u64);
             }
             if missing > 0 {
                 return Err(Error::Unreachable("the transfer ended early".to_owned()));
@@ -582,7 +660,7 @@ impl Files {
             self.shared.core().seen.remove(&(item.parent as i64));
             let _ = self.shared.refresh(item.parent as i64, Duration::ZERO, Duration::from_secs(20)).await;
         }
-        answer.map(|()| item)
+        answer
     }
 
     /// Gives something a new place. What has the name already stays, and this one gets another.
@@ -790,17 +868,24 @@ impl Shared {
     }
 
     /// Copies a file into the store and makes sure that it stays. On most disks that needs no space.
-    async fn copy_in(&self, from: &Path) -> Result<(i64, u64)> {
+    async fn copy_in(&self, from: &Path, same: impl FnOnce() -> bool) -> Result<(i64, u64)> {
         let store = self.core().db.next_store()?;
-        let (from, to) = (from.to_owned(), self.content_path(store));
+        let path = self.content_path(store);
+        let (from, to) = (from.to_owned(), path.clone());
         let size = tokio::task::spawn_blocking(move || {
             let copied = fs::copy(from, &to).and_then(|size| {
+                writable(&to)?;
                 File::options().write(true).open(&to)?.sync_data()?;
                 Ok(size)
             });
             copied.inspect_err(|_| drop(fs::remove_file(&to)))
         });
-        Ok((store, size.await.map_err(here)?.map_err(here_or_full)?))
+        let size = size.await.map_err(here)?.map_err(here_or_full)?;
+        if !same() {
+            let _ = fs::remove_file(path);
+            return Err(Error::Changed);
+        }
+        Ok((store, size))
     }
 
     fn announce(&self, change: Change) {
@@ -1095,6 +1180,29 @@ impl Shared {
         self.announce(Change::Status);
         Ok(())
     }
+}
+
+/// Where the content of a file comes from.
+enum Source {
+    /// All of it is in this file.
+    Here(PathBuf),
+    /// The path there, and the version that is known here.
+    Server(Storage, String, Option<Mark>),
+    Nothing,
+}
+
+/// A copy of a file that may not be changed is such a file as well, and could then neither be saved nor deleted.
+fn writable(path: &Path) -> std::io::Result<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        #[cfg(unix)]
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o600);
+        #[cfg(not(unix))]
+        #[expect(clippy::permissions_set_readonly_false, reason = "there is only this one attribute")]
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
 }
 
 fn copy_part(from: &Path, to: &Path, range: Range<u64>) -> std::io::Result<()> {

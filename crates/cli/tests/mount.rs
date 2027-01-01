@@ -158,26 +158,45 @@ fn the_middle_of_a_file_does_not_need_its_beginning() {
     let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
     let mounted = Mounted::new(&server, &folder);
     let middle = BIG_SIZE / 2 + 12_345;
+    let start = Instant::now();
     compare(&mut File::open(mounted.path(BIG)).unwrap(), BIG, middle, 1_000);
     let asked = server.control.asked(BIG);
-    println!("reading 1 kB in the middle asked for {asked:?}");
+    println!("reading 1 kB in the middle took {:?} and asked for {asked:?}", start.elapsed());
+    // Not on Windows: there, the whole file has to come first. docs/develop/systems.md says why.
+    if cfg!(windows) {
+        assert!(server.control.sent() <= BIG_SIZE, "{} bytes were sent", server.control.sent());
+        return;
+    }
     assert!(asked.iter().all(|range| range.start > middle - (1 << 20)), "{asked:?}");
     assert!(server.control.sent() < 16 << 20, "{} bytes were sent", server.control.sent());
+}
+
+/// Starts a program that reads the big file, and returns when it is in the middle of it.
+fn reading(server: &TestServer, mounted: &Mounted) -> thread::JoinHandle<std::io::Result<()>> {
+    let big = mounted.path(BIG);
+    let reader = thread::spawn(move || {
+        let mut file = File::open(big)?;
+        let mut piece = vec![0; 1 << 20];
+        while file.read(&mut piece)? > 0 {}
+        Ok(())
+    });
+    let start = Instant::now();
+    while server.control.sent() < 20 << 20 {
+        assert!(start.elapsed() < Duration::from_secs(30), "nothing arrives");
+        thread::sleep(Duration::from_millis(1));
+    }
+    reader
 }
 
 #[test]
 fn a_server_that_disappears_is_an_error_and_not_a_freeze() {
     let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
     let mounted = Mounted::new(&server, &folder);
-    let big = mounted.path(BIG);
-    let mut file = File::open(&big).unwrap();
-    compare(&mut file, BIG, 0, 20 << 20);
+    let reader = reading(&server, &mounted);
     server.control.fall_silent();
+    assert!(server.control.sent() < BIG_SIZE, "the file was complete too early");
     let start = Instant::now();
-    let answer = within(Duration::from_secs(60), move || {
-        let mut rest = Vec::new();
-        file.read_to_end(&mut rest).map(|_| ())
-    });
+    let answer = within(Duration::from_secs(60), move || reader.join().unwrap());
     println!("the program got its error after {:?}: {answer:?}", start.elapsed());
     assert!(answer.is_err());
     // The rest of the system does not notice.
@@ -185,30 +204,23 @@ fn a_server_that_disappears_is_an_error_and_not_a_freeze() {
     within(Duration::from_secs(5), move || fs::read_dir(parent).unwrap().count());
     server.control.come_back();
     thread::sleep(Duration::from_secs(4));
-    let far = BIG_SIZE - (5 << 20);
-    within(Duration::from_secs(20), move || compare(&mut File::open(big).unwrap(), BIG, far, 1 << 20));
+    let (big, far) = (mounted.path(BIG), BIG_SIZE - (5 << 20));
+    // Windows needs the rest of the file for this.
+    let limit = Duration::from_secs(if cfg!(windows) { 60 } else { 20 });
+    within(limit, move || compare(&mut File::open(big).unwrap(), BIG, far, 1 << 20));
 }
 
 #[test]
 fn a_crash_in_the_middle_of_a_transfer_leaves_a_usable_system() {
     let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
     let mut mounted = Mounted::new(&server, &folder);
-    let mut file = File::open(mounted.path(BIG)).unwrap();
-    let mut file = within(Duration::from_secs(30), move || {
-        compare(&mut file, BIG, 0, 20 << 20);
-        file
-    });
-    let (reading, started) = mpsc::channel();
-    let reader = thread::spawn(move || {
-        let _ = reading.send(());
-        let mut piece = vec![0; 1 << 20];
-        while file.read(&mut piece)? > 0 {}
-        Ok::<_, std::io::Error>(())
-    });
-    started.recv().unwrap();
+    let reader = reading(&server, &mounted);
+    let start = Instant::now();
     mounted.crash();
+    assert!(server.control.sent() < BIG_SIZE, "the file was complete too early");
+    println!("the process was gone after {:?}", start.elapsed());
     let answer = within(Duration::from_secs(70), move || reader.join().unwrap());
-    println!("the reading program got: {answer:?}");
+    println!("the reading program got its error after {:?}: {answer:?}", start.elapsed());
     assert!(answer.is_err());
     let parent = folder.parent().unwrap().to_owned();
     within(Duration::from_secs(5), move || fs::read_dir(parent).unwrap().count());
@@ -216,6 +228,92 @@ fn a_crash_in_the_middle_of_a_transfer_leaves_a_usable_system() {
     let again = Mounted::new(&server, &folder);
     assert_eq!(fs::read_dir(again.path(MANY)).unwrap().count(), MANY_COUNT);
     compare(&mut File::open(again.path(BIG)).unwrap(), BIG, 100 << 20, 1 << 20);
+}
+
+/// Copies a file with one of the ways in which programs do it. Each of them works differently inside.
+fn copy(way: &'static str, from: PathBuf, to: PathBuf) {
+    let start = Instant::now();
+    within(Duration::from_secs(120), move || {
+        let line = match way {
+            // On Windows, this is CopyFileEx, like most programs use it.
+            "fs::copy" => {
+                fs::copy(from, to).unwrap();
+                return;
+            }
+            "Copy-Item" => "Copy-Item -ErrorAction Stop $env:FROM $env:TO",
+            "robocopy" => {
+                "robocopy (Split-Path $env:FROM) (Split-Path $env:TO) (Split-Path -Leaf $env:FROM) /R:0; \
+                 if ($LASTEXITCODE -lt 8) { exit 0 }; exit 1"
+            }
+            "Explorer" => {
+                "(New-Object -ComObject Shell.Application).Namespace((Split-Path $env:TO)).CopyHere($env:FROM, 1556)"
+            }
+            _ => panic!("{way}"),
+        };
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-Command", line])
+            .env("FROM", from)
+            .env("TO", to)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{way}: {text}");
+    });
+    println!("{way} took {:?}", start.elapsed());
+}
+
+/// A copy of a file that is still on the server.
+fn copied_out(way: &'static str) {
+    let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
+    let mounted = Mounted::new(&server, &folder);
+    let to = folder.with_file_name("Outside");
+    fs::create_dir(&to).unwrap();
+    let to = to.join(BIG.trim_start_matches('/'));
+    copy(way, mounted.path(BIG), to.clone());
+    assert_eq!(fs::metadata(&to).unwrap().len(), BIG_SIZE);
+    compare(&mut File::open(to).unwrap(), BIG, 0, BIG_SIZE);
+}
+
+#[test]
+fn a_gigabyte_is_copied_out_by_the_system() {
+    copied_out("fs::copy");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_gigabyte_is_copied_out_by_powershell() {
+    copied_out("Copy-Item");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_gigabyte_is_copied_out_by_robocopy() {
+    copied_out("robocopy");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_gigabyte_is_copied_out_by_explorer() {
+    copied_out("Explorer");
+}
+
+/// For now, such a file stays on this computer. It only must not hang or change.
+#[cfg(windows)]
+#[test]
+fn a_file_can_be_copied_into_the_folder() {
+    let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
+    let mounted = Mounted::new(&server, &folder);
+    let outside = folder.with_file_name("Outside");
+    fs::create_dir(&outside).unwrap();
+    let mut content = vec![0; 30 << 20];
+    content::fill(BIG, 0, &mut content);
+    for (number, way) in ["fs::copy", "Copy-Item", "robocopy", "Explorer"].into_iter().enumerate() {
+        let name = format!("Copy {number}.bin");
+        let from = outside.join(&name);
+        fs::write(&from, &content).unwrap();
+        copy(way, from, mounted.path("/Notes").join(&name));
+        assert!(fs::read(mounted.path("/Notes").join(&name)).unwrap() == content, "{way}");
+    }
 }
 
 /// Waits until the server has exactly this.

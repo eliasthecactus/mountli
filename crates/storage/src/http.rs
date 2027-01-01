@@ -41,9 +41,12 @@ impl Transport {
         let client = reqwest::Client::builder()
             .connect_timeout(PATIENCE)
             .pool_max_idle_per_host(4)
-            .user_agent(concat!("Mountli/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| crate::Error::Here(error.to_string()))?;
+            .user_agent(concat!("Mountli/", env!("CARGO_PKG_VERSION")));
+        #[cfg(target_os = "android")]
+        let client = client.tls_certs_only(
+            crate::certificates::TRUSTED.iter().filter_map(|trusted| reqwest::Certificate::from_der(trusted).ok()),
+        );
+        let client = client.build().map_err(|error| crate::Error::Here(error.to_string()))?;
         Ok(Self { client, upload: None })
     }
 

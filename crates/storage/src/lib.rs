@@ -3,6 +3,8 @@
 //!
 //! It never holds a whole file in memory, because on an iPhone there are about 20 MB for everything.
 
+#[cfg(target_os = "android")]
+mod certificates;
 mod dal;
 mod error;
 mod ftp;

@@ -8,6 +8,7 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{StreamExt, stream};
+#[cfg(not(target_os = "android"))]
 use rustls_platform_verifier::BuilderVerifierExt;
 use suppaftp::{
     FtpError, Mode, Status,
@@ -112,10 +113,16 @@ impl Ftp {
         let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
         let tls = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
-            .map_err(|error| Error::Here(error.to_string()))?
-            .with_platform_verifier()
-            .map_err(|error| Error::Here(error.to_string()))?
-            .with_no_client_auth();
+            .map_err(|error| Error::Here(error.to_string()))?;
+        #[cfg(not(target_os = "android"))]
+        let tls = tls.with_platform_verifier().map_err(|error| Error::Here(error.to_string()))?;
+        #[cfg(target_os = "android")]
+        let tls = {
+            let mut trusted = tokio_rustls::rustls::RootCertStore::empty();
+            trusted.add_parsable_certificates(crate::certificates::TRUSTED.iter().cloned());
+            tls.with_root_certificates(trusted)
+        };
+        let tls = tls.with_no_client_auth();
         let (user, password) = match target.get("user") {
             "" => ("anonymous", "anonymous"),
             user => (user, secrets.get("password")),

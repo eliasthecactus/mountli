@@ -34,11 +34,21 @@ Mountli tries the location before it adds it. For an SFTP server that it does no
 
 | Option | |
 |---|---|
+| `--browser` | Sign in with the browser |
 | `key=~/.ssh/id_ed25519` | For SFTP: reads the key from this file. The password is then the one of the key. |
 | `--read-only` | Never change anything on the server |
 | `--untested` | Add it without trying whether it works |
 
-[All names for `name=value`](/develop/calls#form). Dropbox, Google Drive and OneDrive need a login in the browser, so they can only be added in the app.
+[All names for `name=value`](/develop/calls#form)
+
+With `--browser`, you sign in on the page of the service instead. Mountli prints an address and waits:
+
+```bash
+mountli add Cloud webdav address=https://cloud.example.ch --browser
+mountli add Drive onedrive client=<your client ID> --browser
+```
+
+For a Nextcloud, the browser can be on any device, which is handy for a server. For Dropbox, Google Drive and OneDrive, it has to be on the same computer.
 
 ## `mountli remove`
 

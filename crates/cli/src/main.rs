@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::Arc,
+    time::Duration,
 };
 
 use clap::{Args, Parser, Subcommand};
@@ -16,7 +17,7 @@ use mountli_engine::{APP_ID, Engine, Place};
 #[cfg(target_os = "linux")]
 use mountli_fuse as system;
 use mountli_web::Server;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Your servers and cloud storage as ordinary folders.
 #[derive(Parser)]
@@ -42,11 +43,15 @@ enum Command {
         data: Data,
         /// Its name, and the name of its folder
         name: String,
-        /// webdav, sftp, ftp, s3, azure, gcs, swift, seafile, koofr or pcloud
+        /// webdav, sftp, ftp, s3, azure, gcs, swift, seafile, koofr or pcloud, and with --browser also dropbox,
+        /// googledrive or onedrive
         provider: String,
         /// How to reach it, each as name=value. The documentation lists the names for every provider
         #[arg(value_name = "NAME=VALUE")]
         options: Vec<String>,
+        /// Sign in on the page of your Nextcloud, of Dropbox, Google or Microsoft, instead of typing a password
+        #[arg(long)]
+        browser: bool,
         /// Never change anything on the server
         #[arg(long)]
         read_only: bool,
@@ -144,8 +149,9 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, read_only, untested } => {
-            add(&data.open()?, &name, &provider, &options, read_only, untested)
+        Command::Add { data, name, provider, options, browser, read_only, untested } => {
+            let engine = data.open()?.with_browser();
+            add(&engine, &name, &provider, &options, browser, read_only, untested)
         }
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
@@ -195,7 +201,11 @@ fn secrets(provider: &str) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
         std::io::stdin().read_line(&mut password)?;
         return Ok(BTreeMap::from([("password".to_owned(), password.trim_end_matches(['\r', '\n']).to_owned())]));
     }
-    let what = if provider == "s3" { "Secret key" } else { "Password" };
+    let what = match provider {
+        "s3" => "Secret key",
+        "googledrive" => "Client secret",
+        _ => "Password",
+    };
     Ok(BTreeMap::from([("password".to_owned(), rpassword::prompt_password(format!("{what}: "))?)]))
 }
 
@@ -204,6 +214,7 @@ fn add(
     name: &str,
     provider: &str,
     options: &[String],
+    browser: bool,
     read_only: bool,
     untested: bool,
 ) -> Result<(), Box<dyn Error>> {
@@ -212,7 +223,12 @@ fn add(
         let (name, value) = option.split_once('=').ok_or_else(|| format!("{option:?} is not name=value."))?;
         given.insert(name.to_owned(), value.to_owned());
     }
-    let mut secrets = secrets(provider)?;
+    // Google is the only one of them that wants a secret from a program.
+    let mut secrets = match (browser, provider) {
+        (true, "googledrive") => secrets(provider)?.into_values().map(|secret| ("client".to_owned(), secret)).collect(),
+        (true, _) => BTreeMap::new(),
+        (false, _) => secrets(provider)?,
+    };
     // A key is a file, and its path may be given like everything else.
     if let Some(path) = given.remove("key") {
         secrets.insert("key".to_owned(), std::fs::read_to_string(path)?);
@@ -223,6 +239,9 @@ fn add(
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
     });
+    if browser {
+        form["login"] = sign_in(engine, &form)?;
+    }
     if !untested && let Err(error) = engine.call("location.test", json!({ "form": form })) {
         let Some(key) = error.detail() else { return Err(error.into()) };
         // The first time, only a person knows whether this is the right server.
@@ -243,6 +262,24 @@ fn add(
     engine.call("location.add", json!({ "form": form }))?;
     println!("Added. It appears as a folder while Mountli runs.");
     Ok(())
+}
+
+/// Waits until somebody has agreed in a browser. Answers with the number of the login.
+fn sign_in(engine: &Engine, form: &Value) -> Result<Value, Box<dyn Error>> {
+    let begun = engine.call("login.begin", json!({ "form": form }))?;
+    println!(
+        "Open this address in your browser and agree there:\n\n  {}\n",
+        begun["address"].as_str().unwrap_or_default()
+    );
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let state = engine.call("login.state", json!({ "login": begun["login"] }))?;
+        match state["state"].as_str() {
+            Some("waiting") => {}
+            Some("done") => return Ok(begun["login"].clone()),
+            _ => return Err(state["problem"]["message"].as_str().unwrap_or("The login did not work.").into()),
+        }
+    }
 }
 
 fn remove(engine: &Engine, name: &str, force: bool) -> Result<(), Box<dyn Error>> {

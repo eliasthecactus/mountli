@@ -2,8 +2,9 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
+    io::{BufRead, BufReader},
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use mountli_testserver::TestServer;
@@ -50,10 +51,24 @@ fn a_location_that_does_not_work_is_not_added() {
     assert_eq!(run(dir.path(), &["status"]).stdout, b"No locations yet.\n");
 }
 
+#[test]
+fn a_nextcloud_is_added_without_a_password() {
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let arguments = ["add", "Cloud", "webdav", &address, "--browser"];
+    let mut program = mountli(dir.path()).args(arguments).stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(program.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let page = lines.find(|line| line.contains("http")).unwrap();
+    server.control.confirm(page.trim());
+    assert!(program.wait().unwrap().success());
+    assert_eq!(server.control.passwords(), 1);
+    assert_eq!(run(dir.path(), &["status"]).stdout, b"Cloud  everything is on the server\n");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn run_shows_every_location_and_cleans_up_when_it_is_stopped() {
-    use std::{fs, io::BufRead, io::BufReader, process::Stdio, thread, time::Duration};
+    use std::{fs, thread, time::Duration};
 
     let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
     server.control.write("/Letter.txt", "hello");

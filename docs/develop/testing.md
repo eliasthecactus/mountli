@@ -12,6 +12,7 @@ A test describes what somebody can count on, not how the code does it. When you 
 | Web server | Who gets in, and who does not | `cargo test -p mountli-web` |
 | Command line | The real program, with its real output | `cargo test -p mountli` |
 | Real folders | [The conditions for a mount](./systems#proving-a-mount) and how programs save, with a real folder on Linux and Windows | `cargo test -p mountli --test mount` |
+| Explorer | What programs, others and a crash do to a folder on Windows, with the real program and without the app or the server in between | `cargo test -p mountli --test explorer`, on Windows |
 | Android | The same conditions in an emulator, with Android 8 and 15 | on GitHub, or [by hand](./systems#try-it-yourself) |
 | iPhone | A program that works with the folder like a person, in the simulator | `scripts/apple.sh check` |
 | Finder | The same in the real Finder. It has to be allowed by hand first, so it cannot run on GitHub | `scripts/apple.sh test` |

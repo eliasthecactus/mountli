@@ -161,7 +161,7 @@ jobs:
   # The folder in Explorer, with everything that Windows and Mountli say to each other.
   windows-files:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

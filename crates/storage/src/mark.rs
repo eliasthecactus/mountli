@@ -43,7 +43,9 @@ impl Mark {
     /// Whether both are the same version, as far as one can tell. One may say the day and the other the second.
     pub fn same(&self, other: &Self) -> bool {
         let day = |short: &str, long: &str| short.starts_with('~') && short.contains('-') && long.starts_with(short);
-        self == other
+        // Apache calls the mark of a new file weak for one second, and strong after that.
+        let plain = |mark: &Self| mark.0.strip_prefix("W/").unwrap_or(&mark.0).to_owned();
+        plain(self) == plain(other)
             || (self.0.len() == other.0.len() + 6 && day(&other.0, &self.0))
             || (other.0.len() == self.0.len() + 6 && day(&self.0, &other.0))
     }
@@ -76,6 +78,8 @@ mod tests {
         assert_eq!(Mark::server("\"\""), None);
         assert!(Mark::server("\"abc\"").unwrap().strong());
         assert!(!Mark::server("W/\"abc\"").unwrap().strong());
+        assert!(Mark::server("W/\"abc\"").unwrap().same(&Mark::server("abc").unwrap()));
+        assert!(!Mark::server("W/\"abc\"").unwrap().same(&Mark::server("W/\"abd\"").unwrap()));
         assert!(!Mark::time(3, None).strong());
     }
 

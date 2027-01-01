@@ -7,7 +7,7 @@ What is new for people who use Mountli. The format follows [Keep a Changelog](ht
 Mountli starts again from scratch, for computers, phones and browsers. There is no finished download yet.
 
 - **Your storage as ordinary folders**, in Finder, Explorer, the Files app of iPhone and iPad, the file picker of Android, and under `~/Mountli` on Linux.
-- **Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet.
+- **Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet.
 - **Files come when you open them** and stay as local copies, within a limit that you set. **Keep on this device** is for files and folders that you always need.
 - **Changes never get lost in silence.** They wait on your device until the server has confirmed them, also without a network, through a crash and through a restart. If a file was changed in two places, both versions stay.
 - **Earlier versions** of a file come back with one click, for Nextcloud, S3 and Google Cloud Storage.

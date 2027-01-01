@@ -5,6 +5,7 @@ export type Provider =
   | "webdav"
   | "sftp"
   | "ftp"
+  | "smb"
   | "s3"
   | "azure"
   | "gcs"

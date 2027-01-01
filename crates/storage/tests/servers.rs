@@ -152,6 +152,8 @@ async fn check(server: Server) {
     // A storage that keeps every version can still read the old one. It must never pass the new one off as the old.
     let fits = old_reader.as_ref().is_ok_and(|found| *found == big[..20]);
     assert!(old_reader.is_err() || fits || storage.guard() == Guard::Look, "{old_reader:?}");
+    // A network share cannot delete a folder while somebody reads a file in it.
+    drop((reader, whole));
 
     // Earlier versions. A Nextcloud names them after their second, and thins out those that are close together.
     let history = format!("{top}/History & 100%.txt");
@@ -215,22 +217,106 @@ async fn check(server: Server) {
     files.buffer_unordered(8).collect::<Vec<_>>().await;
     assert_eq!(storage.list(&many).await.unwrap().len(), 1_050);
 
+    // Only this folder goes, and nothing beside it or above it.
+    let beside = format!("{top} beside.txt");
+    put(&storage, &beside, Expect::Absent, content(5, 5)).await.unwrap();
+    storage.delete_folder(&many).await.unwrap();
+    assert_eq!(names(storage.list(&top).await.unwrap()), ["Big file.bin", "Moved"]);
     storage.delete_folder(&top).await.unwrap();
     assert_eq!(storage.list(&top).await, Err(Error::Absent));
+    storage.delete_file(&beside, None).await.unwrap();
     let guard = if storage.guard() == Guard::Server { "the server itself" } else { "a look right before" };
     let time = if keeps { "kept" } else { "not kept" };
     let space = storage.space().await.unwrap().is_some();
     println!("{name}: fine after {:.1?}. Guard: {guard}. Times: {time}. Space: {space}", start.elapsed());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs servers, see servers.sh"]
-async fn every_server_behaves_the_same() {
+fn servers() -> impl Iterator<Item = Server> {
     let list = std::env::var("MOUNTLI_TEST_SERVERS").expect("MOUNTLI_TEST_SERVERS, see servers.sh");
     let servers: Vec<Server> = serde_json::from_slice(&std::fs::read(Path::new(&list)).unwrap()).unwrap();
     let only = std::env::var("ONLY").unwrap_or_default();
-    let running = servers.into_iter().filter(|server| server.name.contains(&only));
-    let running: Vec<_> = running.map(|server| (server.name.clone(), tokio::spawn(check(server)))).collect();
+    servers.into_iter().filter(move |server| server.name.contains(&only))
+}
+
+/// A network share keeps small things beside the content, such as the coloured tags of Finder, and the day on which a
+/// file was made. Somebody who saves it again must not lose them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn a_saved_file_keeps_its_tags() {
+    for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
+        let storage = Storage::new(&target, &secrets).unwrap();
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!("Tags {time}.txt");
+        let path = format!("/{name}");
+        let entry = put(&storage, &path, Expect::Absent, content(1, 10)).await.unwrap();
+
+        let config = smb2::ClientConfig {
+            addr: target.get("host").to_owned(),
+            username: target.get("user").to_owned(),
+            password: secrets.get("password").to_owned(),
+            ..Default::default()
+        };
+        let mut other = smb2::SmbClient::connect(config).await.unwrap();
+        let mut share = other.connect_share(target.get("share")).await.unwrap();
+        other.write_stream(&share, &name, "tags", b"red").await.unwrap();
+        let made = UNIX_EPOCH + Duration::from_secs(1_234_567_890);
+        other.set_times(&share, &name, smb2::FileTimes::new().set_created(made)).await.unwrap();
+
+        let mark = storage.look(&path, false).await.unwrap().mark.or(entry.mark).unwrap();
+        put(&storage, &path, Expect::Same(mark), content(2, 20)).await.unwrap();
+        assert_eq!(other.read_file(&mut share, &name).await.unwrap(), content(2, 20));
+        assert_eq!(other.read_stream(&mut share, &name, "tags").await.unwrap(), b"red");
+        assert_eq!(other.stat(&mut share, &name).await.unwrap().created.to_system_time(), Some(made));
+        storage.delete_file(&path, None).await.unwrap();
+    }
+}
+
+/// Somebody who does not know the name of the shared folder learns which ones there are.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn a_server_names_its_shared_folders() {
+    for Server { mut target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
+        for wrong in ["", "nothing"] {
+            target.options.insert("share".to_owned(), wrong.to_owned());
+            let answer = Storage::new(&target, &secrets).unwrap().list("/").await;
+            assert!(matches!(&answer, Err(Error::Address(text)) if text.contains("files")), "{answer:?}");
+        }
+    }
+}
+
+/// Windows and Samba keep the name of an open file taken, even for the program that has it open.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn nobody_waits_for_somebody_who_is_reading() {
+    for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
+        let storage = Storage::new(&target, &secrets).unwrap();
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = format!("/Film {time}.mp4");
+        let film = content(1, 9_000_000);
+        let entry = put(&storage, &path, Expect::Absent, film.clone()).await.unwrap();
+        let mut watching = storage.stream(&path, 0..entry.size, entry.mark.as_ref()).await.unwrap();
+        let mut seen = watching.next().await.unwrap().unwrap().to_vec();
+
+        put(&storage, &path, Expect::Same(entry.mark.unwrap()), content(2, 20)).await.unwrap();
+        let also = storage.stream(&path, 0..20, None).await.unwrap();
+        storage.delete_file(&path, None).await.unwrap();
+        assert_eq!(storage.look(&path, false).await, Err(Error::Absent));
+        put(&storage, &path, Expect::Absent, content(3, 30)).await.unwrap();
+        while let Some(piece) = watching.next().await {
+            seen.extend_from_slice(&piece.unwrap());
+        }
+        assert!(seen == film);
+        drop((watching, also));
+        storage.delete_file(&path, None).await.unwrap();
+        let left = names(storage.list("/").await.unwrap());
+        assert!(!left.iter().any(|name| name.contains(&time.to_string())), "{left:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs servers, see servers.sh"]
+async fn every_server_behaves_the_same() {
+    let running: Vec<_> = servers().map(|server| (server.name.clone(), tokio::spawn(check(server)))).collect();
     let mut failed = Vec::new();
     for (name, test) in running {
         if test.await.is_err() {

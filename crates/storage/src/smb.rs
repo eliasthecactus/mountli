@@ -1,0 +1,493 @@
+//! Shared folders of a NAS, of Windows and of Samba.
+
+use std::{ops::Range, sync::Arc};
+
+use bytes::Bytes;
+use futures_util::{StreamExt, stream};
+use smb2::{
+    ClientConfig, DirectoryEntry, ErrorKind, FileTimes, RenameOptions, SmbClient, Tree,
+    client::{Connection, stream::FileReader},
+    pack::FileTime,
+    types::{flags::FileAttributes, status::NtStatus},
+};
+use tokio::sync::Mutex;
+
+use crate::{Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside};
+
+/// Every server answers questions of this size completely.
+const PIECE: u64 = 256 * 1024;
+/// Questions on the way at the same time. Together with the size, this is what one open file needs in memory.
+const AT_ONCE: usize = 8;
+/// A file can carry small things beside its content, such as the coloured tags of Finder. Nothing bigger is copied.
+const BESIDE: u64 = 1024 * 1024;
+
+pub struct Smb {
+    config: ClientConfig,
+    share: String,
+    folder: String,
+    connection: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    current: Option<Arc<Share>>,
+    /// The server closes what this session still had open as soon as the next one begins.
+    last: Option<smb2::types::SessionId>,
+}
+
+/// One connection, which carries everything at the same time.
+struct Share {
+    client: SmbClient,
+    tree: Arc<Tree>,
+    connection: Connection,
+    /// The folder in it that is shown.
+    base: String,
+}
+
+impl std::fmt::Debug for Smb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Smb")
+    }
+}
+
+impl From<smb2::Error> for Error {
+    fn from(error: smb2::Error) -> Self {
+        // The texts of the errors can contain names, so none of them is passed on.
+        let refused = |why: &str| Self::Refused(why.to_owned());
+        match error.kind() {
+            ErrorKind::NotFound | ErrorKind::IsADirectory | ErrorKind::NotADirectory => Self::Absent,
+            ErrorKind::AlreadyExists => Self::Exists,
+            ErrorKind::AuthRequired | ErrorKind::GuestSessionRefused => Self::Login,
+            ErrorKind::DiskFull => Self::Full,
+            ErrorKind::AccessDenied | ErrorKind::SigningRequired => refused("no permission"),
+            ErrorKind::SharingViolation => refused("somebody else has this file open"),
+            ErrorKind::InvalidName => refused("the server does not allow this name"),
+            ErrorKind::DfsReferral | ErrorKind::DfsTargetNotAllowed => refused("this folder is on another server"),
+            ErrorKind::NegotiateValidationFailed => refused("somebody changed the connection on its way"),
+            ErrorKind::Unsupported => refused("the server cannot do this"),
+            // Somebody deleted it, and somebody else still reads it.
+            _ if error.status() == Some(NtStatus::DELETE_PENDING) => Self::Absent,
+            // An answer about this one file, and the server is well.
+            ErrorKind::Other if error.status().is_some() && !error.is_retryable() => {
+                Self::Refused(format!("{:?}", error.status().unwrap_or(NtStatus::SUCCESS)))
+            }
+            // Everything unknown counts as a server that is gone, never as a file that is gone.
+            kind => Self::Unreachable(format!("{kind:?}")),
+        }
+    }
+}
+
+impl Smb {
+    pub fn new(target: &Target, secrets: &Secrets) -> Result<Self> {
+        let (host, port) = target.host(445)?;
+        // `\\nas\photos` and `photos/holidays` are both things that people paste.
+        let share = target.get("share").replace('\\', "/");
+        let (share, folder) = share.trim_matches('/').split_once('/').unwrap_or((share.trim_matches('/'), ""));
+        let inside = target.get("folder").replace('\\', "/");
+        let folder = format!("{folder}/{inside}");
+        let folder = folder.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
+        let (domain, user) = match target.get("user").split_once('\\') {
+            Some((domain, user)) => (domain, user),
+            None => (target.get("domain"), target.get("user")),
+        };
+        let host = if host.contains(':') { format!("[{host}]") } else { host };
+        let config = ClientConfig {
+            addr: format!("{host}:{port}"),
+            timeout: PATIENCE,
+            username: user.to_owned(),
+            password: secrets.get("password").to_owned(),
+            domain: domain.to_owned(),
+            require_encryption: target.get("encryption") == "always",
+            // Twice as long as others get: a NAS may have to start its disks first.
+            response_timeout: Some(PATIENCE * 2),
+            ..ClientConfig::default()
+        };
+        Ok(Self { config, share: share.to_owned(), folder, connection: Mutex::default() })
+    }
+
+    async fn share(&self) -> Result<Arc<Share>> {
+        let mut state = self.connection.lock().await;
+        if let Some(share) = state.current.as_ref().filter(|share| !share.connection.is_disconnected()) {
+            return Ok(share.clone());
+        }
+        if let Some(old) = state.current.take() {
+            state.last = Some(old.client.session_id());
+        }
+        let share = Arc::new(self.connect(state.last).await?);
+        state.last = None;
+        state.current = Some(share.clone());
+        Ok(share)
+    }
+
+    async fn connect(&self, last: Option<smb2::types::SessionId>) -> Result<Share> {
+        let config = ClientConfig { previous_session_id: last, ..self.config.clone() };
+        let mut client = SmbClient::connect(config).await?;
+        let found = if self.share.is_empty() {
+            Err(Error::Absent)
+        } else {
+            client.connect_share(&self.share).await.map_err(Error::from)
+        };
+        let (mut tree, mut base) = match found {
+            Ok(tree) => (tree, self.folder.clone()),
+            Err(Error::Absent) => return Err(Self::choose(&mut client).await),
+            Err(error) => return Err(error),
+        };
+        // In companies, a folder can be a sign that points to another server. Everything below it is there.
+        if let Some(link) = client.resolve_dfs_link(&tree, &base).await? {
+            (tree, base) = (link.tree, link.path);
+        }
+        let connection = client.connection_for(&tree)?;
+        Ok(Share { client, tree: Arc::new(tree), connection, base })
+    }
+
+    /// Nobody knows all names by heart, so the answer contains them.
+    async fn choose(client: &mut SmbClient) -> Error {
+        let shares = client.list_shares().await.unwrap_or_default();
+        let names = shares.into_iter().map(|share| share.name).collect::<Vec<_>>().join(", ");
+        Error::Address(match names.as_str() {
+            "" => "the server has no shared folder with this name".to_owned(),
+            names => format!("name one of the shared folders of this server: {names}"),
+        })
+    }
+
+    /// Ends the connection after an error that is about the connection. The next question makes a new one.
+    async fn after<T>(&self, share: &Arc<Share>, answer: Result<T>) -> Result<T> {
+        if matches!(answer, Err(Error::Unreachable(_))) {
+            let mut state = self.connection.lock().await;
+            if state.current.as_ref().is_some_and(|current| Arc::ptr_eq(current, share)) {
+                state.current = None;
+                state.last = Some(share.client.session_id());
+                share.connection.mark_dead();
+            }
+        }
+        answer
+    }
+
+    pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        let share = self.share().await?;
+        let answer = share.list(folder).await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
+        let share = self.share().await?;
+        let answer = share.look(path, folder).await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        let share = self.share().await?;
+        let answer = share.stream(file, range, mark).await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        let share = self.share().await?;
+        let answer = share.replace(file, expect, source, progress).await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn rename(&self, from: &str, to: &str, _: bool) -> Result<()> {
+        let share = self.share().await?;
+        // The server itself refuses a name that is taken.
+        let answer = share.tree.rename(&mut share.connection(), &share.path(from), &share.path(to)).await;
+        self.after(&share, answer.map_err(Error::from)).await
+    }
+
+    pub async fn delete_file(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        let share = self.share().await?;
+        let answer = async {
+            if let Some(mark) = mark {
+                Expect::Same(mark.clone()).check(share.look(file, false).await)?;
+            }
+            share.delete(&share.path(file)).await
+        };
+        let answer = answer.await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        let share = self.share().await?;
+        let answer = share.delete_folder(share.path(folder)).await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn create_folder(&self, folder: &str) -> Result<()> {
+        let share = self.share().await?;
+        let answer = match share.tree.create_directory(&mut share.connection(), &share.path(folder)).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => match share.look(folder, true).await {
+                Err(Error::Absent) => Err(Error::Exists),
+                answer => answer.map(|_| ()),
+            },
+            Err(error) => Err(error.into()),
+        };
+        self.after(&share, answer).await
+    }
+
+    pub async fn space(&self) -> Result<Option<Space>> {
+        let share = self.share().await?;
+        let answer = share.tree.fs_info(&mut share.connection()).await.map_err(Error::from);
+        let found = self.after(&share, answer).await?;
+        Ok(Some(Space { free: found.free_bytes, total: found.total_bytes }))
+    }
+}
+
+fn entry(name: &str, folder: bool, size: u64, modified: FileTime) -> Entry {
+    let modified = modified.to_system_time();
+    Entry {
+        name: name.to_owned(),
+        folder,
+        size: if folder { 0 } else { size },
+        modified,
+        mark: (!folder).then(|| Mark::time(size, modified)),
+    }
+}
+
+impl Share {
+    /// Everything on one connection happens at the same time. A clone is only another handle for it.
+    fn connection(&self) -> Connection {
+        self.connection.clone()
+    }
+
+    fn path(&self, path: &str) -> String {
+        format!("{}/{}", self.base, path.trim_matches('/')).trim_matches('/').to_owned()
+    }
+
+    /// Servers also name the folder itself and the one above it. Whoever follows those leaves the folder, and could
+    /// delete something else.
+    async fn entries(&self, folder: &str) -> Result<Vec<DirectoryEntry>> {
+        let mut found = self.tree.list_directory(&mut self.connection(), folder).await?;
+        found.retain(|found| !["", ".", ".."].contains(&found.name.as_str()) && !found.name.contains('/'));
+        Ok(found)
+    }
+
+    async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        let found = self.entries(&self.path(folder)).await?;
+        // Windows marks its own things this way, such as the recycle bin of a disk, and no program shows them.
+        let own = |bits: FileAttributes| bits.contains(FileAttributes::HIDDEN) && bits.contains(FileAttributes::SYSTEM);
+        Ok(found
+            .into_iter()
+            .filter(|found| !own(found.attributes) && !(found.is_link() && !found.is_directory))
+            .map(|found| entry(&found.name, found.is_directory, found.size, found.modified))
+            .collect())
+    }
+
+    async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
+        let found = self.tree.stat(&mut self.connection(), &self.path(path)).await?;
+        if found.is_directory != folder {
+            return Err(Error::Absent);
+        }
+        let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+        Ok(entry(name, folder, found.size, found.modified))
+    }
+
+    async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        let reader = self.tree.open_file_reader(self.connection(), &self.path(file)).await?;
+        let about = reader.info();
+        if let Some(mark) = mark {
+            Expect::Same(mark.clone()).check(Ok(entry("", false, about.size, about.modified)))?;
+        }
+        let end = range.end.min(reader.size());
+        let starts = (range.start..end).step_by(PIECE as usize);
+        let reader: Arc<FileReader> = Arc::new(reader);
+        let pieces = stream::iter(starts).map(move |start| {
+            let reader = reader.clone();
+            async move {
+                let wanted = (end - start).min(PIECE);
+                let found = reader.read_at(start, wanted).await?;
+                if found.len() as u64 == wanted { Ok(Bytes::from(found)) } else { Err(Error::Changed) }
+            }
+        });
+        Ok(pieces.buffered(AT_ONCE).boxed())
+    }
+
+    async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        expect.check(self.look(file, false).await)?;
+        let target = self.path(file);
+        let new = self.path(&beside(file));
+        let result = async {
+            self.send(&new, &target, source, progress).await?;
+            if !matches!(expect, Expect::Absent) {
+                expect.check(self.look(file, false).await)?;
+            }
+            // Where nothing should be, the server itself refuses to replace anything.
+            self.swap(&new, &target, !matches!(expect, Expect::Absent)).await
+        };
+        let result = result.await;
+        if result.is_err() {
+            let _ = self.tree.delete_file(&mut self.connection(), &new).await;
+        }
+        result?;
+        let entry = self.look(file, false).await?;
+        if entry.size != source.size() {
+            return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
+        }
+        Ok(entry)
+    }
+
+    async fn send(&self, new: &str, old: &str, source: &Source, progress: &Progress) -> Result<()> {
+        let mut writer = self.tree.create_file_writer_exclusive(self.connection(), new).await?;
+        let result = async {
+            // Before the first byte, so that nobody can read a private file while it is on its way.
+            let created = self.like(new, old).await?;
+            for start in (0..source.size()).step_by(PIECE as usize) {
+                let end = (start + PIECE).min(source.size());
+                progress.turn((end - start) as usize, || {}).await;
+                writer.write_chunk(&source.content()[start as usize..end as usize]).await?;
+                progress.add(end - start);
+            }
+            Ok::<_, Error>(created)
+        };
+        let created = match result.await {
+            Ok(created) => created,
+            Err(error) => {
+                let _ = writer.abort().await;
+                return Err(error);
+            }
+        };
+        if writer.finish().await? != source.size() {
+            return Err(Error::Full);
+        }
+        // The time of a file is when a person changed it, and not when it arrived.
+        let mut times = FileTimes::new();
+        if let Some(created) = created.filter(|time| *time != FileTime::ZERO) {
+            times = times.set_created(created);
+        }
+        if let Some(modified) = source.modified {
+            times = times.set_modified(modified);
+        }
+        // Not every server allows this, and the content matters more.
+        let _ = self.tree.set_times(&mut self.connection(), new, times).await;
+        Ok(())
+    }
+
+    /// The new file gets the permissions and the small things of the old one. Answers when that one was made.
+    async fn like(&self, new: &str, old: &str) -> Result<Option<FileTime>> {
+        let connection = &mut self.connection();
+        let about = match self.tree.stat(connection, old).await {
+            Ok(about) => about,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        // Not every server has permissions, or shows them.
+        if let Ok(before) = self.tree.get_security_descriptor(connection, old).await
+            && let Some(rights) = before.dacl().filter(|rights| rights.has_explicit_entries() || rights.is_protected())
+        {
+            let _ = self.tree.set_dacl(connection, new, rights).await;
+        }
+        for found in self.tree.list_streams(connection, old).await.unwrap_or_default() {
+            // The content itself has no name.
+            if found.name.is_empty() || found.size > BESIDE {
+                continue;
+            }
+            if let Ok(content) = self.tree.read_stream(connection, old, &found.name).await {
+                let _ = self.tree.write_stream(connection, new, &found.name, &content).await;
+            }
+        }
+        Ok(Some(about.created))
+    }
+
+    async fn swap(&self, new: &str, file: &str, replace: bool) -> Result<()> {
+        let connection = &mut self.connection();
+        let options = RenameOptions::new().replace_if_exists(replace);
+        let Err(error) = self.tree.rename_with(connection, new, file, options).await else { return Ok(()) };
+        let open = matches!(error.kind(), ErrorKind::AccessDenied | ErrorKind::SharingViolation);
+        if !replace || !open || self.protected(file).await? {
+            return Err(error.into());
+        }
+        // No file can take the place of one that somebody is reading. But that one may leave its place, and whoever
+        // reads it does not notice. Only a program that allows nobody else, such as Word, keeps it where it is.
+        let old = self.aside(file).await?;
+        if let Err(error) = self.tree.rename(connection, new, file).await {
+            self.tree.rename(connection, &old, file).await?;
+            return Err(error.into());
+        }
+        let _ = self.tree.delete_file(connection, &old).await;
+        Ok(())
+    }
+
+    async fn aside(&self, file: &str) -> Result<String> {
+        let old = beside(file).trim_start_matches('/').to_owned();
+        self.tree.rename(&mut self.connection(), file, &old).await?;
+        Ok(old)
+    }
+
+    /// Whether somebody has marked the file as read only.
+    async fn protected(&self, file: &str) -> Result<bool> {
+        let about = self.tree.stat(&mut self.connection(), file).await?;
+        Ok(about.attributes.contains(FileAttributes::READONLY))
+    }
+
+    /// A file that somebody is reading keeps its name until they are done. So it gets another name first, and the old
+    /// one is free at once.
+    async fn delete(&self, file: &str) -> Result<()> {
+        let old = self.aside(file).await?;
+        if let Err(error) = self.tree.delete_file(&mut self.connection(), &old).await {
+            self.tree.rename(&mut self.connection(), &old, file).await?;
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    async fn delete_folder(&self, folder: String) -> Result<()> {
+        let connection = &mut self.connection();
+        // Without calling itself: a folder can be deeper than the memory of a small device allows.
+        let mut waiting = vec![(folder, false)];
+        while let Some((folder, empty)) = waiting.pop() {
+            if empty {
+                self.tree.delete_directory(connection, &folder).await?;
+                continue;
+            }
+            let found = self.entries(&folder).await?;
+            waiting.push((folder.clone(), true));
+            let mut files = Vec::new();
+            for found in found {
+                let path = format!("{folder}/{}", found.name);
+                if found.is_link() {
+                    // Only the sign goes, and never what it points to.
+                    self.tree.delete_link(connection, &path).await?;
+                } else if found.is_directory {
+                    waiting.push((path, false));
+                } else {
+                    files.push(path);
+                }
+            }
+            let files: Vec<_> = files.iter().map(String::as_str).collect();
+            for answer in self.tree.delete_files(connection, &files).await {
+                match answer.map_err(Error::from) {
+                    // Somebody else was faster, and perhaps somebody is still reading it.
+                    Ok(()) | Err(Error::Absent) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::Provider;
+
+    #[test]
+    fn people_write_the_same_place_in_many_ways() {
+        let place = |share: &str, folder: &str, user: &str| {
+            let options = [("host", "nas.local"), ("share", share), ("folder", folder), ("user", user)];
+            let smb = Smb::new(&Target::new(Provider::Smb, &options), &Secrets::default()).unwrap();
+            let Smb { config, share, folder, .. } = smb;
+            (config.addr, share, folder, config.domain, config.username)
+        };
+        let wanted = |folder: &str, domain: &str| {
+            ("nas.local:445".to_owned(), "photos".to_owned(), folder.to_owned(), domain.to_owned(), "anna".to_owned())
+        };
+        assert_eq!(place("photos", "", "anna"), wanted("", ""));
+        assert_eq!(place("/photos/", "/holidays/2026/", "anna"), wanted("holidays/2026", ""));
+        assert_eq!(place(r"photos\holidays", "2026", r"OFFICE\anna"), wanted("holidays/2026", "OFFICE"));
+        let without = Target::new(Provider::Smb, &[("share", "photos")]);
+        assert!(matches!(Smb::new(&without, &Secrets::default()), Err(Error::Address(_))));
+    }
+}

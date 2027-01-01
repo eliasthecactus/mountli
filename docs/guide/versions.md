@@ -17,7 +17,7 @@ The old content becomes the newest version of the file, on all your devices. The
 | Nextcloud | Without any setting. The server thins out old versions after a while, and keeps fewer when space runs out. |
 | S3 | If versions are switched on for the bucket. With a key of your own rights, it also needs [two more permissions](/storage/s3#earlier-versions). |
 | Google Cloud Storage | If versions are switched on for the bucket |
-| WebDAV, SFTP, FTP | No. These servers only have the newest version. |
+| WebDAV, SFTP, FTP, network shares | No. These servers only have the newest version. |
 | Dropbox, Google Drive, OneDrive | Not yet. Their websites show the versions. |
 
 ## Good to know

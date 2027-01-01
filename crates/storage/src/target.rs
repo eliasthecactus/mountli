@@ -12,6 +12,7 @@ pub enum Provider {
     WebDav,
     Sftp,
     Ftp,
+    Smb,
     S3,
     Azure,
     Gcs,
@@ -93,7 +94,7 @@ impl Target {
     /// Whether the login of the other one would get to the same server in the same way. Otherwise it must not be used:
     /// whoever can change an address could read the password that way.
     pub fn may_use_login_of(&self, other: &Self) -> bool {
-        const INSIDE: [&str; 6] = ["folder", "bucket", "container", "library", "fingerprint", "preset"];
+        const INSIDE: [&str; 7] = ["folder", "share", "bucket", "container", "library", "fingerprint", "preset"];
         let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !INSIDE.contains(&name.as_str()));
         self.provider == other.provider && names.all(|name| self.get(name) == other.get(name))
     }
@@ -116,7 +117,7 @@ impl Target {
         };
         match self.provider {
             Provider::WebDav | Provider::Seafile | Provider::Swift => plain(self.get("address")),
-            Provider::Sftp | Provider::Ftp => plain(self.get("host")),
+            Provider::Sftp | Provider::Ftp | Provider::Smb => plain(self.get("host")),
             Provider::S3 | Provider::Gcs => self.get("bucket").to_owned(),
             Provider::Azure => format!("{}/{}", self.get("account"), self.get("container")),
             Provider::Koofr => "koofr.net".to_owned(),

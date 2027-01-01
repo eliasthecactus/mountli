@@ -15,7 +15,7 @@ Mountli reads your `rclone.conf` and offers what it can use. Your rclone setup i
 
 | In rclone | In Mountli |
 |---|---|
-| `webdav`, `sftp`, `ftp`, `s3`, `azureblob`, `google cloud storage`, `swift`, `seafile`, `koofr`, `pcloud` | From release 0.1 |
+| `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azureblob`, `google cloud storage`, `swift`, `seafile`, `koofr`, `pcloud` | From release 0.1 |
 | `drive`, `onedrive`, `dropbox` | From release 0.4 |
 | `crypt` | From release 0.5 |
 | `alias` | Becomes the location it points to |

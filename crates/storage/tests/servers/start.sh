@@ -7,4 +7,5 @@ chmod 700 /home/anna/.ssh
 proftpd -c /etc/mountli/proftpd.conf
 chown root:root /etc/mountli/vsftpd.conf
 vsftpd /etc/mountli/vsftpd.conf &
+smbd --daemon
 exec apachectl -D FOREGROUND

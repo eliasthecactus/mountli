@@ -62,7 +62,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 ## Release 0.6: working together
 
 - **File locks:** Office shows that somebody else has a document open, where the server knows locks (WebDAV, Nextcloud)
-- **Earlier versions** of a file, where the storage keeps them (Nextcloud, S3, OneDrive, Google Drive, Dropbox)
+- **Earlier versions** of a file also for OneDrive, Google Drive and Dropbox
 - **Trash** of the server, to get back what was deleted
 - **Changes at once** instead of every few seconds, where the server can tell (Nextcloud, OneDrive, Dropbox, Google Drive)
 

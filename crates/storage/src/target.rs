@@ -97,6 +97,15 @@ impl Target {
         self.provider == other.provider && names.all(|name| self.get(name) == other.get(name))
     }
 
+    /// Whether the storage may have earlier versions of a file. Some have to be told first that they should keep them.
+    pub fn keeps_versions(&self) -> bool {
+        match self.provider {
+            Provider::S3 | Provider::Gcs => true,
+            Provider::WebDav => self.get("address").contains(crate::versions::FILES),
+            _ => false,
+        }
+    }
+
     /// What a person recognises the location by. Never contains a login.
     pub fn address(&self) -> String {
         let plain = |address: &str| {

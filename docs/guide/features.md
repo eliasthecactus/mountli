@@ -38,7 +38,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | Read-only locations | Yes |
 | A stored login is never sent to another server | Yes |
 | File locks for Office | 0.6 |
-| Earlier versions of a file | 0.6 |
+| [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3 and Google Cloud Storage |
 | Encrypted folders, Cryptomator and rclone crypt | 0.5 |
 
 ## Storage
@@ -68,4 +68,4 @@ Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with 
 - **A save never fails in silence.** The outbox, the check before replacing and the second question afterwards are the core, not an option.
 - **It is free and completely open.** There is no licence key, and no part that you cannot read.
 
-What Mountain Duck has and Mountli does not have yet: locks, earlier versions, Cryptomator and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.
+What Mountain Duck has and Mountli does not have yet: locks, Cryptomator and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.

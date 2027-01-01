@@ -42,6 +42,8 @@ export type Location = {
   address: string;
   options: Record<string, string>;
   readOnly: boolean;
+  /** Whether the storage may have earlier versions of a file. */
+  versions: boolean;
   folder: string | null;
   paused: boolean;
   problem: Problem | null;
@@ -80,6 +82,9 @@ export type Entry = {
   place: Place;
   kept: boolean;
 };
+
+/** An earlier version of a file. */
+export type Version = { id: string; size: number; modified: number };
 
 export type Listing = { folder: number; way: { id: number; name: string }[]; entries: Entry[] };
 

@@ -19,6 +19,9 @@ struct Server {
     #[serde(flatten)]
     target: Target,
     secrets: Secrets,
+    /// Whether it keeps earlier versions.
+    #[serde(default)]
+    versions: bool,
 }
 
 const NAMES: [&str; 9] = [
@@ -53,7 +56,7 @@ fn names(mut entries: Vec<Entry>) -> Vec<String> {
 }
 
 async fn check(server: Server) {
-    let Server { name, mut target, secrets } = server;
+    let Server { name, mut target, secrets, versions } = server;
     let start = Instant::now();
     let mut storage = Storage::new(&target, &secrets).unwrap();
     if target.provider == Provider::Sftp {
@@ -147,6 +150,35 @@ async fn check(server: Server) {
     assert_eq!(storage.open(&path, 20, new.mark.clone()).read(0..20).await.unwrap(), content(1, 20));
     let old_reader = storage.open(&path, 21_000_003, Some(old)).read(0..20).await;
     assert!(old_reader.is_err() || storage.guard() == Guard::Look, "{old_reader:?}");
+
+    // Earlier versions. A Nextcloud names them after their second, and thins out those that are close together.
+    let history = format!("{top}/History & 100%.txt");
+    let first = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut mark = None;
+    for number in 0..3 {
+        let mut source = Source::bytes(content(number, 10 + usize::from(number)));
+        source.modified = Some(first + Duration::from_secs(3_600 * u64::from(number)));
+        let expect = mark.take().map_or(Expect::Absent, Expect::Same);
+        mark = storage.replace(&history, &expect, &source, &Progress::default()).await.unwrap().mark;
+    }
+    let found = storage.versions(&history).await;
+    if !target.keeps_versions() {
+        assert!(matches!(found, Err(Error::Refused(_))), "{name}: {found:?}");
+    } else if versions {
+        let found = found.unwrap();
+        assert_eq!(found.iter().map(|version| version.size).collect::<Vec<_>>(), [11, 10], "{name}: {found:?}");
+        for (version, number) in found.iter().zip([1, 0]) {
+            let mut pieces = storage.version(&history, version).await.unwrap();
+            let mut bytes = Vec::new();
+            while let Some(piece) = pieces.next().await {
+                bytes.extend_from_slice(&piece.unwrap());
+            }
+            assert_eq!(bytes, content(number, 10 + usize::from(number)), "{name}");
+        }
+    } else {
+        assert_eq!(found, Ok(Vec::new()), "{name}");
+    }
+    storage.delete_file(&history, None).await.unwrap();
 
     // New names.
     let other = format!("{top}/Small ä file.bin");

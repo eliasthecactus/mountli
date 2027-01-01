@@ -189,6 +189,7 @@ impl Engine {
                 self.logins.cancel(self.runtime()?, &read::<String>(call, "login", params)?);
                 return Ok(Value::Null);
             }
+            "files.versions" if examples => return Ok(json!(examples::versions())),
             "files.list" if examples => return Ok(json!(examples::listing())),
             // Made-up locations can be looked at, and every button does nothing.
             name if examples && KNOWN.contains(&name) => {}
@@ -235,6 +236,19 @@ impl Engine {
             "files.free" => {
                 let id: u64 = read(call, "file", params.clone())?;
                 self.ask(&read::<String>(call, "id", params)?, Wish::Free { id })?;
+            }
+            "files.versions" => {
+                let id: u64 = read(call, "file", params.clone())?;
+                let Answer::Versions(found) = self.ask(&read::<String>(call, "id", params)?, Wish::Versions { id })?
+                else {
+                    return Err(locations::unexpected());
+                };
+                return Ok(json!(found.into_iter().map(locations::version).collect::<Vec<_>>()));
+            }
+            "files.restore" => {
+                let id: u64 = read(call, "file", params.clone())?;
+                let version: String = read(call, "version", params.clone())?;
+                self.ask(&read::<String>(call, "id", params)?, Wish::Restore { id, version })?;
             }
             _ => return Err(Error::UnknownCall(call.to_owned())),
         }
@@ -460,10 +474,11 @@ impl Drop for Engine {
 }
 
 /// The calls that change a location.
-const KNOWN: [&str; 10] = [
+const KNOWN: [&str; 11] = [
     "conflict.decide",
     "files.free",
     "files.keep",
+    "files.restore",
     "location.add",
     "location.change",
     "location.deletions",

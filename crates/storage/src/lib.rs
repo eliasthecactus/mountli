@@ -18,6 +18,7 @@ mod sftp;
 mod speed;
 mod target;
 mod upload;
+mod versions;
 
 use std::{
     ops::Range,
@@ -39,6 +40,7 @@ pub use reader::Reader;
 pub use speed::Speed;
 pub use target::{Provider, Secrets, Target};
 pub use upload::{Progress, Source};
+pub use versions::Version;
 
 /// No answer for this long means that the server is gone. A program that waits for a file gets its error after twice
 /// this time at the latest, because everything is tried once more.
@@ -284,9 +286,13 @@ impl Storage {
 
     /// A part of a file, piece by piece as it arrives. With a mark, only from this version.
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
-        let pieces = service!(self, stream(file, range.clone(), mark))?;
+        Ok(self.slowed(service!(self, stream(file, range.clone(), mark))?))
+    }
+
+    /// Keeps to the limit for everything that comes from the servers.
+    fn slowed(&self, pieces: Pieces) -> Pieces {
         let brake = self.speed.down.clone();
-        Ok(Box::pin(pieces.then(move |piece| {
+        Box::pin(pieces.then(move |piece| {
             let brake = brake.clone();
             async move {
                 if let Ok(piece) = &piece {
@@ -294,7 +300,20 @@ impl Storage {
                 }
                 piece
             }
-        })))
+        }))
+    }
+
+    /// Earlier versions of a file that the server has kept, the newest first. The one from now is not in the list.
+    pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
+        self.rested()?;
+        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
+        self.remember(service.versions(file).await)
+    }
+
+    /// The content of one of them.
+    pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
+        let Service::Dal(service) = self.service.as_ref() else { return Err(versions::none()) };
+        Ok(self.slowed(service.version(file, version).await?))
     }
 
     /// For a program that jumps around in a file. See [`Reader`].

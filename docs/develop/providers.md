@@ -19,6 +19,7 @@ Everything goes through one type, `Storage`. Paths start with `/` and are writte
 | `stream(file, range, mark)` | A part of a file. With a mark, it fails if the file is another version by now. |
 | `replace(file, expect, source, progress)` | Puts a new version in the place of the old one, completely or not at all |
 | `rename(from, to, folder)` | Never replaces anything |
+| `versions(file)`, `version(file, version)` | Earlier versions, and the content of one. Only where the server keeps them. |
 | `delete_file(file, mark)`, `delete_folder(folder)` | A file only if it is still the known version |
 | `create_folder(folder)` | It is fine if the folder exists |
 | `guard()` | Whether the server itself refuses to replace a newer file, or whether Mountli can only look right before |

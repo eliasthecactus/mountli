@@ -10,6 +10,7 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet.
 - **Files come when you open them** and stay as local copies, within a limit that you set. **Keep on this device** is for files and folders that you always need.
 - **Changes never get lost in silence.** They wait on your device until the server has confirmed them, also without a network, through a crash and through a restart. If a file was changed in two places, both versions stay.
+- **Earlier versions** of a file come back with one click, for Nextcloud, S3 and Google Cloud Storage.
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive and OneDrive.
 - **A limit for the speed** of uploads and downloads, for all locations together.
 - **Switching is easy:** Mountli takes over bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf`.

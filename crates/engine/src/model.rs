@@ -103,6 +103,15 @@ pub struct Listing {
     pub entries: Vec<Entry>,
 }
 
+/// An earlier version of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub id: String,
+    pub size: u64,
+    /// In seconds since 1970.
+    pub modified: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub id: u64,
@@ -121,6 +130,8 @@ pub struct Location {
     /// Everything else about it that is not secret, for the form.
     pub options: BTreeMap<String, String>,
     pub read_only: bool,
+    /// Whether the storage may have earlier versions of a file.
+    pub versions: bool,
     /// Where the folder is on this device, if there is one.
     pub folder: Option<String>,
     /// A person has disconnected it.

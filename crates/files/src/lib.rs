@@ -8,6 +8,7 @@ mod db;
 mod merge;
 mod names;
 mod sync;
+mod versions;
 mod wish;
 
 use std::{

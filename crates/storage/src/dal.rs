@@ -9,6 +9,7 @@ use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Target, beside,
     http::{Extra, LATER, Transport, base64},
     oauth::{Access, Tokens},
+    versions::{self, History, Version},
 };
 
 /// Up to this size, a file is sent in one request.
@@ -39,6 +40,8 @@ pub struct Dal {
     beside: bool,
     /// There are only files with long names, and no real folders.
     flat: bool,
+    /// Only for a Nextcloud.
+    history: Option<History>,
 }
 
 impl std::fmt::Debug for Transport {
@@ -55,6 +58,7 @@ impl Dal {
         let mut by = By::Time;
         let mut beside = false;
         let mut flat = false;
+        let mut history = None;
         let operator = match target.provider {
             Provider::WebDav => {
                 let address = target.need("address")?.trim_end_matches('/');
@@ -66,6 +70,7 @@ impl Dal {
                 // Nextcloud and ownCloud never show half a file, and a file that is moved there would lose its
                 // history and everybody it is shared with.
                 beside = !address.contains("/remote.php/");
+                history = History::new(address, &folder, target.get("user"), secrets.get("password"))?;
                 Operator::new(service)?
             }
             Provider::S3 => {
@@ -185,7 +190,7 @@ impl Dal {
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
         let transport = Transport::new(tokens)?;
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
-        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat })
+        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, history })
     }
 
     pub fn guard(&self) -> Guard {
@@ -274,6 +279,38 @@ impl Dal {
         let (pieces, same) = futures_util::join!(pieces, same);
         same?;
         Ok(pieces.map_err(|error: Error| error)?.map_err(Error::from).boxed())
+    }
+
+    pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
+        let now = self.operator.stat(file).await?;
+        if let Some(history) = &self.history {
+            return history.list(file, now.last_modified().map(Into::into)).await;
+        }
+        if !self.operator.info().capability().list_with_versions() {
+            return Err(versions::none());
+        }
+        let mut found = self.operator.lister_with(file).versions(true).recursive(true).await?;
+        let mut versions = Vec::new();
+        // The question is for everything that starts with this name, and the file itself comes first.
+        while let Some(entry) = found.try_next().await? {
+            let about = entry.metadata();
+            if entry.path().trim_start_matches('/') != file.trim_start_matches('/') {
+                break;
+            }
+            let current = about.is_current() == Some(true) || about.version() == now.version();
+            if let Some(id) = about.version().filter(|_| !current && !about.is_deleted()) {
+                let modified = about.last_modified().map(Into::into);
+                versions.push(Version { id: id.to_owned(), size: about.content_length(), modified });
+            }
+        }
+        Ok(versions::sorted(versions))
+    }
+
+    pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
+        match &self.history {
+            Some(history) => history.stream(file, version).await,
+            None => versions::pieces(self.operator.reader_with(file).version(&version.id).await?, version.size).await,
+        }
     }
 
     /// Whether the file is still what the person saw who changed it.

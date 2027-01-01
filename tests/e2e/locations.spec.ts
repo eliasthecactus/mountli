@@ -95,3 +95,36 @@ test("a bookmark of another program becomes a location", async ({ page, address 
   await expect(others.getByText("old: Folders")).toBeVisible();
   await expect(others.getByRole("link")).toHaveCount(0);
 });
+
+test("an earlier version of a file comes back", async ({ page, address }) => {
+  const send = (method: string, path: string, body?: string, headers = {}) =>
+    fetch(`${new URL(cloud).origin}/remote.php${path}`, { method, body, headers });
+  for (const folder of ["", "/dav", "/dav/files", "/dav/files/bea"]) await send("MKCOL", folder);
+  const file = "/dav/files/bea/Plan.txt";
+  await send("PUT", file, "the first one", { "x-oc-mtime": "1780000000" });
+  await send("PUT", file, "the second", { "x-oc-mtime": "1790000000" });
+
+  await page.goto(address);
+  await page.getByRole("link", { name: "Add a location" }).last().click();
+  await page.getByRole("link", { name: "WebDAV" }).click();
+  await page.getByLabel("Address").fill(`${new URL(cloud).origin}/remote.php/dav/files/bea`);
+  await page.getByLabel("Name", { exact: false }).last().fill("Cloud");
+  await page.getByRole("button", { name: "Connect" }).click();
+  await page.getByRole("button", { name: "Files" }).click();
+
+  const history = page.getByRole("button", { name: "Earlier versions: Plan.txt" });
+  await history.click();
+  const versions = page.getByRole("list", { name: "Earlier versions: Plan.txt" }).getByRole("listitem");
+  await expect(versions).toHaveCount(1);
+  await expect(versions).toContainText("13 bytes");
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
+
+  await versions.getByRole("button", { name: /^Restore/ }).click();
+  await expect(page.getByRole("status")).toContainText("Done.");
+  await expect(versions).toHaveCount(2);
+  await expect(page.getByText(/^13 bytes, /)).toBeVisible();
+  expect(await (await send("GET", file)).text()).toBe("the first one");
+  await history.click();
+  await expect(versions).toHaveCount(0);
+});

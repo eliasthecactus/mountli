@@ -2,7 +2,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{Activity, Conflict, Entry, Event, Kept, Kind, Listing, Location, Place, Provider, Space, Waiting};
+use crate::{
+    Activity, Conflict, Entry, Event, Kept, Kind, Listing, Location, Place, Provider, Space, Version, Waiting,
+};
 
 const MB: u64 = 1_000_000;
 const GB: u64 = 1_000 * MB;
@@ -21,6 +23,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         address: format!("{id}.example.ch"),
         options: Default::default(),
         read_only: false,
+        versions: matches!(provider, Provider::WebDav | Provider::S3),
         folder: None,
         paused: false,
         problem: None,
@@ -123,6 +126,13 @@ pub fn locations() -> Vec<Location> {
             )
         },
     ]
+}
+
+pub fn versions() -> Vec<Version> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let version =
+        |id: &str, size, hours| Version { id: id.to_owned(), size, modified: now.saturating_sub(hours * HOUR) };
+    vec![version("3", 82_000, 2), version("2", 79_000, 26), version("1", 41_000, 170)]
 }
 
 /// What is in every made-up location.

@@ -69,7 +69,12 @@ if [ "${1:-}" = all ]; then
       sleep 1
     done
   done
-  curl --silent --fail --output /dev/null -H 'Content-Type: application/json' --data '{"name": "files"}' \
+  # One of the two keeps earlier versions.
+  curl --silent --fail --output /dev/null --aws-sigv4 aws:amz:us-east-1:s3 --user mountli:public-password --request PUT \
+    --data '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>' \
+    "http://127.0.0.1:8731/files?versioning="
+  curl --silent --fail --output /dev/null -H 'Content-Type: application/json' \
+    --data '{"name": "files", "versioning": {"enabled": true}}' \
     http://127.0.0.1:8733/storage/v1/b
   # Every copy of Azurite has this account and this key. They are in its documentation.
   azure='"account": "devstoreaccount1", "address": "http://127.0.0.1:8732/devstoreaccount1"'
@@ -88,7 +93,7 @@ if [ "${1:-}" = all ]; then
     sleep 1
   done
   servers+=',
-  {"name": "S3 of RustFS", "provider": "s3",
+  {"name": "S3 of RustFS", "provider": "s3", "versions": true,
    "options": {"address": "http://127.0.0.1:8731", "bucket": "files", "folder": "a folder", "user": "mountli"},
    "secrets": {"password": "public-password"}},
   {"name": "S3 of SeaweedFS", "provider": "s3",
@@ -96,9 +101,9 @@ if [ "${1:-}" = all ]; then
    "secrets": {"password": "public-password"}},
   {"name": "Azure", "provider": "azure", "options": {'"$azure"', "container": "files"},
    "secrets": {"password": "'"$azure_key"'"}},
-  {"name": "Google Cloud Storage", "provider": "gcs",
+  {"name": "Google Cloud Storage", "provider": "gcs", "versions": true,
    "options": {"address": "http://127.0.0.1:8733", "bucket": "files"}, "secrets": {}},
-  {"name": "Nextcloud", "provider": "webdav",
+  {"name": "Nextcloud", "provider": "webdav", "versions": true,
    "options": {"address": "http://127.0.0.1:8734/remote.php/dav/files/anna", "user": "anna"},
    "secrets": {"password": "public-password"}}'
 fi

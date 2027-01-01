@@ -541,6 +541,19 @@ form {
 .pin:hover {
   background: var(--hover);
 }
+.rows .pin[aria-expanded="true"] {
+  background: var(--hover);
+}
+.rows li.earlier {
+  display: block;
+  padding: 4px 2px 12px 32px;
+}
+.rows .earlier li {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 16px;
+  min-height: 40px;
+  padding: 4px 0;
+}
 .rows .pin[aria-pressed="true"] svg {
   color: var(--blue);
   fill: var(--blue);
@@ -691,6 +704,9 @@ form {
   }
   .pin {
     width: 44px;
+  }
+  .tools {
+    gap: 2px;
   }
   .location.add {
     grid-template-columns: 18px 1fr;

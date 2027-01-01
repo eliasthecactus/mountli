@@ -1,7 +1,7 @@
 //! What the interface wants from the files of a location. On the iPhone, they are in another process, so all of this can
 //! be sent.
 
-use mountli_storage::Result;
+use mountli_storage::{Result, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::{Choice, Files, Item, Status};
@@ -29,6 +29,14 @@ pub enum Wish {
     Delete {
         agree: bool,
     },
+    /// Earlier versions that the server has.
+    Versions {
+        id: u64,
+    },
+    Restore {
+        id: u64,
+        version: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,6 +47,8 @@ pub enum Answer {
         way: Vec<Item>,
         items: Vec<Item>,
     },
+    /// The newest first.
+    Versions(Vec<Version>),
     Done,
 }
 
@@ -68,6 +78,8 @@ impl Files {
                 }
                 return Ok(Answer::List { way, items });
             }
+            Wish::Versions { id } => return Ok(Answer::Versions(self.versions(id).await?)),
+            Wish::Restore { id, version } => self.restore(id, &version).await?,
             Wish::Keep { id, keep } => self.keep(id, keep)?,
             Wish::Free { id } => self.free(id)?,
             Wish::Decide { id, choice } => self.decide(id, choice)?,

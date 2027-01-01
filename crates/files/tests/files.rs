@@ -10,7 +10,7 @@ use std::{
 
 use common::{device, device_with, on_server, quick, storage, texts};
 use mountli_files::{Change, Choice, Files, Link, Options, State};
-use mountli_storage::Error;
+use mountli_storage::{Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
     content::{self, BIG, BIG_SIZE},
@@ -766,4 +766,55 @@ async fn a_new_version_survives_when_the_old_one_is_moved_and_deleted_at_the_sam
     server.control.come_back();
     device.finish().await;
     assert!(there(&server, "a new version"), "{:?}{}", server.control.history(), device.rows());
+}
+
+#[tokio::test]
+async fn an_earlier_version_comes_back_and_the_last_one_becomes_an_earlier_one() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["", "/dav", "/dav/files", "/dav/files/bea", "/dav/files/bea/Work & more"] {
+        server.control.create_folder(&format!("/remote.php{folder}"));
+    }
+    let address = format!("{}/remote.php/dav/files/bea", server.address());
+    let target = Target::new(Provider::WebDav, &[("address", &address)]);
+    assert!(target.keeps_versions());
+    let connect = |read_only| {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::new(&target, &Secrets::default()).unwrap();
+        (Files::open(dir.path(), storage, Options { read_only, ..quick() }).unwrap(), dir)
+    };
+    let on_server = "/remote.php/dav/files/bea/Work & more/Plan 100%.txt";
+    for text in ["first", "second one", "third"] {
+        server.control.write(on_server, text);
+    }
+    let ((files, _dir), (other, _other)) = (connect(false), connect(true));
+    let id = files.at("/Work & more/Plan 100%.txt").await.unwrap().id;
+    let text = async |files: &Files| {
+        let item = files.at("/Work & more/Plan 100%.txt").await.unwrap();
+        let handle = files.open_file(item.id, false).unwrap();
+        String::from_utf8(files.read(&handle, 0..item.size).await.unwrap().to_vec()).unwrap()
+    };
+    assert_eq!((text(&files).await, text(&other).await), ("third".to_owned(), "third".to_owned()));
+    let found = files.versions(id).await.unwrap();
+    assert_eq!(found.iter().map(|version| version.size).collect::<Vec<_>>(), [10, 5]);
+
+    files.restore(id, &found[0].id).await.unwrap();
+    assert_eq!((text(&files).await, text(&other).await), ("second one".to_owned(), "second one".to_owned()));
+    let sizes: Vec<_> = files.versions(id).await.unwrap().iter().map(|version| version.size).collect();
+    assert_eq!(sizes, [5, 10, 5], "the last one can come back as well");
+
+    // Nobody else's work is replaced, and no change that is still on its way.
+    let id_there = other.at("/Work & more/Plan 100%.txt").await.unwrap().id;
+    assert!(matches!(other.restore(id_there, &found[1].id).await, Err(Error::Refused(_))));
+    assert_eq!(files.restore(id, "not there").await, Err(Error::Absent));
+    let handle = files.open_file(id, true).unwrap();
+    files.write(&handle, 0, b"now").await.unwrap();
+    assert!(matches!(files.restore(id, &found[1].id).await, Err(Error::Refused(_))));
+    drop(handle);
+
+    // An SSH server has nothing like that, and Apache neither.
+    let plain = device(&server);
+    plain.write("/Letter.txt", "one").await.unwrap();
+    plain.finish().await;
+    let id = plain.files.at("/Letter.txt").await.unwrap().id;
+    assert!(matches!(plain.files.versions(id).await, Err(Error::Refused(_))));
 }

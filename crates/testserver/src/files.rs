@@ -2,6 +2,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -26,6 +27,8 @@ pub struct File {
     pub modified: u64,
     /// The server only promises that two versions with the same mark are about the same.
     pub weak: bool,
+    /// Stays the same for a new version, and when the file moves.
+    pub number: u64,
 }
 
 impl File {
@@ -50,6 +53,9 @@ pub type Node = Option<File>;
 
 /// 31.12.2026, 12.00 in world time.
 const INVENTED: u64 = 1_798_718_400;
+/// Everything below the folder of an account has a history.
+const ACCOUNTS: &str = "/remote.php/dav/files/";
+const VERSIONS: &str = "/remote.php/dav/versions";
 
 pub struct Files {
     nodes: BTreeMap<String, Node>,
@@ -61,7 +67,10 @@ impl Files {
     pub fn new() -> Self {
         let node = |item: content::Item| {
             let content = Content::Invented(item.path.clone());
-            (item.path, item.size.map(|size| File { size, content, version: 1, modified: INVENTED, weak: false }))
+            (
+                item.path,
+                item.size.map(|size| File { size, content, version: 1, modified: INVENTED, weak: false, number: 1 }),
+            )
         };
         let mut nodes: BTreeMap<_, _> = content::items().into_iter().map(node).collect();
         nodes.insert("/".to_owned(), None);
@@ -94,15 +103,32 @@ impl Files {
     pub fn put(&mut self, path: &str, content: Bytes, modified: Option<u64>) -> &File {
         self.version += 1;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let file = File {
+        let number = self.nodes.get(path).and_then(|node| Some(node.as_ref()?.number)).unwrap_or(self.version);
+        let mut file = File {
             size: content.len() as u64,
             content: Content::Given(content),
             version: self.version,
             weak: self.weak,
             modified: modified.unwrap_or(now),
+            number,
         };
+        self.remember(path, &mut file);
         self.nodes.insert(path.to_owned(), Some(file));
         self.nodes[path].as_ref().expect("a file that was just stored")
+    }
+
+    /// As in a Nextcloud, every version is also in a second tree, and its name there is its time.
+    fn remember(&mut self, path: &str, file: &mut File) {
+        let Some((account, _)) = path.strip_prefix(ACCOUNTS).and_then(|rest| rest.split_once('/')) else { return };
+        let mut folder = VERSIONS.to_owned();
+        for name in [account, "versions", &file.number.to_string()] {
+            let _ = write!(folder, "/{name}");
+            self.nodes.insert(folder.clone(), None);
+        }
+        while self.nodes.contains_key(&format!("{folder}/{}", file.modified)) {
+            file.modified += 1;
+        }
+        self.nodes.insert(format!("{folder}/{}", file.modified), Some(file.clone()));
     }
 
     pub fn create_folder(&mut self, path: &str) {

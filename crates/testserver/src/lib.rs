@@ -386,7 +386,9 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
 }
 
 fn list(control: &Control, path: &str, node: &Node, deep: bool) -> Response {
-    let mut xml = String::from(r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#);
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:oc="http://owncloud.org/ns">"#,
+    );
     describe(&mut xml, path, node);
     if deep && node.is_none() {
         control.listed.fetch_add(1, Ordering::Relaxed);
@@ -404,9 +406,11 @@ fn describe(xml: &mut String, path: &str, node: &Node) {
     let kind = match node {
         None => "<D:resourcetype><D:collection/></D:resourcetype>".to_owned(),
         Some(file) => format!(
-            "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getetag>{}</D:getetag>",
+            "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getetag>{}</D:getetag>\
+             <oc:fileid>{}</oc:fileid>",
             file.size,
-            file.mark()
+            file.mark(),
+            file.number
         ),
     };
     let time = date(node.as_ref().map_or(1_798_718_400, |file| file.modified));

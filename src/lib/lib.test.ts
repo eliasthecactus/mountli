@@ -111,6 +111,7 @@ describe("sentences", () => {
     address: "x.example.ch",
     options: {},
     readOnly: false,
+    versions: false,
     folder: null,
     paused: false,
     problem: null,

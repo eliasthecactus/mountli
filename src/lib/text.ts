@@ -156,6 +156,12 @@ export const text = {
     keeping: "Kept on this device",
     free: "Free up",
     freeHint: "Remove it from this device. It stays on the server",
+    earlier: "Earlier versions",
+    asking: "Asking the server for earlier versions…",
+    none: "The server has no earlier version of this file.",
+    restore: "Restore",
+    restoring: "Restoring…",
+    restored: "Done. The version from before is in the list, in case you want it back.",
   },
   conflicts: {
     title: "Changed in two places",

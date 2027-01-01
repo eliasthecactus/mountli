@@ -13,7 +13,8 @@ use mountli_storage::{Access, Secrets, Storage};
 use tokio::runtime::Handle;
 
 use crate::{
-    Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Space, Waiting,
+    Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Space, Version,
+    Waiting,
     store::Saved,
     system::{Desk, HandedOver, Order, Setup, Shown, System},
 };
@@ -193,6 +194,11 @@ fn place(state: State, reachable: bool) -> Place {
     }
 }
 
+pub fn version(version: mountli_storage::Version) -> Version {
+    let modified = version.modified.map_or(0, seconds);
+    Version { id: version.id, size: version.size, modified }
+}
+
 pub fn entry(item: Item) -> Entry {
     Entry {
         id: item.id,
@@ -214,6 +220,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         address: saved.target.address(),
         options: saved.target.options.clone(),
         read_only: saved.read_only,
+        versions: saved.target.keeps_versions(),
         folder: None,
         paused: saved.paused,
         problem: None,

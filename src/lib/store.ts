@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { type Draft, type Found, read } from "./import";
 import { parse, type Route, toLocation, toLocations } from "./route";
-import type { Form, Listing, Login, Overview, Problem, Settings } from "./types";
+import type { Form, Listing, Login, Overview, Problem, Settings, Version } from "./types";
 
 type Store = {
   overview: Overview | null;
@@ -71,6 +71,10 @@ export const decide = (id: string, file: number, choice: "both" | "mine" | "othe
 export const keep = (id: string, file: number, on: boolean) => change("files.keep", { id, file, keep: on });
 export const free = (id: string, file: number) => change("files.free", { id, file });
 export const list = (id: string, folder: number | null) => call<Listing>("files.list", { id, folder });
+export const versions = (id: string, file: number) => call<Version[]>("files.versions", { id, file });
+/** Fails where it was asked for, because the reason is about this one file. */
+export const restore = (id: string, file: number, version: string) =>
+  call<Overview>("files.restore", { id, file, version });
 export const openFolder = (id: string) => call("folder.open", { id });
 
 /** Whether Mountli starts with the computer. Empty where that is not a question. */

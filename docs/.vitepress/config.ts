@@ -44,6 +44,7 @@ export default defineConfig({
           { text: "The two dots", link: "/guide/two-dots" },
           { text: "From another program", link: "/guide/switch" },
           { text: "Changed in two places", link: "/guide/conflicts" },
+          { text: "Earlier versions", link: "/guide/versions" },
           { text: "Command line", link: "/guide/command-line" },
           { text: "When something does not work", link: "/guide/troubleshooting" },
         ],

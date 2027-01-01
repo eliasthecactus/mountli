@@ -121,7 +121,9 @@ pub fn look(path: &Path) -> io::Result<Option<Found>> {
         return Ok(None);
     }
     let state = placeholder.state().map_err(plain)?;
-    tracing::debug!("found {info:?}, {state:?}, size {}", about.file_size());
+    if info.as_ref().is_some_and(|info| !info.is_in_sync()) {
+        tracing::debug!("not in sync: {info:?}, {state:?}, size {}", about.file_size());
+    }
     Ok(Some(Found {
         name,
         folder: about.file_attributes() & DIRECTORY != 0,

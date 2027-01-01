@@ -52,11 +52,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: programs, path: programs }
-      - shell: bash
-        env: { MOUNTLI_LOG: "info,mountli_cloudfiles=debug", TEST: "${{ matrix.test }}" }
+      - env: { MOUNTLI_LOG: "info,mountli_cloudfiles=debug", TEST: "${{ matrix.test }}" }
         run: |
-          mkdir -p target/debug && cp programs/mountli.exe target/debug/
-          "programs/${TEST%.*}.exe" --nocapture > all.txt 2>&1 &
-          for second in $(seq 800); do kill -0 $! 2>/dev/null || break; sleep 1; done
-          echo "waited for $second s"; cut -c1-600 all.txt | head -3000
-          wait $!
+          New-Item -ItemType Directory -Force target/debug | Out-Null
+          Copy-Item programs/mountli.exe target/debug/
+          $name = $env:TEST -replace '\..*', ''
+          cmd /c "programs\$name.exe --nocapture > all.txt 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content all.txt -Encoding utf8
+          exit $code

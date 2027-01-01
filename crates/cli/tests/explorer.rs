@@ -488,8 +488,12 @@ fn a_location_that_is_read_only_stays_as_it_is() {
     assert!(windows.server.control.changed().is_empty(), "{:?}", windows.server.control.changed());
     windows.has("Letter.txt", "one");
     windows.has("Folder/Other.txt", "other");
+    // "Access to the cloud file is denied." This is what a cloud program can say when something should be deleted.
+    const ERROR_CLOUD_FILE_ACCESS_DENIED: i32 = 395;
     for (what, answer) in answers {
-        assert_eq!(answer.unwrap_err().kind(), ErrorKind::PermissionDenied, "{what}");
+        let error = answer.expect_err(what);
+        let denied = error.kind() == ErrorKind::PermissionDenied;
+        assert!(denied || error.raw_os_error() == Some(ERROR_CLOUD_FILE_ACCESS_DENIED), "{what}: {error:?}");
     }
     // What others change still arrives.
     windows.server.control.write("/Letter.txt", "two");
@@ -550,6 +554,11 @@ fn a_removed_location_leaves_nothing_behind() {
     windows.stop();
     let removed = mountli(windows.data.path()).args(["remove", NAME]).output().unwrap();
     assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
-    assert!(!windows.folder.exists(), "{:?}", fs::read_dir(&windows.folder).unwrap().count());
+    // The program that shows the folders cleans up.
+    let mut program = mountli(windows.data.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
+    let first = BufReader::new(program.stdout.take().unwrap()).lines().next().unwrap().unwrap();
+    windows.program = Some(program);
+    assert!(first.starts_with("0 folders are there"), "{first}");
+    assert!(!windows.folder.exists(), "{:?}", windows.names(""));
     assert_eq!(windows.texts().len(), 2);
 }

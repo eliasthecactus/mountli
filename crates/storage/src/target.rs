@@ -44,8 +44,9 @@ impl fmt::Debug for Secrets {
 }
 
 impl Secrets {
+    /// Empty if it was not given.
     pub fn get(&self, name: &str) -> &str {
-        self.0.get(name).map_or("", String::as_str)
+        self.0.get(name).map(String::as_str).unwrap_or_default()
     }
 
     pub fn password(password: &str) -> Self {

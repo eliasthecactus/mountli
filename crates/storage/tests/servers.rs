@@ -149,7 +149,9 @@ async fn check(server: Server) {
     assert_eq!(storage.delete_file(&path, Some(&old)).await, Err(Error::Changed));
     assert_eq!(storage.open(&path, 20, new.mark.clone()).read(0..20).await.unwrap(), content(1, 20));
     let old_reader = storage.open(&path, 21_000_003, Some(old)).read(0..20).await;
-    assert!(old_reader.is_err() || storage.guard() == Guard::Look, "{old_reader:?}");
+    // A storage that keeps every version can still read the old one. It must never pass the new one off as the old.
+    let fits = old_reader.as_ref().is_ok_and(|found| *found == big[..20]);
+    assert!(old_reader.is_err() || fits || storage.guard() == Guard::Look, "{old_reader:?}");
 
     // Earlier versions. A Nextcloud names them after their second, and thins out those that are close together.
     let history = format!("{top}/History & 100%.txt");

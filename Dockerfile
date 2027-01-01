@@ -1,5 +1,5 @@
 # The web client for a NAS or home server, built from nothing but this repository: docker build -t mountli .
-FROM node:24-bookworm-slim AS interface
+FROM node:26-bookworm-slim AS interface
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts

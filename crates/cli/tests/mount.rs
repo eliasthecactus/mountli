@@ -24,11 +24,17 @@ struct Mounted {
     folder: PathBuf,
 }
 
+/// Where Mountli keeps the files of a test, next to the folder that shows them.
+fn data(folder: &Path) -> PathBuf {
+    folder.with_file_name("Data")
+}
+
 impl Mounted {
     fn new(server: &TestServer, folder: &Path) -> Self {
         let mut program = Command::new(env!("CARGO_BIN_EXE_mountli"))
             .args(["mount", &server.address()])
             .arg(folder)
+            .env("MOUNTLI_DIR", data(folder))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -212,11 +218,108 @@ fn a_crash_in_the_middle_of_a_transfer_leaves_a_usable_system() {
     compare(&mut File::open(again.path(BIG)).unwrap(), BIG, 100 << 20, 1 << 20);
 }
 
+/// Waits until the server has exactly this.
+#[cfg(target_os = "linux")]
+fn arrives(server: &TestServer, path: &str, content: Option<&[u8]>) {
+    let start = Instant::now();
+    while server.control.read(path).as_deref() != content {
+        assert!(start.elapsed() < Duration::from_secs(20), "{path} did not arrive");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn shell(folder: &Path, script: &str) -> String {
+    let output = Command::new("sh").args(["-ec", script]).current_dir(folder).output().unwrap();
+    assert!(output.status.success(), "{script}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
+}
+
 #[cfg(target_os = "linux")]
 #[test]
-fn nothing_can_be_changed_yet() {
-    let (server, (_dir, folder)) = (TestServer::local().unwrap(), place());
+fn what_programs_write_arrives_on_the_server() {
+    let (server, (_dir, folder)) = (TestServer::empty().unwrap(), place());
     let mounted = Mounted::new(&server, &folder);
-    assert_eq!(fs::write(mounted.path("/New.txt"), b"x").unwrap_err().kind(), std::io::ErrorKind::ReadOnlyFilesystem);
-    assert!(fs::remove_file(mounted.path(BIG)).is_err());
+    shell(
+        &folder,
+        "mkdir -p Work/Plans && echo one > Work/a.txt && echo two >> Work/a.txt && cp Work/a.txt Work/Plans/b.txt",
+    );
+    arrives(&server, "/Work/a.txt", Some(b"one\ntwo\n"));
+    arrives(&server, "/Work/Plans/b.txt", Some(b"one\ntwo\n"));
+
+    // How editors save: a new file takes the place of the old one.
+    shell(&folder, "echo three > Work/.a.new && mv Work/.a.new Work/a.txt && mv Work/Plans Work/Ideas");
+    arrives(&server, "/Work/a.txt", Some(b"three\n"));
+    arrives(&server, "/Work/Ideas/b.txt", Some(b"one\ntwo\n"));
+    arrives(&server, "/Work/Plans/b.txt", None);
+
+    let big = vec![7_u8; 30 << 20];
+    fs::write(mounted.path("/big.bin"), &big).unwrap();
+    assert_eq!(fs::metadata(mounted.path("/big.bin")).unwrap().len(), big.len() as u64);
+    arrives(&server, "/big.bin", Some(&big));
+
+    shell(&folder, "rm -r Work big.bin && test -z \"$(ls -A)\"");
+    arrives(&server, "/Work/a.txt", None);
+    arrives(&server, "/big.bin", None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ordinary_programs_work_in_the_folder() {
+    let (server, (_dir, folder)) = (TestServer::empty().unwrap(), place());
+    let _mounted = Mounted::new(&server, &folder);
+    // Git makes many small files, locks them, renames them and reads them back through memory.
+    let git = "git -c init.defaultBranch=main init -q . && seq 1 2000 > numbers && git add . \
+        && git -c user.name=Test -c user.email=test@example.ch commit -qm one && seq 1 3000 > numbers \
+        && git -c user.name=Test -c user.email=test@example.ch commit -qam two && git fsck --strict \
+        && git log --format=%s";
+    assert_eq!(shell(&folder, git), "two\none\n");
+    assert_eq!(shell(&folder, "tar -cf all.tar numbers && tar -xOf all.tar numbers | wc -l").trim(), "3000");
+    assert_eq!(
+        shell(&folder, "touch -d 2020-02-03T04:05:06Z numbers && date -u -r numbers +%Y%m%d").trim(),
+        "20200203"
+    );
+    shell(
+        &folder,
+        "! mv -T .git numbers 2>/dev/null; mkdir full empty; touch full/x; ! rmdir full 2>/dev/null; rmdir empty",
+    );
+    shell(&folder, "truncate -s 5 numbers && test \"$(cat numbers)\" = \"$(printf '1\\n2\\n3')\"");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn changes_survive_a_crash_and_a_time_without_a_network() {
+    let (server, (_dir, folder)) = (TestServer::empty().unwrap(), place());
+    server.control.write("/known.txt", "known");
+    let mut mounted = Mounted::new(&server, &folder);
+    assert_eq!(fs::read(mounted.path("/known.txt")).unwrap(), b"known");
+    server.control.fall_silent();
+    fs::write(mounted.path("/offline.txt"), "written without a network").unwrap();
+    within(Duration::from_secs(5), {
+        let path = mounted.path("/known.txt");
+        move || assert_eq!(fs::read(path).unwrap(), b"known")
+    });
+    thread::sleep(Duration::from_millis(500));
+    mounted.crash();
+    drop(mounted);
+    server.control.come_back();
+    let again = Mounted::new(&server, &folder);
+    assert_eq!(fs::read(again.path("/offline.txt")).unwrap(), b"written without a network");
+    arrives(&server, "/offline.txt", Some(b"written without a network"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn changes_from_elsewhere_show_up() {
+    let (server, (_dir, folder)) = (TestServer::empty().unwrap(), place());
+    server.control.write("/shared.txt", "first");
+    let mounted = Mounted::new(&server, &folder);
+    assert_eq!(fs::read(mounted.path("/shared.txt")).unwrap(), b"first");
+    server.control.write("/shared.txt", "second version");
+    server.control.write("/new.txt", "new");
+    let start = Instant::now();
+    while fs::read(mounted.path("/shared.txt")).unwrap() != b"second version" || !mounted.path("/new.txt").exists() {
+        assert!(start.elapsed() < Duration::from_secs(20), "the folder still shows the old files");
+        thread::sleep(Duration::from_millis(200));
+    }
 }

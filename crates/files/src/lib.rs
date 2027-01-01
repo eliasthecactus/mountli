@@ -19,7 +19,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use mountli_storage::{Error, Progress, Result, Storage};
+use mountli_storage::{Error, Progress, Result, Space, Storage};
 use tokio::{
     sync::{Notify, broadcast},
     task::{AbortHandle, JoinHandle},
@@ -202,6 +202,7 @@ struct Core {
     /// A person agreed to delete this many things.
     agreed: usize,
     asked: usize,
+    space: Option<(Instant, Option<Space>)>,
 }
 
 /// An open file. Closes itself.
@@ -254,6 +255,7 @@ impl Files {
             pause: Duration::ZERO,
             agreed: 0,
             asked: 0,
+            space: None,
         };
         core.recover(dir)?;
         let shared = Arc::new(Shared {
@@ -281,13 +283,15 @@ impl Files {
     /// Everything in a folder. Without a connection, what was known last.
     pub async fn list(&self, folder: u64) -> Result<Vec<Item>> {
         let folder = folder as i64;
-        self.shared.refresh(folder, self.shared.options.fresh).await?;
+        self.shared.refresh(folder, self.shared.options.fresh, merge::FOR_A_FOLDER).await?;
         let core = self.shared.core();
         Ok(core.db.children(folder)?.into_iter().map(|row| core.item(row)).collect())
     }
 
     pub async fn find(&self, folder: u64, name: &str) -> Result<Item> {
-        self.shared.refresh(folder as i64, self.shared.options.fresh).await?;
+        let known = self.shared.core().db.child(folder as i64, name)?.is_some();
+        let patience = if known { merge::FOR_A_FILE } else { merge::FOR_A_FOLDER };
+        self.shared.refresh(folder as i64, self.shared.options.fresh, patience).await?;
         let core = self.shared.core();
         core.db.child(folder as i64, name)?.map(|row| core.item(row)).ok_or(Error::Absent)
     }
@@ -486,6 +490,27 @@ impl Files {
         }
         self.shared.announce(Change::Status);
         Ok(())
+    }
+
+    /// Room on the server, if it says so. An old answer is good enough for a minute.
+    pub async fn space(&self) -> Option<Space> {
+        let (storage, last) = {
+            let core = self.shared.core();
+            (core.storage.clone(), core.space)
+        };
+        if let Some((time, space)) = last.filter(|(time, _)| time.elapsed() < Duration::from_secs(60)) {
+            let _ = time;
+            return space;
+        }
+        let space = storage.space().await.ok().flatten();
+        self.shared.core().space = Some((Instant::now(), space));
+        space
+    }
+
+    /// Before the end: everything that programs wrote is on the disk of this device.
+    pub fn settle(&self) -> Result<()> {
+        let open: Vec<i64> = self.shared.core().ready.keys().copied().collect();
+        open.into_iter().try_for_each(|id| self.shared.save(id))
     }
 
     pub fn status(&self) -> Result<Status> {
@@ -722,7 +747,7 @@ impl Shared {
             if !replace || target.folder != row.folder {
                 return Err(Error::Exists);
             }
-            if target.folder && !core.db.children(target.id)?.is_empty() {
+            if target.folder && !core.empty(target)? {
                 return Err(Error::Refused("the folder is not empty".to_owned()));
             }
             gone = Some(target.clone());
@@ -771,7 +796,7 @@ impl Shared {
         let row = core.db.get(id)?;
         let parent = row.parent.ok_or(Error::Absent)?;
         let below = if row.folder { core.db.below(id)? } else { Vec::new() };
-        if !all && !below.is_empty() {
+        if !all && row.folder && !core.empty(&row)? {
             return Err(Error::Refused("the folder is not empty".to_owned()));
         }
         let sending: HashSet<i64> = core.uploads.keys().copied().collect();
@@ -970,6 +995,11 @@ impl Core {
     /// Nothing is sent for a while, because more is likely to follow.
     fn wait(&mut self, id: i64, quiet: Duration) {
         self.later.insert(id, Instant::now() + quiet);
+    }
+
+    /// Whether a folder is known to have nothing in it.
+    fn empty(&self, folder: &Row) -> Result<bool> {
+        Ok((folder.listed || !folder.on_server()) && self.db.children(folder.id)?.is_empty())
     }
 
     /// Checks that something new can have this name.

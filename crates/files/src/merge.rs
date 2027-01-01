@@ -16,13 +16,15 @@ use crate::{
 };
 
 /// A folder that is known is shown after this time at the latest. What the server says then comes later.
-const IMPATIENCE: Duration = Duration::from_millis(1_500);
+pub const FOR_A_FOLDER: Duration = Duration::from_millis(1_500);
+/// The same for a single file that is known.
+pub const FOR_A_FILE: Duration = Duration::from_millis(300);
 /// A folder with more files than this does not become empty without a second look.
 const SUSPICIOUS: usize = 3;
 
 impl Shared {
-    /// Makes sure that a folder is known, and not older than `fresh` if the server can be reached.
-    pub(crate) async fn refresh(self: &Arc<Self>, folder: i64, fresh: Duration) -> Result<()> {
+    /// Makes sure that a folder is known, and not older than `fresh` if the server answers soon enough.
+    pub(crate) async fn refresh(self: &Arc<Self>, folder: i64, fresh: Duration, patience: Duration) -> Result<()> {
         let listed = {
             let core = self.core();
             let row = core.db.get(folder)?;
@@ -42,7 +44,7 @@ impl Shared {
         if !listed {
             return work.await.map_err(here)?;
         }
-        match tokio::time::timeout(IMPATIENCE, work).await {
+        match tokio::time::timeout(patience, work).await {
             // The folder itself is gone.
             Ok(Ok(Err(Error::Absent))) if self.core().db.get(folder).is_err() => Err(Error::Absent),
             _ => Ok(()),
@@ -190,7 +192,7 @@ impl Core {
         Ok(())
     }
 
-    fn written(&self, id: i64) -> bool {
+    pub(crate) fn written(&self, id: i64) -> bool {
         self.open.get(&id).is_some_and(|(_, writers)| *writers > 0) || self.uploads.contains_key(&id)
     }
 

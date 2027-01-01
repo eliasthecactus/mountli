@@ -1,7 +1,7 @@
 //! The content of one file on this device. It fills up in blocks, in the order in which somebody needs them.
 
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     fs::File,
     io,
     ops::Range,
@@ -20,6 +20,8 @@ use tokio::sync::{Notify, Semaphore};
 pub const BLOCK: u64 = 256 * 1024;
 /// A program that reads in several places at once, such as a film with sound, gets a request for each of them.
 const PLACES: usize = 4;
+/// Blocks that are worth waiting for instead of asking for them separately.
+const AHEAD: u64 = 8;
 
 pub struct Content {
     /// The number of this content. A new version gets a new number and a new file, so that nobody mixes them up.
@@ -38,7 +40,7 @@ struct Parts {
     /// Everything is here. Always so for a file that was changed here.
     whole: bool,
     bits: Vec<u8>,
-    loading: HashSet<u64>,
+    loading: BTreeSet<u64>,
     /// Blocks have arrived that the database does not know yet.
     news: bool,
 }
@@ -165,7 +167,10 @@ impl Content {
                 if parts.has(block) {
                     return Ok(None);
                 }
-                if parts.loading.insert(block) {
+                // Systems ask for the next parts at the same time. They come with the request that is already running.
+                let on_its_way = |first: u64| parts.loading.range(first..=block).next().is_some();
+                if !on_its_way(block.saturating_sub(AHEAD)) {
+                    parts.loading.insert(block);
                     break Loading { content: self, block };
                 }
             }

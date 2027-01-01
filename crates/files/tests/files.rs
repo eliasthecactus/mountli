@@ -413,3 +413,21 @@ async fn a_program_hears_what_is_not_possible() {
     device.finish().await;
     assert_eq!(device.files.about(letter).unwrap().modified, time);
 }
+
+#[tokio::test]
+async fn a_folder_can_move_into_the_one_that_takes_its_name() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/a.txt", "a");
+    let device = device(&server);
+    let files = &device.files;
+    files.list(Files::ROOT).await.unwrap();
+    let old = files.at("/Work").await.unwrap().id;
+    let new = files.create_folder(Files::ROOT, "New").unwrap().id;
+    let inner = files.create_folder(new, "Archive").unwrap().id;
+    files.rename(old, inner, "Old", false).unwrap();
+    files.rename(new, Files::ROOT, "Work", false).unwrap();
+    device.finish().await;
+    assert_eq!(server.control.read("/Work/Archive/Old/a.txt").unwrap(), "a");
+    assert!(server.control.all().keys().all(|path| !path.contains(".mountli-")));
+}

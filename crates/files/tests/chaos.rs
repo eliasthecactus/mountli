@@ -82,6 +82,14 @@ impl World {
     async fn texts(&self, device: &Device, path: &str) -> Option<Vec<String>> {
         let mut texts = Vec::new();
         let start = format!("{path}/");
+        // Whoever deletes a folder without ever looking into it means everything in it. Here somebody looks.
+        let mut folders = vec![path.to_owned()];
+        while let Some(path) = folders.pop() {
+            if let Some((_, id, true)) = view(&device.files).into_iter().find(|(found, ..)| *found == path) {
+                let inside = device.files.list(id).await.ok()?;
+                folders.extend(inside.iter().filter(|item| item.folder).map(|item| format!("{path}/{}", item.name)));
+            }
+        }
         for (found, id, folder) in view(&device.files) {
             if !folder && (found == path || found.starts_with(&start)) {
                 texts.push(self.text(device, id).await?);
@@ -176,7 +184,7 @@ async fn run(seed: u64) {
     // Nobody looks at the server on its own account. This way the test knows what a person has seen.
     let options = Options { quiet: Duration::from_millis(5), fresh: Duration::from_secs(600), ..Options::default() };
     let mut one = device_with(&server, direct, options.clone());
-    let mut two = device_with(&server, direct, options);
+    let two = device_with(&server, direct, options);
     let dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (count, saved, over, log) = (0, BTreeSet::new(), BTreeSet::new(), Vec::new());
     let mut world = World { server, dice, count, saved, over, log, direct };

@@ -19,6 +19,7 @@ tokio.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
+mountli-files.workspace = true
 mountli-storage.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

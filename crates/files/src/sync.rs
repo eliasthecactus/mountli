@@ -24,6 +24,8 @@ const UPLOADS: usize = 4;
 const PAUSES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)];
 /// Until something that the server refuses is tried again.
 const REFUSED: Duration = Duration::from_secs(300);
+/// How the names of files start that are only in between two places.
+const ASIDE: &str = ".mountli-";
 const IDLE: Duration = Duration::from_secs(3_600);
 
 enum Step {
@@ -209,9 +211,11 @@ impl Shared {
         }
         // Somebody has changed it before it moved. With a change here as well, the old mark stays, and the next upload
         // notices that there are two versions.
-        if !current.changed() {
-            core.forget_content(self, &current)?;
+        if !current.changed() && !core.written(row.id) {
             core.db.adopt(row.id, &entry)?;
+            // Who has it open keeps the old version. Everybody else gets the new one.
+            core.contents.remove(&row.id);
+            core.discard(self, row.id, current.store);
             drop(core);
             self.announce(Change::Content { id: row.id as u64 });
         }
@@ -563,6 +567,9 @@ impl Core {
     }
 
     fn next_step(&mut self, shared: &Shared, wait: &mut Duration) -> Result<Option<Step>> {
+        let mut stuck = None;
+        // One that has already left its place would not help anybody by leaving again.
+        let can_leave = |row: &Row| row.there.as_ref().is_some_and(|(_, called)| !called.starts_with(ASIDE));
         for row in self.db.new_folders()? {
             let Some(parent) = row.parent.filter(|_| !names::stays_here(&row.name)) else { continue };
             if let Some(more) = self.not_yet(row.id) {
@@ -571,12 +578,17 @@ impl Core {
                 if let Some(step) = self.make_room(&old)? {
                     return Ok(Some(step));
                 }
+                // The old folder may be on its way into this new one.
+                if old.parent.is_some_and(|parent| Some(parent) != row.parent || old.name != row.name)
+                    && can_leave(&old)
+                {
+                    stuck = stuck.or(Some(old));
+                }
             } else {
                 let path = join(&self.db.server_path(parent)?, &row.name);
                 return Ok(Some(Step::Create { id: row.id, place: (parent, row.name), path }));
             }
         }
-        let mut stuck = None;
         for row in self.db.moved()? {
             let Some(parent) = row.parent else { continue };
             if let Some(more) = self.not_yet(row.id) {
@@ -590,7 +602,7 @@ impl Core {
             if let Some(old) = self.db.at_server(parent, &row.name)? {
                 match self.make_room(&old)? {
                     Some(step) => return Ok(Some(step)),
-                    None => stuck = stuck.or(Some(row)),
+                    None => stuck = stuck.or(Some(row).filter(can_leave)),
                 }
                 continue;
             }
@@ -601,7 +613,7 @@ impl Core {
             && self.uploads.is_empty()
         {
             // Two files have swapped their names, or more in a circle. One of them has to leave first.
-            let name = format!(".mountli-{:x}-{}", crate::millis(SystemTime::now()), row.id);
+            let name = format!("{ASIDE}{:x}-{}", crate::millis(SystemTime::now()), row.id);
             return self.step_to(row, (above, name)).map(Some);
         }
         self.next_deletion(shared, wait)
@@ -705,7 +717,7 @@ impl Shared {
                 self.fetch(row.id).await?;
                 continue;
             }
-            match self.refresh(row.id, Duration::from_secs(60)).await {
+            match self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await {
                 Ok(()) | Err(Error::Absent) => {}
                 Err(error) => return Err(error),
             }

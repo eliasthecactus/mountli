@@ -48,6 +48,8 @@ impl std::fmt::Debug for Transport {
 
 impl Dal {
     pub fn new(target: &Target, secrets: &Secrets) -> Result<Self> {
+        // Parts of a big file are sent next to each other, on the runtime that is already there.
+        opendal::install_default();
         let folder = target.folder();
         let mut by = By::Time;
         let mut beside = false;
@@ -409,10 +411,20 @@ impl Dal {
     }
 
     pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        let folder = as_folder(folder);
         if self.flat {
             self.keep_folder(folder.trim_end_matches('/')).await?;
         }
-        Ok(self.operator.delete_with(&as_folder(folder)).recursive(true).await?)
+        if self.operator.info().capability().delete_with_recursive() {
+            return Ok(self.operator.delete_with(&folder).recursive(true).await?);
+        }
+        // The folder itself goes last, so that whatever stops this, it can be repeated.
+        let mut found: Vec<_> = self.operator.list_with(&folder).recursive(true).await?;
+        found.sort_by_key(|entry| std::cmp::Reverse(entry.path().len()));
+        for entry in found {
+            self.operator.delete(entry.path()).await?;
+        }
+        Ok(self.operator.delete(&folder).await?)
     }
 
     pub async fn create_folder(&self, folder: &str) -> Result<()> {

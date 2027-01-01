@@ -36,9 +36,11 @@ enum Command {
         #[arg(long, default_value_t = 8717)]
         port: u16,
     },
-    /// Show a WebDAV server as a folder, to try whether this works on your system. Read only
+    /// Show a WebDAV server as a folder
     #[cfg(any(target_os = "linux", windows))]
     Mount {
+        #[command(flatten)]
+        data: Data,
         /// The address of the server, such as https://cloud.example.ch/remote.php/dav/files/anna
         address: String,
         /// The folder that shows the files
@@ -67,9 +69,12 @@ impl Data {
         if self.examples {
             return Ok(Engine::with_examples()?);
         }
+        Ok(Engine::open(&self.dir()?)?)
+    }
+
+    fn dir(self) -> Result<PathBuf, Box<dyn Error>> {
         let usual = || dirs::data_dir().map(|dir| dir.join(APP_ID));
-        let dir = self.dir.or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?;
-        Ok(Engine::open(&dir)?)
+        Ok(self.dir.or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?)
     }
 }
 
@@ -90,7 +95,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Status { data, json } => status(&data.open()?, json),
         Command::Serve { data, port } => serve(data.open()?, port),
         #[cfg(any(target_os = "linux", windows))]
-        Command::Mount { address, folder, user } => mount(&address, &folder, &user),
+        Command::Mount { data, address, folder, user } => mount(&data.dir()?, &address, &folder, &user),
         #[cfg(any(target_os = "linux", windows))]
         Command::Unmount { folder } => Ok(system::remove(&folder)?),
     }
@@ -138,18 +143,36 @@ async fn stopped() {
     }
 }
 
+/// A short name for the data of one address and user, always the same (FNV-1a).
+#[cfg(any(target_os = "linux", windows))]
+fn number(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |number, byte| (number ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::main]
-async fn mount(address: &str, folder: &std::path::Path, user: &str) -> Result<(), Box<dyn Error>> {
+async fn mount(
+    data: &std::path::Path,
+    address: &str,
+    folder: &std::path::Path,
+    user: &str,
+) -> Result<(), Box<dyn Error>> {
     let password = std::env::var("MOUNTLI_PASSWORD").unwrap_or_default();
     let storage = {
         use mountli_storage::{Provider, Secrets, Storage, Target};
         let target = Target::new(Provider::WebDav, &[("address", address), ("user", user)]);
         Storage::new(&target, &Secrets::password(&password))?
     };
-    // A wrong address or login is said here, not later by an empty folder.
-    storage.list("/").await?;
-    let mount = system::Mount::new(storage, folder, tokio::runtime::Handle::current())?;
+    // A wrong address or login is said here, not later by an empty folder. Without a network, what is here is enough.
+    let data = data.join("mounts").join(format!("{:016x}", number(&format!("{user}@{address}"))));
+    match storage.list("/").await {
+        Err(mountli_storage::Error::Unreachable(why)) if data.exists() => {
+            eprintln!("The server does not answer: {why}")
+        }
+        answer => drop(answer?),
+    }
+    let files = mountli_files::Files::open(&data, storage, mountli_files::Options::default())?;
+    let mount = system::Mount::new(files, "Mountli", folder, tokio::runtime::Handle::current())?;
     println!("Your files are in {}\n\nCtrl+C stops it.", folder.display());
     stopped().await;
     Ok(tokio::task::spawn_blocking(|| mount.end()).await??)

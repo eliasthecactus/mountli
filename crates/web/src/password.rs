@@ -79,7 +79,7 @@ mod tests {
         assert!(!exists(dir.path()));
         set(dir.path(), &right).unwrap();
         assert!(fits(dir.path(), &right).unwrap());
-        for wrong in ["", &right[1..], &right.to_uppercase(), &right.repeat(100)] {
+        for wrong in [&right[..0], &right[1..], &right.to_uppercase(), &right.repeat(100)] {
             assert!(!fits(dir.path(), wrong).unwrap());
         }
         let stored = fs::read_to_string(place(dir.path())).unwrap();

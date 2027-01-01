@@ -222,6 +222,8 @@ pub struct Abilities {
     pub pause: bool,
     /// Mountli has the copies of the files itself, so a person can say how much space they may take.
     pub limit: bool,
+    /// Locations and settings can be changed. A browser may be allowed to see files only.
+    pub manage: bool,
 }
 
 /// Everything the first screen needs.

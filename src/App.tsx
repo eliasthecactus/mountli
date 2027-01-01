@@ -5,6 +5,7 @@ import { toLocations, toSettings } from "./lib/route";
 import { useStore } from "./lib/store";
 import { text } from "./lib/text";
 import { AddView } from "./views/AddView";
+import { Door } from "./views/Door";
 import { FormView } from "./views/FormView";
 import { Locations } from "./views/Locations";
 import { LocationView } from "./views/LocationView";
@@ -14,7 +15,7 @@ import { Welcome } from "./views/Welcome";
 export function App() {
   const { overview, problem, route } = useStore();
   const narrow = useNarrow();
-  if (problem?.code === "locked") return <Locked />;
+  if (problem?.code === "locked") return <Door />;
   if (!overview) return problem ? <Message title={text.problem} body={problem.message} /> : null;
 
   const { locations } = overview;
@@ -41,9 +42,9 @@ export function App() {
         {problem && <p className="problem">{problem.message}</p>}
         {settings ? (
           <SettingsView overview={overview} />
-        ) : route.page === "add" ? (
+        ) : route.page === "add" && overview.can.manage ? (
           <AddView chosen={route.choice} draft={route.draft} can={overview.can} signIn={overview.signIn} />
-        ) : route.page === "edit" && choice ? (
+        ) : route.page === "edit" && choice && overview.can.manage ? (
           <FormView key={chosen.id} chosen={choice} location={chosen} can={overview.can} signIn={overview.signIn} />
         ) : shown ? (
           <LocationView key={shown.id} location={shown} can={overview.can} narrow={narrow} />
@@ -67,14 +68,9 @@ export function App() {
   );
 }
 
-function Message({ title, body, command }: { title: string; body: string; command?: string }) {
-  return (
-    <main className="message">
-      <h1>{title}</h1>
-      <p>{body}</p>
-      {command && <code>{command}</code>}
-    </main>
-  );
-}
-
-const Locked = () => <Message title={text.locked.title} body={text.locked.body} command="mountli serve" />;
+const Message = ({ title, body }: { title: string; body: string }) => (
+  <main className="message">
+    <h1>{title}</h1>
+    <p>{body}</p>
+  </main>
+);

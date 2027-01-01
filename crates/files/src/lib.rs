@@ -718,6 +718,18 @@ impl Files {
         self.shared.rename(id as i64, folder as i64, name, replace)
     }
 
+    /// This name, or one like it if something in the folder has it already, such as `Letter (2).txt`.
+    pub fn spare_name(&self, folder: u64, name: &str) -> Result<String> {
+        let core = self.shared.core();
+        let (start, end) = names::split(name);
+        let (mut found, mut number) = (name.to_owned(), 1);
+        while core.db.child(folder as i64, &found)?.is_some() || core.db.at_server(folder as i64, &found)?.is_some() {
+            number += 1;
+            found = format!("{start} ({number}){end}");
+        }
+        Ok(found)
+    }
+
     /// Without `all`, a folder has to be empty.
     pub fn remove(&self, id: u64, all: bool) -> Result<()> {
         self.shared.remove(id as i64, all)

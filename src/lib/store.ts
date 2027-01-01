@@ -75,6 +75,11 @@ export const versions = (id: string, file: number) => call<Version[]>("files.ver
 /** Fails where it was asked for, because the reason is about this one file. */
 export const restore = (id: string, file: number, version: string) =>
   call<Overview>("files.restore", { id, file, version });
+export const createFolder = (id: string, folder: number | null, name: string) =>
+  call<Overview>("files.create", { id, folder, name });
+export const move = (id: string, file: number, folder: number | null, name: string) =>
+  call<Overview>("files.move", { id, file, folder, name });
+export const removeFile = (id: string, file: number) => call<Overview>("files.remove", { id, file });
 export const openFolder = (id: string) => call("folder.open", { id });
 
 /** Whether Mountli starts with the computer. Empty where that is not a question. */

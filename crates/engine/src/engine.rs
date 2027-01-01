@@ -145,6 +145,7 @@ impl Engine {
                 keep: self.system.can_keep(),
                 pause: self.system.can_pause(),
                 limit: !self.system.keeps_files(),
+                manage: true,
             },
             settings: state.store.settings()?,
             sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },
@@ -236,6 +237,23 @@ impl Engine {
             "files.free" => {
                 let id: u64 = read(call, "file", params.clone())?;
                 self.ask(&read::<String>(call, "id", params)?, Wish::Free { id })?;
+            }
+            "files.create" => {
+                let folder: Option<u64> = read(call, "folder", params.clone())?;
+                let name: String = read(call, "name", params.clone())?;
+                let wish = Wish::Create { folder: folder.unwrap_or(Files::ROOT), name };
+                self.ask(&read::<String>(call, "id", params)?, wish)?;
+            }
+            "files.move" => {
+                let id: u64 = read(call, "file", params.clone())?;
+                let folder: Option<u64> = read(call, "folder", params.clone())?;
+                let name: String = read(call, "name", params.clone())?;
+                let wish = Wish::Move { id, folder: folder.unwrap_or(Files::ROOT), name };
+                self.ask(&read::<String>(call, "id", params)?, wish)?;
+            }
+            "files.remove" => {
+                let id: u64 = read(call, "file", params.clone())?;
+                self.ask(&read::<String>(call, "id", params)?, Wish::Remove { id })?;
             }
             "files.versions" => {
                 let id: u64 = read(call, "file", params.clone())?;
@@ -474,10 +492,13 @@ impl Drop for Engine {
 }
 
 /// The calls that change a location.
-const KNOWN: [&str; 11] = [
+const KNOWN: [&str; 14] = [
     "conflict.decide",
+    "files.create",
     "files.free",
     "files.keep",
+    "files.move",
+    "files.remove",
     "files.restore",
     "location.add",
     "location.change",

@@ -22,15 +22,15 @@ Free and open source, without an account and without a server in between.
 </div>
 
 > [!IMPORTANT]
-> **Mountli is being rebuilt from scratch, and you cannot use it for your files yet.** The app, its interface, a local web server and the documentation exist. Real storage comes next. The releases on GitHub belong to the first Mountli, which is no longer developed.
+> **Mountli is being rebuilt from scratch, and there is no finished download yet.** Most of it works and is tested, and [this list](https://eliasthecactus.github.io/mountli/guide/features) says honestly what does not. Please do not trust it with files that exist nowhere else. The releases on GitHub belong to the first Mountli, which is no longer developed.
 
-## What it will do
+## What it does
 
 - **Show your storage where your files already are**: in Finder, Explorer, the Files app and every program that opens files. There is no driver to install.
 - **Fetch files when you open them.** A folder with a terabyte takes almost no room.
 - **Never lose a save.** A change waits in an outbox on your device until the server has confirmed it. It survives a crash and a week without network.
 - **Never overwrite in silence.** When a file changed in two places, you get both versions.
-- **Work with what you have**: Nextcloud and WebDAV, SFTP and S3 first, then OneDrive, Google Drive, Dropbox and encrypted folders.
+- **Work with what you have**: Nextcloud and WebDAV, SFTP, FTP, S3, Azure, Google Cloud Storage and more. OneDrive, Google Drive and Dropbox are built, and still need testers.
 - **Open in a browser**, served by your own NAS or home server, for devices where you cannot install anything.
 
 | | Release |
@@ -38,7 +38,8 @@ Free and open source, without an account and without a server in between.
 | Mac, Windows, Linux | 0.1 |
 | iPhone, iPad, Android | 0.2 |
 | Web client | 0.3 |
-| Cloud accounts, encrypted folders | 0.4 |
+| Cloud accounts | 0.4 |
+| Encrypted folders | 0.5 |
 
 [What has to be true before each of them](https://eliasthecactus.github.io/mountli/project/roadmap)
 

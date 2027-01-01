@@ -1,50 +1,55 @@
 # Run it on a server
 
-<Status is="planned" in="0.3">
+<Status is="partly">
 
-Today, `mountli serve` accepts only the computer it runs on. The commands below show the design and do not work yet.
+Everything on this page works. There is no finished download before release 0.3, so you build the container or the program yourself.
 
 </Status>
 
+You need three things: a machine that is always on, a name for it such as `files.example.ch`, and a password. Mountli does not start for other devices without a password and without HTTPS.
+
 ## As a container
+
+Build the image once:
+
+```bash
+docker build -t mountli https://github.com/eliasthecactus/mountli.git
+```
 
 ```yaml
 # compose.yaml
 services:
   mountli:
-    image: ghcr.io/eliasthecactus/mountli:0.3
+    image: mountli
     restart: unless-stopped
     user: "1000:1000"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    environment:
+      MOUNTLI_ADDRESS: https://files.example.ch
     ports: ["127.0.0.1:8717:8717"]
-    volumes: ["./data:/data"]
+    volumes: ["./data:/data", "./key:/key"]
     tmpfs: ["/tmp"]
 ```
 
-The container needs no special rights, because it mounts nothing. Everything it has to remember is in `./data`.
+The container needs no special rights, because it mounts nothing. What it has to remember is in `./data`, and [the key to your logins](./security#where-the-key-is) is in `./key`. Create both folders first, so that they belong to you and not to `root`.
 
-Set the password before the first visitor arrives:
+Set the password, and then start it:
 
 ```bash
+mkdir data key
 docker compose run --rm mountli password
+docker compose up -d
 ```
 
-## As a program
-
-The release contains one single file for Linux on x64 and ARM64. It needs nothing else.
-
-```bash
-mountli password
-mountli serve --port 8717
-```
+The port is only open for the machine itself. The next step is a proxy that lets others in.
 
 ## HTTPS
 
-Over a network, the web client wants HTTPS. Choose one of the two:
+Choose one of the two.
 
-**Behind a proxy** that you already have. Mountli stays on `127.0.0.1`, and the proxy takes care of the certificate. With [Caddy](https://caddyserver.com), this is all:
+**Behind a proxy**, if you have one or use the container. The proxy takes care of the certificate. With [Caddy](https://caddyserver.com), this is all:
 
 ```
 files.example.ch {
@@ -52,25 +57,47 @@ files.example.ch {
 }
 ```
 
-Tell Mountli its public address, so that it can refuse every other one:
-
-```bash
-mountli serve --address https://files.example.ch
-```
+The proxy has to pass on the name in the `Host` header. Caddy does, and for nginx it is `proxy_set_header Host $host;`. For large uploads, nginx also needs `client_max_body_size 0;`.
 
 **With its own certificate**, if there is no proxy:
 
 ```bash
-mountli serve --listen 0.0.0.0:8717 --address https://files.example.ch \
-  --certificate cert.pem --key key.pem
+mountli serve --listen 0.0.0.0:443 --address https://files.example.ch \
+  --certificate fullchain.pem --key privkey.pem
 ```
 
-Without a password, or without HTTPS, Mountli does not start on an address that others can reach.
+If you take another port than 443, it belongs to the address as well, such as `https://files.example.ch:8443`. Mountli reads the certificate when it starts, so start it again after a renewal.
+
+## As a program
+
+```bash
+mountli password
+mountli serve --address https://files.example.ch
+```
+
+This listens on `127.0.0.1:8717` for a proxy on the same machine. With `--no-folders`, Mountli shows nothing in the file system and only answers browsers. `mountli password` can be used while it runs, and then everybody has to sign in again.
+
+## Options
+
+| Option | |
+|---|---|
+| `--address <URL>` | The address that people type. Mountli answers under no other one. The variable `MOUNTLI_ADDRESS` does the same. |
+| `--listen <IP:PORT>` | Where to listen, if `127.0.0.1` is not enough |
+| `--certificate <FILE>`, `--key <FILE>` | For HTTPS without a proxy, as PEM files |
+| `--proxy` | Says that a proxy in front takes care of HTTPS, where Mountli cannot know it. The container sets this for you. |
+| `--only <NAME>` | Shows only this location. Can be given more than once. Locations and settings can then not be changed in the browser. |
+| `--read-only` | Files can be seen and downloaded, and nothing can be changed |
+
+Photos for the family, and nothing else:
+
+```bash
+mountli serve --address https://photos.example.ch --only Photos --read-only
+```
 
 ## Backup
 
-Stop Mountli and copy the data folder. It contains your locations and the encrypted logins, and changes that are not on the server yet. The key to the logins is not in it, see [Keep it safe](./security#where-the-key-is).
+Stop Mountli and copy the data folder. It contains your locations and the encrypted logins, and changes that are not on the server yet. Copy the key as well, and keep it in another place.
 
 ## Updating
 
-Pull the new image and start it again. The database is brought up to date by itself. The way back is a copy of the data folder from before, because an older version does not open newer data.
+Build or pull the new image and start it again. The database is brought up to date by itself. The way back is a copy of the data folder from before, because an older version does not open newer data.

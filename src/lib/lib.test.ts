@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ago, bytes } from "./format";
+import { endings, lookOf } from "./preview";
 import { choice, choices, forEditing, keepsLogin, kindOf, needed, toForm } from "./providers";
 import { parse, toChoice, toEdit, toLocation, toSettings } from "./route";
 import { detail, happened, summary } from "./text";
@@ -143,5 +145,20 @@ describe("sentences", () => {
     const saved = { name: "a", kind: "file", place: "both", event: "saved", at: 0 } as const;
     expect(happened({ ...saved, files: 1 }, 120)).toBe("Saved 2 minutes ago");
     expect(happened({ ...saved, files: 12 }, 120)).toBe("12 files saved 2 minutes ago");
+  });
+});
+
+describe("what a browser can show", () => {
+  it("is decided by the ending", () => {
+    expect(lookOf("Lake.JPG")).toBe("image");
+    expect(lookOf("a.b.html")).toBe("text");
+    for (const name of ["paper.pdf", ".png", "png", "", "a."]) expect(lookOf(name)).toBeNull();
+  });
+
+  it("is the same on the server", () => {
+    const server = readFileSync("crates/web/src/content.rs", "utf8");
+    const arms = server.slice(server.indexOf("fn kind("), server.indexOf("_ => return None"));
+    const known = [...arms.matchAll(/"([a-z0-9]+)"/g)].map(([, ending]) => ending);
+    expect(Object.values(endings).join(" ").split(" ").sort()).toEqual(known.sort());
   });
 });

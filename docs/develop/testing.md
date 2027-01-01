@@ -9,7 +9,8 @@ A test describes what somebody can count on, not how the code does it. When you 
 | Files | Local copies, outbox, conflicts, and two devices that change everything at random | `cargo test -p mountli-files` |
 | Storage | Every provider against the small WebDAV server, and [against real servers](./providers#the-tests) | `cargo test -p mountli-storage` |
 | Engine | Locations, logins, settings, calls | `cargo test -p mountli-engine` |
-| Web server | Who gets in, and who does not | `cargo test -p mountli-web` |
+| Web server | Who gets in and who does not, guessing passwords, HTTPS, files in parts, uploads that break off | `cargo test -p mountli-web` |
+| Container | The image as people use it: no start without a password, and a visitor through a proxy | `scripts/container.sh` |
 | Command line | The real program, with its real output | `cargo test -p mountli` |
 | Real folders | [The conditions for a mount](./systems#proving-a-mount) and how programs save, with a real folder on Linux and Windows | `cargo test -p mountli --test mount` |
 | Android | The same conditions in an emulator, with Android 8 and 15 | on GitHub, or [by hand](./systems#try-it-yourself) |

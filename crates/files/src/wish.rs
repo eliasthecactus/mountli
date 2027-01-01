@@ -29,6 +29,21 @@ pub enum Wish {
     Delete {
         agree: bool,
     },
+    /// A new folder.
+    Create {
+        folder: u64,
+        name: String,
+    },
+    /// A new name, or a new place, or both. Never replaces anything.
+    Move {
+        id: u64,
+        folder: u64,
+        name: String,
+    },
+    /// With everything in it.
+    Remove {
+        id: u64,
+    },
     /// Earlier versions that the server has.
     Versions {
         id: u64,
@@ -80,6 +95,9 @@ impl Files {
             }
             Wish::Versions { id } => return Ok(Answer::Versions(self.versions(id).await?)),
             Wish::Restore { id, version } => self.restore(id, &version).await?,
+            Wish::Create { folder, name } => drop(self.create_folder(folder, &name)?),
+            Wish::Move { id, folder, name } => self.rename(id, folder, &name, false)?,
+            Wish::Remove { id } => self.remove(id, true)?,
             Wish::Keep { id, keep } => self.keep(id, keep)?,
             Wish::Free { id } => self.free(id)?,
             Wish::Decide { id, choice } => self.decide(id, choice)?,

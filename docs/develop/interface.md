@@ -38,6 +38,7 @@ src/
   lib/store.ts    what the engine said last, and the current page
   lib/text.ts     every word
   lib/types.ts    what the engine sends
+  lib/providers.ts  every service with its form
   ui/             small parts: the dots, the mountains, links
   views/          the pages
 ```

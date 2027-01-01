@@ -1,10 +1,6 @@
 # How your data is protected
 
-<Status is="partly">
-
-The rules for the interface and the local web server are in place. The vault comes with the first providers, in release 0.1.
-
-</Status>
+<Status is="works" />
 
 ## In short
 
@@ -15,9 +11,21 @@ The rules for the interface and the local web server are in place. The vault com
 
 ## Your logins
 
-All logins are in one encrypted file, the vault, with the design and the code of [Postern](https://eliasthecactus.github.io/postern/vault-file): XChaCha20-Poly1305 for the content and Argon2id for a password.
+All logins are in one encrypted file, the vault. It is encrypted with XChaCha20-Poly1305, which also notices every change to the file.
 
-Its key is in the safe of your system: Keychain, Windows Credential Manager, Secret Service or Android Keystore. That way, your folders are there after you log in, without another password. If you want, a master password, Touch ID, Face ID or Windows Hello protects changes and exports.
+| | Where the key for it is |
+|---|---|
+| Mac, iPhone, iPad | The keychain |
+| Windows | The Credential Manager |
+| Linux | The Secret Service, for example the keyring of GNOME or the wallet of KDE |
+| Android | A file in the private folder of the app. Other apps cannot read it, Android encrypts it with the whole device, and it is in no backup. |
+| A server without a safe | [A file that you name](/guide/command-line#without-a-safe-for-keys) |
+
+That way, your folders are there after you log in, without another password. A master password, Touch ID, Face ID and Windows Hello are not built yet.
+
+On the iPhone, the extension for the Files app needs the logins as well. The app gives them to it through a part of the keychain that only these two can open.
+
+**A login stays with its server.** If you change the address or the user of a location, Mountli asks for the password again. Otherwise, whoever can change an address could send your password to a server of their own.
 
 ### Signing in with the browser
 
@@ -52,7 +60,7 @@ If you enter a key of your own app, its secret goes into the vault as well.
 ## Rules for the code
 
 - Logs contain no file names, addresses or logins.
-- A deletion of more than 50 files at once waits until you agree. A server that suddenly shows an empty folder is treated as a fault, not as a deletion.
+- A deletion of more than 50 files at once waits until you agree. A folder that is suddenly empty gets a second look before Mountli believes it.
 - `unsafe` code is refused by the compiler. The few places that talk to a system directly allow it for themselves and explain why.
 - Every change is checked for known holes in libraries, for secrets, and by CodeQL.
 

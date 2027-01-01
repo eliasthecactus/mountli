@@ -1,33 +1,35 @@
 # Connect a system
 
-<Status is="partly">
+<Status is="works">
 
-Read-only folders from a WebDAV server exist for all five systems. How far each one is proven stands [at the end of this page](#results).
+Folders you can write to are built for all five systems. What was tried on each one stands [at the end of this page](#results).
 
 </Status>
 
-An adapter translates between a system and the engine. It keeps no state of its own and makes no decisions. If you feel the need for an `if` about files in an adapter, it belongs into the engine.
+An adapter translates between a system and the engine. It keeps no state of its own and makes no decisions. If you feel the need for an `if` about files in an adapter, it belongs into `crates/files`.
 
 ## Mac and iPhone: File Provider
 
-A replicated extension (`NSFileProviderReplicatedExtension`) in Swift, almost the same for both. The engine runs inside it.
+A replicated extension (`NSFileProviderReplicatedExtension`) in Swift, almost the same for both. The difference is [where the files are worked with](/project/decisions#on-the-mac-the-app-works-with-the-files-on-the-iphone-the-extension-does): on a Mac in the app, which the extension asks over a socket, and on an iPhone in the extension itself.
 
-| The system asks | The engine answers |
+| The system asks | The answer |
 |---|---|
-| `enumerator(for:)` | `list`, and `changes` since a mark |
-| `fetchContents` | `read`, written to a file that the system takes over |
-| `createItem`, `modifyItem` | An entry in the outbox. The system gets its answer when the server has confirmed. |
-| `deleteItem` | An entry in the outbox |
+| `enumerator(for:)` | What is in a folder, and what has changed since a mark |
+| `fetchContents` | The content, written to a file that the system takes over |
+| `createItem`, `modifyItem` | Noted in the outbox. On an iPhone, the answer waits up to 20 seconds for the server, because iOS ends the extension soon after it. |
+| `deleteItem` | Noted in the outbox |
 
-- **Memory:** about 20 MB on the iPhone for everything. No file and no listing may be in memory as a whole. A test on a real device watches this, because the simulator does not enforce the limit.
-- **Identity:** the system wants an identifier that survives renaming. The engine gives every file a number of its own. Until something can be renamed, the path is enough.
+- **Memory:** about 20 MB on the iPhone for everything. No file and no listing may be in memory as a whole. The simulator does not enforce the limit, so this has to be looked at on a real device.
+- **Identity:** the system wants an identifier that survives renaming. The engine gives every file a number of its own.
+- **Without a network, iPhone:** changes are noted and wait. iOS lets the extension sleep, so they are sent the next time somebody opens Files or Mountli.
+- **Asking the extension:** the iPhone app asks its extension over `NSFileProviderServicing`. Each question needs a connection of its own. iOS puts the extension to sleep about five seconds after the last question, and a question over an old connection waits forever.
 - **Parts of a file:** macOS can ask for a range of a file (`NSFileProviderPartialContentFetching`, from macOS 12.3). iOS has no such question and always fetches the whole file before it opens. Only Mountli’s own app could play a film on the iPhone while it arrives.
-- **Consent:** both systems ask the person first. Until they allow the extension, macOS does not start it, and every look into the folder ends with “Operation timed out”. One permission is enough for several locations.
+- **Consent:** both systems ask the person first. Until they allow the extension, macOS does not start it, and every look into the folder ends with “Operation timed out”. On a Mac, one permission is enough for several locations. On an iPhone, each new location is switched off until somebody opens **Files**, taps **Browse** and the location, and chooses **Turn On**. Mountli shows this as a hint.
 - **Pieces on the Mac:** macOS asks for 1 MB and rests for more than half a second after each piece, so 1 GB would take over ten minutes. `apple/Files/Ahead.swift` therefore gives a program that reads from front to back more each time, up to 256 MB, as long as the pieces arrive quickly.
 - **Local copies on the Mac:** an entry has to say that its copy may be removed (`contentPolicy`). Otherwise macOS keeps every copy of a file that can only be read, and the disk fills up.
 - **One file:** the engine has to be linked into the extension. A library next to it works in the simulator and nowhere else. `scripts/apple.sh` checks this.
 - **Simulator:** it refuses entries that can only be read, and the folder stays empty. `apple/Files/Folders.swift` therefore allows writing there, and only there.
-- **Locks:** iOS ends a process that is put to sleep while it holds a lock on a file in the shared folder. The engine has to let go of the database before that.
+- **Locks:** iOS ends a process that is put to sleep while it holds a lock on a file in a shared folder. So the database is in the folder of the extension, where no other process gets to.
 - **Signing:** the app and the extension share a folder, an app group. On a Mac, a name for this folder that begins with the number of the team works without a profile from Apple, tried with an “Apple Development” certificate. Whether the same is true for a “Developer ID”, which a download needs, is [reported differently](https://developer.apple.com/forums/thread/773094) and not tried yet.
 
 ## Windows: Cloud Files
@@ -48,7 +50,7 @@ In Rust with the `cloud-filter` crate. It will run in the agent. Until that exis
 
 ## Linux: FUSE 3
 
-In Rust with the `fuser` crate, in the agent, without rights of an administrator.
+In Rust with the `fuser` crate, without rights of an administrator.
 
 - Here, Mountli keeps the local copies itself, within a limit.
 - Programs save in different ways. Many write a second file and rename it over the first. The engine must see one new version there, not a new file and a deletion.

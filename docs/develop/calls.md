@@ -37,12 +37,14 @@ Every call that changes something answers with the new overview, so the interfac
 {
   "version": "0.1.0",
   "examples": true,
+  "can": { "keep": true, "pause": true, "limit": true },
   "settings": { "theme": "system" },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
 }
 ```
 
+- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies.
 - `theme` is `system`, `light` or `dark`.
 - `signIn.here` says whether the browser can lead back to Mountli. Only then do Dropbox, Google Drive and OneDrive work.
 - `signIn.known` lists the services with which this build is registered. All others need a client ID from the person.
@@ -63,8 +65,20 @@ Every call that changes something answers with the new overview, so the interfac
 
 Secrets only go in this direction. For a location that exists, an empty secret means that the old one stays. `login` is the number of a finished login in the browser. What came out of it goes before everything in the form.
 
+The stored login only belongs to the server it was entered for. If the address or the user changes, an empty secret is refused with `login-again`, and nothing is sent to the new address.
+
 | `provider` | `options` | `secrets` |
 |---|---|---|
+| `webdav` | `address`, `user` | `password` |
+| `sftp` | `host`, `port`, `user`, `folder`, `fingerprint` | `password`, or `key` and `passphrase` |
+| `ftp` | `host`, `port`, `user`, `folder`, `encryption`: `asked`, `always` or `none` | `password` |
+| `s3` | `address`, `region`, `bucket`, `folder`, `style`, `user` | `password` |
+| `azure` | `account`, `container`, `folder`, `address` | `password` |
+| `gcs` | `bucket`, `folder`, `address` | `password` |
+| `swift` | `address`, `user`, `domain`, `project`, `container`, `folder` | `password` |
+| `seafile` | `address`, `user`, `library`, `folder` | `password` |
+| `koofr` | `address`, `user`, `folder` | `password` |
+| `pcloud` | `region`, `user`, `folder` | `password` |
 | `dropbox`, `googledrive`, `onedrive` | `client`, `folder` | `client`, only for Google. The lasting key comes from the login. |
 
 ## Signing in with the browser
@@ -86,21 +100,30 @@ What came out of the login never leaves the engine. A login ends after 10 minute
   "name": "Nextcloud",
   "provider": "webdav",
   "address": "cloud.example.ch",
+  "options": { "address": "https://cloud.example.ch", "preset": "nextcloud" },
   "readOnly": false,
+  "folder": "/home/anna/Mountli/Nextcloud",
+  "paused": false,
+  "problem": null,
   "place": "sending",
   "waiting": { "files": 2, "bytes": 214000000 },
-  "conflicts": 0,
+  "conflicts": [{ "id": 12, "mine": "Plan (from this device, 1 Jan).dwg", "other": "Plan.dwg", "at": 1798761600 }],
+  "refused": [{ "name": "Film.mov", "reason": "The storage is full." }],
+  "deletions": 0,
   "unreachableSince": null,
   "space": { "used": 3200000000, "limit": 20000000000 },
   "activity": [
     { "name": "Offer.docx", "kind": "file", "place": "sending", "event": "sending", "percent": 64 }
   ],
-  "kept": ["Meeting notes"]
+  "kept": [{ "id": 7, "name": "Meeting notes", "kind": "folder" }]
 }
 ```
 
 - `provider` is `webdav`, `sftp`, `ftp`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
 - `place` is where the files are: `both`, `sending`, `server`, `conflict` or `unreachable`. The interface draws it as [two dots](/guide/two-dots).
+- `folder` is where it is on this device, `null` if the system shows it in another way.
+- `problem` is what keeps the whole location from working, `refused` single changes that the server does not take.
+- `deletions` is not zero when so many files were deleted that a person has to agree first.
 - `kind` is `file`, `folder` or `image`.
 - Sizes are in bytes, times in seconds since 1970.
 
@@ -117,7 +140,7 @@ The engine sends facts, never sentences. The words are in the interface, in one 
 ## Problems
 
 ```json
-{ "code": "in-use", "message": "Mountli is already running with this data. Close it there first." }
+{ "code": "in-use", "message": "Mountli is already running with this data. Close it there first.", "detail": null }
 ```
 
 `message` is for people and may change. `code` stays the same:
@@ -130,8 +153,14 @@ The engine sends facts, never sentences. The words are in the interface, in one 
 | `invalid` | The parameters are wrong |
 | `folder` | The data folder cannot be used |
 | `database` | SQLite reported a problem |
+| `unknown` | There is no location or file like this |
+| `vault` | The logins cannot be opened |
+| `system` | The system cannot show the folder |
+| `waiting` | Some changes are not on the server yet |
 | `login` | The server does not accept the login |
 | `address` | The address or another entry of the form is wrong |
+| `fingerprint` | The server shows an unknown key. `detail` has it, and a form that contains it accepts it |
+| `absent`, `exists`, `changed`, `refused`, `full`, `unreachable`, `here` | What the storage said, see [Write a provider](./providers#what-an-error-has-to-say) |
 | `login-declined` | The person said no in the browser |
 | `login-late` | Nobody confirmed the login in time |
 | `login-over` | There is no finished login with this number |

@@ -1,8 +1,8 @@
 # Systems compared
 
-<Status is="planned">
+<Status is="partly">
 
-Mounting is proven on all five systems first, then built. [How far that is](/develop/systems#results). The app itself already opens on Mac, Windows, Linux and iPhone, and can be built for Android.
+Folders you can write to are built for all five systems. Nobody has used them every day yet, and there is no download. [What was tried, and how](/develop/systems#results)
 
 </Status>
 
@@ -20,12 +20,13 @@ Each system has an official way for programs to bring files into it. Mountli use
 ## What you can count on everywhere
 
 - A file you have opened can be opened again without a network.
-- What you mark with **Keep on this device** is never removed to save space.
+- What you mark with **Keep on this device** is never removed to save space. Only the iPhone has no such choice.
 - A change that the server has not confirmed is never removed either, no matter how full the device is.
 - Names with accents, emoji or other scripts arrive unchanged.
 
 ## Where systems differ
 
-- **Changes made elsewhere** appear within minutes on a computer. A phone looks when you open the folder, and in the background only when the system allows it.
-- **Upper and lower case:** Mac and Windows treat `Photo.jpg` and `photo.jpg` as the same file, most servers do not. If a folder contains both, Mountli shows the second one with a number.
-- **Forbidden characters:** Windows does not allow names such as `a:b.txt`. Mountli shows a replacement character there and keeps the real name on the server.
+- **Changes made elsewhere** appear when you open a folder. On a computer, Mountli also looks every 20 seconds at the folders you used last. A phone looks when you open the folder.
+- **Upper and lower case:** Mac and Windows treat `Photo.jpg` and `photo.jpg` as the same file, most servers do not. If a folder on the server contains both, Mountli has no good answer to this yet.
+- **Forbidden characters:** Windows does not allow names such as `a:b.txt`. Such files are left out there.
+- **Files that programs write for themselves**, such as `.DS_Store`, `Thumbs.db` or `~$Letter.docx`, stay on your device and never reach the server.

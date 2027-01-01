@@ -37,6 +37,17 @@ npm run tauri dev
 npm run tauri build
 ```
 
+## On a Mac {#on-a-mac}
+
+The commands above start the window. For your folders in Finder, the app needs its extension, and macOS only loads one that is signed. You need [XcodeGen](https://github.com/yonaskolb/XcodeGen) and a certificate named “Apple Development”, which Xcode makes for every Apple Account, free of charge:
+
+```bash
+npm run icons
+MOUNTLI_TEAM=<the ID of your team> scripts/apple.sh mac --debug
+```
+
+The last line says where the app is. Start it, add a location, and [allow it once](/systems/mac#the-first-time).
+
 ## On an iPhone
 
 You need a Mac with Xcode, [CocoaPods](https://cocoapods.org), [XcodeGen](https://github.com/yonaskolb/XcodeGen) and the Rust targets:

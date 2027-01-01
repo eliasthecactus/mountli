@@ -122,6 +122,8 @@ pub struct Keeper {
     found: HashMap<u64, Entry>,
     /// When a file was taken over last, and how long that took.
     taken: HashMap<u64, (Instant, Duration)>,
+    /// Folders in which something has happened. When it is quiet again, their names are compared once more.
+    touched: HashSet<u64>,
     fetches: Arc<Semaphore>,
     /// Whether this is still about what happened before the start.
     starting: bool,
@@ -152,6 +154,7 @@ impl Keeper {
             moved: HashMap::new(),
             found: HashMap::new(),
             taken: HashMap::new(),
+            touched: HashSet::new(),
             fetches: Arc::new(Semaphore::new(FETCHES)),
             starting: true,
             blind: false,
@@ -166,10 +169,16 @@ impl Keeper {
         loop {
             let next = self.later.values().chain(self.lost.values()).min().copied();
             let longest = if self.blind { BLIND } else { Duration::from_secs(3600) };
+            let longest = if self.touched.is_empty() { longest } else { GRACE };
             let wait = next.map_or(longest, |next| next.saturating_duration_since(Instant::now()).min(longest));
             let mut events = Vec::new();
             match self.events.recv_timeout(wait) {
                 Ok(event) => events.push(event),
+                Err(RecvTimeoutError::Timeout) if next.is_none() && !self.touched.is_empty() => {
+                    for folder in std::mem::take(&mut self.touched) {
+                        self.names(folder);
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) if self.blind && next.is_none() => events.push(Event::Blind),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -311,6 +320,7 @@ impl Keeper {
             // What is in a folder that nobody knows yet is found together with it.
             let parent = *folders.entry(above.to_owned()).or_insert_with(|| self.folder(above));
             let Some(parent) = parent else { continue };
+            self.touched.insert(parent);
             match disk::look(&self.shared.at(&path)) {
                 Ok(Some(found)) => {
                     let Some(name) = found.name.clone() else {
@@ -746,6 +756,7 @@ impl Keeper {
 
     fn show(&mut self, item: &Item) {
         if let Err(trouble) = self.appear(item) {
+            self.memory.hidden.insert(item.id);
             let above = self.path(item.parent);
             if let Some(above) = above {
                 self.put_off(above.join(&item.name), &trouble);
@@ -773,16 +784,15 @@ impl Keeper {
             return Ok(());
         };
         if other {
-            if self.memory.hidden.insert(item.id) {
-                tracing::debug!("something is hidden behind another entry with the same name");
-            }
+            self.memory.hidden.insert(item.id);
             return Ok(());
         }
         match disk::create(&self.shared.at(&above), item, self.files.read_only()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                // Somebody has just put something else there.
-                self.later.insert(above.join(&item.name), Instant::now());
+                // Somebody has just put something else there. Perhaps it is on its way to another place.
+                self.memory.hidden.insert(item.id);
+                self.later.entry(above.join(&item.name)).or_insert_with(|| Instant::now() + GRACE);
                 return Ok(());
             }
             Err(error) => return Err(error.into()),
@@ -804,8 +814,9 @@ impl Keeper {
                 self.show(item);
             }
         }
+        let there: HashSet<_> = items.iter().map(|item| item.id).collect();
         let inside = self.shared.index().children(folder);
-        let gone: Vec<_> = inside.into_iter().filter(|id| !items.iter().any(|item| item.id == *id)).collect();
+        let gone: Vec<_> = inside.into_iter().filter(|id| !there.contains(id)).collect();
         let paths: Vec<_> = gone.into_iter().filter_map(|id| self.path(id)).collect();
         self.go_through(paths);
     }

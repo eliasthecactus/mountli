@@ -54,8 +54,7 @@ fn mountli(data: &Path) -> Command {
 fn look_into(program: u32) {
     let debugger = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe";
     let look = ["-pv", "-p", &program.to_string(), "-c", "~*kn 60;q"].map(str::to_owned);
-    let places = std::env::var("PROGRAMS").unwrap_or_default();
-    match Command::new(debugger).args(["-y", &places]).args(look).stdin(Stdio::null()).output() {
+    match Command::new(debugger).args(look).stdin(Stdio::null()).output() {
         Ok(output) => println!("{}", String::from_utf8_lossy(&output.stdout)),
         Err(error) => println!("    no debugger: {error}"),
     }

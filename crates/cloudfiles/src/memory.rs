@@ -15,8 +15,8 @@ pub struct Memory {
     pub read_only: bool,
     /// The last news that are in the folder.
     pub until: u64,
-    /// What cannot be shown, because something else has its name, perhaps with other capital letters. Nobody may think
-    /// that a person has deleted it.
+    /// What cannot be shown at the moment, for example because something else has its name, perhaps with other capital
+    /// letters. Nobody may think that a person has deleted it.
     pub hidden: BTreeSet<u64>,
 }
 

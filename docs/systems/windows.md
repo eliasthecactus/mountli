@@ -1,8 +1,8 @@
 # Windows
 
-<Status is="works">
+<Status is="partly">
 
-Folders you can write to work, and are tested on a Windows without a person in front of it. There is no installer yet, so you [build Mountli yourself](/guide/try-it).
+Folders you can write to work. They are tested with every change, also with random work on both sides and with crashes, but on a Windows without a person in front of it. This part is younger than the others, so do not trust it with files that exist nowhere else yet. There is no installer, so you [build Mountli yourself](/guide/try-it).
 
 </Status>
 
@@ -24,6 +24,8 @@ Mountli has to run for this. It sits in the tray, also when its window is closed
 - Each location is a folder in `Mountli` in your home folder, not a drive letter. If an old program insists on a letter, `subst M: "%USERPROFILE%\Mountli\Nextcloud"` gives it one.
 - **Big files** are fetched completely before they open, also films. [This is the price](/develop/systems#windows-cloud-files) for copying with every program.
 - **When Mountli is not running,** you can work with everything that is already on your computer. Mountli brings it over at the next start.
+- **What others change** on the server shows up after 15 to 40 seconds.
+- **Names** that Windows does not allow stay on the server and are not shown. If two names differ only in capital letters, you see one of them.
 - **In a location that is read only,** programs get the error “Access is denied” or “Access to the cloud file is denied”.
 - If you **remove a location**, its folder goes as well. Only files that the server does not have yet stay there.
 - The folder must be on a disk with NTFS, which is the case on nearly every computer.

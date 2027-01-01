@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::{
     Error, Expect, Mark, Progress, Result, Source,
-    drive::{Drive, ONEDRIVE, nonsense},
+    drive::{Drive, ONEDRIVE, interrupted, nonsense},
     http::Extra,
     properties::extend,
 };
@@ -87,7 +87,11 @@ impl Drive {
             .header(header::CONTENT_LENGTH, to - from)
             .header(header::CONTENT_RANGE, format!("bytes {from}-{}/{}", to - 1, all.len()))
             .body(all.slice(from..to).into());
-        let answer = self.fetch(request).await?.into_body().to_buffer().await?;
+        let answer = self.fetch(request).await.map_err(|error| match error {
+            Error::Absent => interrupted(),
+            error => error,
+        })?;
+        let answer = answer.into_body().to_buffer().await?;
         serde_json::from_slice(&answer.to_bytes()).map_err(|_| nonsense())
     }
 }

@@ -169,7 +169,8 @@ impl Drive {
             StatusCode::NOT_FOUND => Error::Absent,
             StatusCode::FORBIDDEN => Error::Refused("no permission".to_owned()),
             // The file is shorter than it was.
-            StatusCode::RANGE_NOT_SATISFIABLE => Error::Changed,
+            StatusCode::RANGE_NOT_SATISFIABLE if self.provider == Provider::Dropbox => Error::Changed,
+            StatusCode::RANGE_NOT_SATISFIABLE => interrupted(),
             StatusCode::PRECONDITION_FAILED => Error::Changed,
             StatusCode::INSUFFICIENT_STORAGE => Error::Full,
             StatusCode::CONFLICT if self.provider != Provider::Dropbox => Error::Changed,
@@ -200,6 +201,11 @@ pub fn pieces(content: HttpBody, size: Option<u64>) -> Pieces {
         Ok(Some((piece, (content, left))))
     });
     pieces.boxed()
+}
+
+/// The service has lost the pieces of a big file, or has other ones. This says nothing about the file itself.
+pub fn interrupted() -> Error {
+    Error::Unreachable("the upload was interrupted".to_owned())
 }
 
 pub fn nonsense() -> Error {

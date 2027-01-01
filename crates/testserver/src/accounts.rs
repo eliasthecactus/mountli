@@ -41,6 +41,7 @@ pub(crate) struct Book {
     pub(crate) rival: Option<String>,
     /// A big file that is not complete yet.
     pub(crate) parts: Option<Vec<u8>>,
+    pub(crate) forgetful: bool,
 }
 
 pub struct Accounts {
@@ -78,6 +79,11 @@ impl Accounts {
     /// Somebody else saves this, while the next upload to Dropbox, or of a big file to OneDrive, is on its way.
     pub fn be_faster(&self, text: &str) {
         lock(&self.book).rival = Some(text.to_owned());
+    }
+
+    /// The service forgets the next big file while it is on its way.
+    pub fn forget_upload(&self) {
+        lock(&self.book).forgetful = true;
     }
 
     /// Whether pieces of a big file are still waiting for the rest.

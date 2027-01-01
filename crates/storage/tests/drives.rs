@@ -139,3 +139,22 @@ async fn somebody_saves_while_a_big_file_is_on_its_way() {
         assert_eq!(sent.map(|entry| entry.size), Err(Error::Exists), "{provider:?}");
     }
 }
+
+#[tokio::test]
+async fn a_forgotten_upload_says_nothing_about_the_file() {
+    for (provider, size) in
+        [(Provider::Dropbox, 40 << 20), (Provider::Dropbox, 70 << 20), (Provider::OneDrive, 40 << 20)]
+    {
+        let accounts = Accounts::start().unwrap();
+        let place = storage(&accounts, provider, "");
+        let now = Expect::Same(place.look("/Letter.txt", false).await.unwrap().mark.unwrap());
+        let big = Source::bytes("0123456789abcdef".repeat(size / 16));
+        accounts.forget_upload();
+        let sent = place.replace("/Letter.txt", &now, &big, &Progress::default()).await;
+        assert!(matches!(sent, Err(Error::Unreachable(_))), "{provider:?} {size}: {sent:?}");
+        // It is still the same file. The next attempt is fine, and would wait for a moment without a new connection.
+        let storage = storage(&accounts, provider, "");
+        let sent = storage.replace("/Letter.txt", &now, &big, &Progress::default()).await;
+        assert_eq!(sent.map(|entry| entry.size), Ok(size as u64), "{provider:?} {size}");
+    }
+}

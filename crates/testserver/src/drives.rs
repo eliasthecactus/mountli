@@ -63,6 +63,12 @@ impl Book {
         self.letter.get(version.checked_sub(1)?)
     }
 
+    /// What has arrived of a big file.
+    fn arrived(&mut self) -> Option<Vec<u8>> {
+        let parts = self.parts.take();
+        parts.filter(|_| !std::mem::take(&mut self.forgetful))
+    }
+
     fn save(&mut self, content: &Bytes) {
         self.letter.push(String::from_utf8_lossy(content).into_owned());
     }
@@ -165,7 +171,7 @@ async fn onedrive_piece(State(book): Shared, headers: HeaderMap, body: Bytes) ->
     if let Some(rival) = book.rival.take() {
         book.letter.push(rival);
     }
-    let Some(mut parts) = book.parts.take() else { return nothing() };
+    let Some(mut parts) = book.arrived() else { return nothing() };
     if range != format!("{}-{}", parts.len(), parts.len() + body.len() - 1) {
         return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
     }
@@ -322,11 +328,13 @@ async fn dropbox_big(State(book): Shared, Path(step): Path<String>, headers: Hea
         return Json(json!({ "session_id": "session" })).into_response();
     }
     let cursor = &question["cursor"];
-    let at = book.parts.as_ref().map(Vec::len);
-    if cursor["session_id"] != "session" || at.is_none() || cursor["offset"].as_u64() != at.map(|at| at as u64) {
-        return dropbox_problem("lookup_failed/incorrect_offset/..");
+    let top = if step == "finish" { "lookup_failed/" } else { "" };
+    let Some(mut parts) = book.arrived().filter(|_| cursor["session_id"] == "session") else {
+        return dropbox_problem(&format!("{top}not_found/.."));
+    };
+    if cursor["offset"] != json!(parts.len()) {
+        return dropbox_problem(&format!("{top}incorrect_offset/.."));
     }
-    let mut parts = book.parts.take().unwrap_or_default();
     parts.extend_from_slice(&body);
     if step == "append_v2" {
         book.parts = Some(parts);

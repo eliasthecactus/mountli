@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::{
     Entry, Error, Expect, Mark, Pieces, Progress, Result, Source,
     dal::{WORTH_ASKING, name},
-    drive::{Drive, nonsense, pieces, time},
+    drive::{Drive, interrupted, nonsense, pieces, time},
     http::Extra,
 };
 
@@ -127,8 +127,11 @@ pub fn problem(answer: &[u8]) -> Error {
     let answer: Value = serde_json::from_slice(answer).unwrap_or_default();
     let why = answer["error_summary"].as_str().unwrap_or_default();
     let is = |name: &str| why.split('/').any(|part| part.trim_matches('.').ends_with(name));
-    if is("not_found") {
+    // Everything about the pieces of a big file has another beginning.
+    if is("not_found") && why.starts_with("path") {
         Error::Absent
+    } else if ["not_found", "incorrect_offset", "closed"].into_iter().any(is) {
+        interrupted()
     } else if is("conflict") {
         Error::Changed
     } else if is("insufficient_space") {
@@ -160,7 +163,11 @@ mod tests {
         assert_eq!(problem("path/not_found/.."), Error::Absent);
         assert_eq!(problem("path/conflict/file/..."), Error::Changed);
         assert_eq!(problem("path/team_folder_insufficient_space/"), Error::Full);
-        assert!(matches!(problem("path/too_many_write_operations/."), Error::Unreachable(_)));
+        for later in
+            ["path/too_many_write_operations/.", "not_found/..", "lookup_failed/not_found/", "lookup_failed/closed/"]
+        {
+            assert!(matches!(problem(later), Error::Unreachable(_)), "{later}");
+        }
         for other in ["path/disallowed_name/", "path/no_write_permission/", ""] {
             assert!(matches!(problem(other), Error::Refused(_)), "{other}");
         }

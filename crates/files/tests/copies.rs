@@ -120,6 +120,70 @@ async fn a_part_of_a_file_comes_without_the_rest() {
 }
 
 #[tokio::test]
+async fn a_file_that_somebody_writes_into_is_not_taken() {
+    let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
+    let device = device_with(&server, false, options());
+    let (files, path) = (&device.files, desk.file("half"));
+    let answer = files.add_if(Files::ROOT, "Letter.txt", &path, time(0), || false).await;
+    assert!(matches!(answer, Err(Error::Changed)), "{answer:?}");
+    assert!(files.known(Files::ROOT).unwrap().is_empty());
+
+    // A file that may not be changed is no problem.
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    let letter = files.add_if(Files::ROOT, "Letter.txt", &path, time(0), || true).await.unwrap();
+    let whole = desk.0.path().join("whole");
+    fs::write(&whole, "whole").unwrap();
+    let answer = files.take_if(letter.id, letter.edition, &whole, time(5), || false).await;
+    assert!(matches!(answer, Err(Error::Changed)), "{answer:?}");
+    assert_eq!(files.about(letter.id).unwrap().edition, letter.edition);
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "half")]));
+}
+
+#[tokio::test]
+async fn a_file_is_taken_completely_or_not_at_all() {
+    let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
+    server.control.write("/Letter.txt", "one");
+    let device = device_with(&server, false, options());
+    let files = &device.files;
+    let letter = files.at("/Letter.txt").await.unwrap();
+    // As if Mountli was ended just before its last step.
+    let database = rusqlite::Connection::open(files.dir().join("files.db")).unwrap();
+    database
+        .execute_batch("CREATE TRIGGER crash BEFORE UPDATE OF safe ON item BEGIN SELECT RAISE(ABORT, 'crash'); END")
+        .unwrap();
+    assert!(files.take(letter.id, letter.edition, &desk.file("two"), time(5)).await.is_err());
+    assert_eq!(files.about(letter.id).unwrap(), letter);
+    database.execute_batch("DROP TRIGGER crash").unwrap();
+    files.take(letter.id, letter.edition, &desk.file("two"), time(5)).await.unwrap();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "two")]));
+}
+
+#[tokio::test]
+async fn a_part_is_handed_out_if_it_is_the_right_version() {
+    let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
+    server.control.write("/Letter.txt", "one two");
+    let device = device_with(&server, false, options());
+    let files = &device.files;
+    let letter = files.at("/Letter.txt").await.unwrap();
+    let read = async |edition| {
+        let mut text = Vec::new();
+        let answer = files.hand_out(letter.id, edition, 4..7, |piece| {
+            text.extend_from_slice(piece);
+            Ok(())
+        });
+        answer.await.map(|()| String::from_utf8(text).unwrap())
+    };
+    assert_eq!(read(letter.edition).await.unwrap(), "two");
+    let new = files.take(letter.id, letter.edition, &desk.file("and three"), time(0)).await.unwrap();
+    assert!(matches!(read(letter.edition).await, Err(Error::Changed)));
+    assert_eq!(read(new.edition).await.unwrap(), "thr");
+}
+
+#[tokio::test]
 async fn a_newer_version_is_noticed_while_reading() {
     let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
     server.control.write("/Letter.txt", "one");

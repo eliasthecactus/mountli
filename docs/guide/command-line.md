@@ -70,7 +70,7 @@ Opens Mountli in a browser on this computer, and shows the folders like `run`. I
 
 ## `mountli mount` {#mount}
 
-Shows a WebDAV server as a folder without adding it as a location. Only on Linux and Windows. It stays until you press Ctrl+C.
+Shows a WebDAV server as a folder without adding it as a location. Only on Linux and Windows. What you change in the folder goes to the server. It stays until you press Ctrl+C.
 
 ```
 mountli mount https://cloud.example.ch/remote.php/dav/files/anna ~/Cloud --user anna

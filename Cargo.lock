@@ -3237,6 +3237,7 @@ name = "mountli-cloudfiles"
 version = "0.1.0"
 dependencies = [
  "cloud-filter",
+ "mountli-files",
  "mountli-storage",
  "tokio",
  "tracing",
@@ -3344,6 +3345,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "mountli-apple",
+ "mountli-cloudfiles",
  "mountli-engine",
  "mountli-files",
  "mountli-fuse",

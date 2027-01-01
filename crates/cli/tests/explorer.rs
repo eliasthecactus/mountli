@@ -1,0 +1,584 @@
+//! The folders of Mountli on Windows, with the real program, the real folder, and what ordinary programs do with it.
+#![cfg(windows)]
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    os::windows::fs::{FileExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use mountli_testserver::{
+    TestServer,
+    content::{self, BIG, BIG_SIZE, MANY, MANY_COUNT, ODD},
+};
+use tempfile::TempDir;
+
+const NAME: &str = "Work";
+
+/// One location, its folder, and its server.
+struct Windows {
+    program: Option<Child>,
+    folder: PathBuf,
+    server: TestServer,
+    data: TempDir,
+    _done: mpsc::Sender<()>,
+    _alone: MutexGuard<'static, ()>,
+}
+
+fn soon(what: &str, seconds: u64, fits: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !fits() {
+        assert!(start.elapsed() < Duration::from_secs(seconds), "after {seconds} s still not: {what}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    println!("    {what}: {:.1} s", start.elapsed().as_secs_f64());
+}
+
+fn mountli(data: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mountli"));
+    command.env("MOUNTLI_DIR", data.join("Data"));
+    command.env("MOUNTLI_KEY_FILE", data.join("key"));
+    command.env("MOUNTLI_FOLDERS", data.join("Mountli"));
+    command.env("MOUNTLI_PASSWORD", "");
+    command
+}
+
+impl Windows {
+    fn new(server: TestServer) -> Self {
+        Self::with(server, &[])
+    }
+
+    fn with(server: TestServer, options: &[&str]) -> Self {
+        static ALONE: Mutex<()> = Mutex::new(());
+        const LONGEST: Duration = Duration::from_secs(240);
+        let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let data = tempfile::tempdir().unwrap();
+        // If the system itself hangs, not even a panic gets through. Then the whole run ends instead of waiting.
+        let name = thread::current().name().unwrap_or_default().to_owned();
+        let (done, waiting) = mpsc::channel::<()>();
+        thread::spawn(move || {
+            if waiting.recv_timeout(LONGEST) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("{name} hangs for more than {LONGEST:?}");
+                std::process::abort();
+            }
+        });
+        let address = format!("address={}", server.address());
+        let added = mountli(data.path()).args(["add", NAME, "webdav", &address]).args(options).output().unwrap();
+        assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+        let mut windows = Self { program: None, folder: PathBuf::new(), server, data, _done: done, _alone: alone };
+        windows.start();
+        windows
+    }
+
+    fn start(&mut self) {
+        let mut program = mountli(self.data.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(program.stdout.take().unwrap()).lines().map(|line| line.unwrap());
+        let start = format!("{NAME}: ");
+        let folder = lines.by_ref().find_map(|line| line.strip_prefix(&start).map(PathBuf::from));
+        self.program = Some(program);
+        self.folder = folder.expect("the folder is not there");
+        assert!(lines.any(|line| line.starts_with("1 folders are there")));
+    }
+
+    /// Ends the program without giving it a chance to clean up, like a crash.
+    fn stop(&mut self) {
+        let mut program = self.program.take().unwrap();
+        program.kill().unwrap();
+        program.wait().unwrap();
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.folder.join(path.trim_start_matches('/').replace('/', "\\"))
+    }
+
+    /// Reads a file that has to be there.
+    fn has(&self, path: &str, text: &str) {
+        assert_eq!(fs::read_to_string(self.at(path)).unwrap(), text, "{path}");
+    }
+
+    fn there(&self, path: &str, text: &str) -> bool {
+        self.server.control.read(path).is_some_and(|content| content == text)
+    }
+
+    fn reads(&self, path: &str, text: &str) -> bool {
+        fs::read_to_string(self.at(path)).is_ok_and(|found| found == text)
+    }
+
+    /// Every file on the server with its text.
+    fn texts(&self) -> BTreeMap<String, String> {
+        let all = self.server.control.all().into_iter();
+        all.filter_map(|(path, text)| Some((path, String::from_utf8(text?.to_vec()).unwrap()))).collect()
+    }
+
+    fn names(&self, path: &str) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(self.at(path))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Windows {
+    fn drop(&mut self) {
+        if let Some(mut program) = self.program.take() {
+            let _ = program.kill();
+            let _ = program.wait();
+        }
+        let removed = mountli(self.data.path()).args(["remove", NAME, "--force"]).output().unwrap();
+        println!("    removed: {}", String::from_utf8_lossy(&removed.stderr).trim());
+    }
+}
+
+/// What Explorer does for "Always keep on this device" and "Free up space".
+fn attrib(options: &[&str], path: &Path) {
+    let output = Command::new("attrib").args(options).arg(path).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// How much space a file takes on the disk.
+fn space(path: &Path) -> u64 {
+    let script = r#"
+        Add-Type -Name Disk -Namespace Win -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+            public static extern uint GetCompressedFileSizeW(string name, out uint high);'
+        $high = 0
+        $low = [Win.Disk]::GetCompressedFileSizeW($env:FILE, [ref] $high)
+        [uint64] $high * 4294967296 + $low"#;
+    let output =
+        Command::new("powershell").args(["-NoProfile", "-Command", script]).env("FILE", path).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    text.parse().unwrap_or_else(|_| panic!("{output:?}"))
+}
+
+#[test]
+fn what_programs_do_arrives_on_the_server() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "one");
+    server.control.create_folder("/Plans");
+    server.control.write("/Plans/Old.txt", "old");
+    let windows = Windows::new(server);
+    windows.has("Letter.txt", "one");
+
+    fs::write(windows.at("New.txt"), "new").unwrap();
+    soon("a new file is on the server", 20, || windows.there("/New.txt", "new"));
+    fs::write(windows.at("Letter.txt"), "second").unwrap();
+    soon("a change is on the server", 20, || windows.there("/Letter.txt", "second"));
+    File::options().append(true).open(windows.at("New.txt")).unwrap().write_all(b" and more").unwrap();
+    soon("an addition is on the server", 20, || windows.there("/New.txt", "new and more"));
+
+    fs::create_dir_all(windows.at("Work/2027")).unwrap();
+    fs::rename(windows.at("New.txt"), windows.at("Work/2027/Moved.txt")).unwrap();
+    soon("a file moves", 20, || windows.there("/Work/2027/Moved.txt", "new and more"));
+    fs::rename(windows.at("Plans"), windows.at("Work/Plans")).unwrap();
+    soon("a folder moves", 20, || windows.there("/Work/Plans/Old.txt", "old"));
+    windows.has("Work/Plans/Old.txt", "old");
+    fs::rename(windows.at("Letter.txt"), windows.at("LETTER.txt")).unwrap();
+    soon("only the size of the letters changes", 20, || windows.there("/LETTER.txt", "second"));
+    fs::remove_file(windows.at("LETTER.txt")).unwrap();
+    soon("a file is deleted", 20, || windows.server.control.read("/LETTER.txt").is_none());
+    fs::remove_dir_all(windows.at("Work")).unwrap();
+    soon("nothing is left", 30, || windows.server.control.all().is_empty());
+}
+
+#[test]
+fn saving_as_programs_do_is_one_new_version() {
+    let server = TestServer::empty().unwrap();
+    for name in ["Plain.txt", "Renamed.txt", "Replaced.txt", "Backup.txt", "Slow.txt", "Unread.txt"] {
+        server.control.write(&format!("/{name}"), "one");
+    }
+    let windows = Windows::new(server);
+    for name in ["Plain.txt", "Renamed.txt", "Replaced.txt", "Backup.txt", "Slow.txt"] {
+        windows.has(name, "one");
+    }
+
+    // Most write next to it, and then take its place.
+    fs::write(windows.at("Renamed.tmp"), "two").unwrap();
+    fs::rename(windows.at("Renamed.tmp"), windows.at("Renamed.txt")).unwrap();
+    soon("a file takes the place of another", 20, || windows.there("/Renamed.txt", "two"));
+
+    // Word and Notepad++ use ReplaceFile, some with a copy of the old version.
+    fs::write(windows.at("Replaced.tmp"), "two").unwrap();
+    let script = "[IO.File]::Replace($env:NEW, $env:OLD, [NullString]::Value)";
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", script])
+        .env("NEW", windows.at("Replaced.tmp"))
+        .env("OLD", windows.at("Replaced.txt"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    soon("a file is replaced", 20, || windows.there("/Replaced.txt", "two"));
+
+    // Some move the old version away first.
+    fs::rename(windows.at("Backup.txt"), windows.at("Backup.txt.bak")).unwrap();
+    fs::write(windows.at("Backup.txt"), "two").unwrap();
+    fs::remove_file(windows.at("Backup.txt.bak")).unwrap();
+    soon("a file with a backup is saved", 20, || windows.there("/Backup.txt", "two"));
+
+    // A file is not sent before the program has closed it.
+    let mut slow = File::create(windows.at("Slow.txt")).unwrap();
+    for part in ["a ", "long ", "story"] {
+        slow.write_all(part.as_bytes()).unwrap();
+        slow.flush().unwrap();
+        thread::sleep(Duration::from_secs(2));
+    }
+    assert!(windows.there("/Slow.txt", "one"));
+    drop(slow);
+    soon("a slow file is saved", 20, || windows.there("/Slow.txt", "a long story"));
+
+    // Nobody has read it here before.
+    fs::write(windows.at("Unread.txt"), "without a look").unwrap();
+    soon("a file that nobody has read is replaced", 20, || windows.there("/Unread.txt", "without a look"));
+
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(windows.texts().len(), 6, "{:?}", windows.texts());
+    // One for each of the five, and nothing else.
+    let changed = windows.server.control.changed();
+    assert_eq!(changed.iter().filter(|request| request.starts_with("PUT")).count(), 5, "{changed:?}");
+    assert!(!changed.iter().any(|request| request.contains(".tmp")));
+    assert_eq!(windows.names("").len(), 6, "{:?}", windows.names(""));
+}
+
+#[test]
+fn what_others_do_appears_and_nobody_loses_anything() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Folder");
+    for (path, text) in [("/Letter.txt", "one"), ("/Gone.txt", "gone"), ("/Folder/Deep.txt", "deep")] {
+        server.control.write(path, text);
+    }
+    server.control.create_folder("/Empty");
+    let windows = Windows::new(server);
+    windows.has("Letter.txt", "one");
+    windows.has("Folder/Deep.txt", "deep");
+    windows.server.control.write("/Letter.txt", "from elsewhere");
+    windows.server.control.write("/New.txt", "new");
+    windows.server.control.remove("/Gone.txt");
+    windows.server.control.rename("/Folder", "/Other folder");
+    soon("the changes of others appear", 45, || {
+        windows.reads("New.txt", "new")
+            && !windows.at("Gone.txt").exists()
+            && windows.reads("Letter.txt", "from elsewhere")
+            && windows.reads("Other folder/Deep.txt", "deep")
+            && !windows.at("Folder").exists()
+    });
+
+    // Both change the same file at the same time.
+    windows.server.control.write("/Letter.txt", "theirs, and longer");
+    fs::write(windows.at("Letter.txt"), "mine").unwrap();
+    soon("both versions are on the server", 30, || {
+        let texts = windows.texts();
+        texts.values().any(|text| text == "theirs, and longer") && texts.values().any(|text| text == "mine")
+    });
+    soon("both versions are in the folder", 45, || {
+        let all = fs::read_dir(&windows.folder).unwrap().flatten();
+        let texts: Vec<_> = all.filter_map(|entry| fs::read_to_string(entry.path()).ok()).collect();
+        texts.iter().any(|text| text == "mine") && texts.iter().any(|text| text == "theirs, and longer")
+    });
+    assert_eq!(windows.texts()["/Letter.txt"], "theirs, and longer");
+    assert!(windows.reads("Letter.txt", "theirs, and longer"), "{:?}", windows.names(""));
+
+    // One deletes what the other changes.
+    windows.server.control.remove("/New.txt");
+    fs::write(windows.at("New.txt"), "still wanted").unwrap();
+    soon("a change is worth more than a deletion", 30, || windows.there("/New.txt", "still wanted"));
+}
+
+#[test]
+fn a_change_without_the_app_or_the_server_is_sent_later() {
+    let server = TestServer::empty().unwrap();
+    for name in ["Letter", "Old name", "Old", "Same", "Changed there", "Gone there"] {
+        server.control.write(&format!("/{name}.txt"), "one");
+    }
+    server.control.create_folder("/Folder");
+    server.control.write("/Folder/Inside.txt", "inside");
+    let mut windows = Windows::new(server);
+    for name in windows.names("") {
+        assert!(name == "Folder" || windows.reads(&name, "one"), "{name}");
+    }
+    windows.has("Folder/Inside.txt", "inside");
+    windows.server.control.fall_silent();
+    fs::write(windows.at("Letter.txt"), "without the server").unwrap();
+    thread::sleep(Duration::from_secs(3));
+    windows.has("Letter.txt", "without the server");
+    windows.server.control.come_back();
+    soon("the server has it", 40, || windows.there("/Letter.txt", "without the server"));
+    thread::sleep(Duration::from_secs(2));
+
+    windows.stop();
+    windows.has("Letter.txt", "without the server");
+    fs::write(windows.at("Letter.txt"), "without the app").unwrap();
+    fs::write(windows.at("New.txt"), "new").unwrap();
+    fs::create_dir(windows.at("New folder")).unwrap();
+    fs::write(windows.at("New folder/A.txt"), "a").unwrap();
+    fs::rename(windows.at("Old name.txt"), windows.at("New folder/New name.txt")).unwrap();
+    fs::remove_file(windows.at("Old.txt")).unwrap();
+    fs::rename(windows.at("Folder"), windows.at("Renamed folder")).unwrap();
+    fs::write(windows.at("Same.tmp"), "two").unwrap();
+    fs::rename(windows.at("Same.tmp"), windows.at("Same.txt")).unwrap();
+    windows.server.control.write("/Changed there.txt", "two");
+    windows.server.control.write("/New there.txt", "new there");
+    windows.server.control.remove("/Gone there.txt");
+    thread::sleep(Duration::from_secs(2));
+    assert!(!windows.there("/Letter.txt", "without the app"));
+    windows.start();
+    let expected: BTreeMap<String, String> = [
+        ("/Changed there.txt", "two"),
+        ("/Letter.txt", "without the app"),
+        ("/New folder/A.txt", "a"),
+        ("/New folder/New name.txt", "one"),
+        ("/New there.txt", "new there"),
+        ("/New.txt", "new"),
+        ("/Renamed folder/Inside.txt", "inside"),
+        ("/Same.txt", "two"),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_owned(), text.to_owned()))
+    .collect();
+    let start = Instant::now();
+    while windows.texts() != expected {
+        assert!(start.elapsed() < Duration::from_secs(40), "{:#?}", windows.texts());
+        thread::sleep(Duration::from_millis(50));
+    }
+    println!("    the server has everything: {:.1} s", start.elapsed().as_secs_f64());
+    soon("the folder is the same", 40, || {
+        expected.iter().all(|(path, text)| windows.reads(path, text)) && windows.names("").len() == 7
+    });
+}
+
+#[test]
+fn big_files_come_and_go() {
+    let windows = Windows::new(TestServer::local().unwrap());
+    let start = Instant::now();
+    assert_eq!(fs::read_dir(windows.at(MANY)).unwrap().count(), MANY_COUNT);
+    println!("    {MANY_COUNT} files: {} ms", start.elapsed().as_millis());
+
+    let (film, odd) = (windows.at(BIG), windows.at(ODD));
+    assert_eq!(space(&film), 0);
+    let (mut piece, mut expected) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    let (start, mut file, mut at) = (Instant::now(), File::open(&film).unwrap(), 0);
+    loop {
+        let count = file.read(&mut piece).unwrap();
+        if count == 0 {
+            break;
+        }
+        content::fill(BIG, at, &mut expected[..count]);
+        assert!(piece[..count] == expected[..count], "wrong at {at}");
+        at += count as u64;
+    }
+    assert_eq!(at, BIG_SIZE);
+    println!("    1 GB: {:.1} s", start.elapsed().as_secs_f64());
+    drop(file);
+    thread::sleep(Duration::from_secs(1));
+    assert!(space(&film) >= BIG_SIZE);
+
+    // As Explorer does it, when somebody wants to have the space or the file.
+    attrib(&["-P", "+U"], &film);
+    soon("the space is free", 30, || space(&film) == 0);
+    assert_eq!(space(&odd), 0);
+    attrib(&["-U", "+P"], &odd);
+    soon("a kept file is here", 30, || space(&odd) > 0);
+    attrib(&["-U", "+P"], &windows.at("Notes"));
+    windows.server.control.fall_silent();
+    assert!(!fs::read(&odd).unwrap().is_empty());
+    let start = Instant::now();
+    let answer = File::open(&film).and_then(|file| file.seek_read(&mut piece, 0));
+    println!("    without the server: {answer:?} after {:.1} s", start.elapsed().as_secs_f64());
+    assert!(answer.is_err() && start.elapsed() < Duration::from_secs(60));
+    windows.server.control.come_back();
+}
+
+#[test]
+fn a_name_that_exists_twice_for_windows_is_not_lost() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "big");
+    server.control.write("/letter.txt", "small");
+    server.control.write("/What?.txt", "why");
+    let mut windows = Windows::new(server);
+    let all = windows.names("");
+    assert_eq!(all.len(), 1, "{all:?}");
+    let shown = all.into_iter().next().unwrap();
+    thread::sleep(Duration::from_secs(2));
+    windows.stop();
+    fs::remove_file(windows.at(&shown)).unwrap();
+    windows.start();
+    soon("the one that was there is deleted", 20, || !windows.texts().contains_key(&format!("/{shown}")));
+    soon("the other one appears", 20, || windows.names("").len() == 1);
+    assert_ne!(windows.names(""), [shown]);
+    assert_eq!(windows.texts().len(), 2, "{:?}", windows.texts());
+}
+
+#[test]
+fn many_new_files_arrive() {
+    const COUNT: usize = 600;
+    let server = TestServer::empty().unwrap();
+    for folder in ["/Old", "/Old/Deep", "/Old/Deep/Deeper"] {
+        server.control.create_folder(folder);
+        server.control.write(&format!("{folder}/Letter.txt"), "one");
+    }
+    let windows = Windows::new(server);
+    assert_eq!(windows.names(""), ["Old"]);
+    thread::sleep(Duration::from_secs(1));
+    let listed = windows.server.control.listed();
+    fs::create_dir(windows.at("New")).unwrap();
+    for number in 0..COUNT {
+        fs::write(windows.at(&format!("New/A file with a rather long name {number}.txt")), number.to_string()).unwrap();
+    }
+    soon("all of them are on the server", 100, || {
+        let all = windows.server.control.all();
+        all.iter().filter(|(path, text)| path.starts_with("/New/") && text.is_some()).count() == COUNT
+    });
+    println!("    folders listed in the meantime: {}", windows.server.control.listed() - listed);
+    for (path, text) in windows.texts().iter().filter(|(path, _)| path.starts_with("/New/")) {
+        assert!(path.ends_with(&format!(" {text}.txt")), "{path}: {text}");
+    }
+    windows.has("Old/Deep/Deeper/Letter.txt", "one");
+}
+
+#[test]
+fn a_big_file_goes_to_the_server() {
+    let windows = Windows::new(TestServer::empty().unwrap());
+    let (start, mut piece) = (Instant::now(), vec![0; 1 << 20]);
+    let mut file = File::create(windows.at("Film.mov")).unwrap();
+    for number in 0..256_u64 {
+        content::fill(BIG, number << 20, &mut piece);
+        file.write_all(&piece).unwrap();
+    }
+    drop(file);
+    println!("    256 MB written: {} ms", start.elapsed().as_millis());
+    soon("256 MB are on the server", 60, || windows.server.control.all().contains_key("/Film.mov"));
+    let content = windows.server.control.read("/Film.mov").unwrap();
+    assert!(content.len() == 256 << 20 && content.ends_with(&piece));
+}
+
+#[test]
+fn an_upload_survives_a_crash() {
+    let mut windows = Windows::new(TestServer::empty().unwrap());
+    const MEGABYTES: u64 = 192;
+    // At different moments: while Mountli takes the file over, before the upload, in the middle of it, and afterwards.
+    for (round, wait) in [150_u64, 700, 2_000, 2_300, 2_700, 4_000].into_iter().enumerate() {
+        let (first, mut content) = (round as u64 * 7, vec![0; (MEGABYTES << 20) as usize]);
+        content::fill(BIG, first << 20, &mut content);
+        fs::write(windows.at("Film.mov"), &content).unwrap();
+        thread::sleep(Duration::from_millis(wait));
+        windows.stop();
+        let arrived = windows.server.control.read("/Film.mov").is_some_and(|found| found == content);
+        windows.start();
+        println!("    round {round}: killed after {wait} ms, arrived before: {arrived}");
+        soon("the whole file is on the server", 60, || {
+            windows.server.control.read("/Film.mov").is_some_and(|found| found == content)
+        });
+        assert_eq!(windows.server.control.all().len(), 1, "{:?}", windows.server.control.all().keys());
+        assert_eq!(windows.names(""), ["Film.mov"]);
+        assert!(fs::read(windows.at("Film.mov")).unwrap() == content);
+    }
+}
+
+#[test]
+fn a_location_that_is_read_only_stays_as_it_is() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "one");
+    server.control.create_folder("/Folder");
+    server.control.write("/Folder/Other.txt", "other");
+    let windows = Windows::with(server, &["--read-only"]);
+    windows.has("Letter.txt", "one");
+    windows.has("Folder/Other.txt", "other");
+    let letter = windows.at("Letter.txt");
+    let answers = [
+        ("write", fs::write(&letter, "two")),
+        ("append", File::options().append(true).open(&letter).map(drop)),
+        ("delete", fs::remove_file(&letter)),
+        ("rename", fs::rename(&letter, windows.at("Other.txt"))),
+        ("move away", fs::rename(&letter, windows.data.path().join("Letter.txt"))),
+        ("delete a folder", fs::remove_dir_all(windows.at("Folder"))),
+        ("create a file", fs::write(windows.at("New.txt"), "new")),
+        ("create a folder", fs::create_dir(windows.at("New folder"))),
+        ("create a file in a folder", fs::write(windows.at("Folder/New.txt"), "new")),
+    ];
+    for (what, answer) in &answers {
+        println!("    {what}: {answer:?}");
+    }
+    thread::sleep(Duration::from_secs(4));
+    assert!(windows.server.control.changed().is_empty(), "{:?}", windows.server.control.changed());
+    windows.has("Letter.txt", "one");
+    windows.has("Folder/Other.txt", "other");
+    // "Access to the cloud file is denied." This is what a cloud program can say when something should be deleted.
+    const ERROR_CLOUD_FILE_ACCESS_DENIED: i32 = 395;
+    for (what, answer) in answers {
+        let error = answer.expect_err(what);
+        let denied = error.kind() == ErrorKind::PermissionDenied;
+        assert!(denied || error.raw_os_error() == Some(ERROR_CLOUD_FILE_ACCESS_DENIED), "{what}: {error:?}");
+    }
+    // What others change still arrives.
+    windows.server.control.write("/Letter.txt", "two");
+    soon("a change arrives", 45, || windows.reads("Letter.txt", "two"));
+}
+
+#[test]
+fn what_leaves_the_folder_keeps_its_content() {
+    let server = TestServer::empty().unwrap();
+    for name in ["Read", "Unread", "Back"] {
+        server.control.write(&format!("/{name}.txt"), name);
+    }
+    let windows = Windows::new(server);
+    windows.has("Read.txt", "Read");
+    windows.has("Back.txt", "Back");
+    let outside = |name: &str| windows.data.path().join(name);
+    for name in ["Read.txt", "Unread.txt", "Back.txt"] {
+        let moved = fs::rename(windows.at(name), outside(name));
+        println!("    {name} moves out: {moved:?}");
+    }
+    assert_eq!(fs::read_to_string(outside("Read.txt")).unwrap(), "Read");
+    soon("they are deleted on the server", 20, || windows.texts().is_empty());
+    let unread = fs::read_to_string(outside("Unread.txt"));
+    println!("    the one that nobody has read: {unread:?}");
+    assert_eq!(unread.unwrap(), "Unread");
+    fs::rename(outside("Back.txt"), windows.at("Back.txt")).unwrap();
+    soon("one comes back", 20, || windows.there("/Back.txt", "Back"));
+    windows.has("Back.txt", "Back");
+}
+
+#[test]
+fn a_file_in_use_waits() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "one");
+    let windows = Windows::new(server);
+    windows.has("Letter.txt", "one");
+    // As long as somebody reads, nobody may take the old content away.
+    const SHARE_READ: u32 = 1;
+    let open = File::options().read(true).share_mode(SHARE_READ).open(windows.at("Letter.txt")).unwrap();
+    windows.server.control.write("/Letter.txt", "from elsewhere");
+    thread::sleep(Duration::from_secs(8));
+    let mut text = [0; 3];
+    open.seek_read(&mut text, 0).unwrap();
+    assert_eq!(&text, b"one");
+    drop(open);
+    soon("the new version is there afterwards", 45, || windows.reads("Letter.txt", "from elsewhere"));
+}
+
+#[test]
+fn a_removed_location_leaves_nothing_behind() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "one");
+    server.control.create_folder("/Folder");
+    server.control.write("/Folder/Other.txt", "other");
+    let mut windows = Windows::new(server);
+    windows.has("Letter.txt", "one");
+    windows.has("Folder/Other.txt", "other");
+    windows.stop();
+    let removed = mountli(windows.data.path()).args(["remove", NAME]).output().unwrap();
+    assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
+    // The program that shows the folders cleans up.
+    let mut program = mountli(windows.data.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
+    let first = BufReader::new(program.stdout.take().unwrap()).lines().next().unwrap().unwrap();
+    windows.program = Some(program);
+    assert!(first.starts_with("0 folders are there"), "{first}");
+    assert!(!windows.folder.exists(), "{:?}", windows.names(""));
+    assert_eq!(windows.texts().len(), 2);
+}

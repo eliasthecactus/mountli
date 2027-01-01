@@ -215,16 +215,17 @@ impl Keeper {
         self.shared.index().path(id)
     }
 
-    /// The file with the number of the last news, and with the number of the folder that it belongs to.
+    /// The file with the number of the folder, whether it was read only, and the number of the last news in it.
     fn memory(&self) -> PathBuf {
         self.files.dir().join(MEMORY)
     }
 
-    fn recall(&self) -> Option<u64> {
+    fn recall(&self) -> Option<(bool, u64)> {
         let text = fs::read_to_string(self.memory()).ok()?;
-        let (folder, until) = text.split_once(' ')?;
+        let mut parts = text.split(' ').map(|part| part.parse::<u64>().ok());
+        let (folder, read_only, until) = (parts.next()??, parts.next()??, parts.next()??);
         let now = disk::number(&self.shared.root).ok()??;
-        (folder.parse() == Ok(now)).then(|| until.parse().ok())?
+        (folder == now).then_some((read_only == 1, until))
     }
 
     /// Only as long as nothing is left to do. Otherwise it stays in doubt, and the next start looks at it again.
@@ -235,7 +236,10 @@ impl Keeper {
         let Ok(Some(folder)) = disk::number(&self.shared.root) else { return };
         let (path, until) = (self.memory(), self.until);
         let new = path.with_extension("new");
-        if fs::write(&new, format!("{folder} {until}")).and_then(|()| fs::rename(&new, &path)).is_ok() {
+        if fs::write(&new, format!("{folder} {} {until}", u8::from(self.files.read_only())))
+            .and_then(|()| fs::rename(&new, &path))
+            .is_ok()
+        {
             self.saved = Some(until);
         }
     }
@@ -468,6 +472,15 @@ impl Keeper {
             self.shared.index().remove(item.id);
             return Ok(false);
         };
+        if self.files.read_only() {
+            // Not even Mountli can move something into such a folder. It can only make it again.
+            if !self.sweep(&entry.path, &entry.found, &|_| true)? {
+                return Err(Trouble::Busy);
+            }
+            self.shared.index().remove(item.id);
+            self.appear(item)?;
+            return Ok(false);
+        }
         let path = above.join(&item.name);
         let to = self.shared.at(&path);
         let same = path.to_string_lossy().to_lowercase() == entry.path.to_string_lossy().to_lowercase();
@@ -869,7 +882,11 @@ impl Keeper {
     /// Finds out what happened while Mountli was not running.
     fn catch_up(&mut self) -> Result<()> {
         let start = Instant::now();
-        let known = self.recall();
+        let (before, known) = self.recall().unzip();
+        let read_only = self.files.read_only();
+        if before != Some(read_only) && (read_only || before.is_some()) {
+            disk::close(&self.shared.root, read_only)?;
+        }
         let latest = self.files.latest()?;
         let root = disk::look(&self.shared.root)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         if root.whole {
@@ -882,6 +899,9 @@ impl Keeper {
             count += 1;
             occupied.insert((entry.parent, entry.name.to_lowercase()));
             let Some(note) = &entry.found.note else { return };
+            if before.is_some_and(|before| before != read_only) && !entry.found.folder {
+                let _ = disk::protect(&shared.at(&entry.path), read_only);
+            }
             // Mountli knew already that this one is gone. Somebody has brought it back.
             let back = matches!(files.there(note.id), Err(Error::Absent))
                 && news.as_ref().is_none_or(|news| !news.contains(&note.id));

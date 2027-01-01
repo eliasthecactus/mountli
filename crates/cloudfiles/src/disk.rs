@@ -3,8 +3,12 @@
 use std::{
     fs::{self, File},
     io,
-    os::windows::fs::{MetadataExt, OpenOptionsExt},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::CommandExt,
+    },
     path::Path,
+    process::{Command, Stdio},
     time::SystemTime,
 };
 
@@ -267,17 +271,39 @@ pub fn complete(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether programs may write into this file.
+pub fn protect(path: &Path, read_only: bool) -> io::Result<()> {
+    let mut permissions = fs::symlink_metadata(path)?.permissions();
+    if permissions.readonly() == read_only {
+        return Ok(());
+    }
+    permissions.set_readonly(read_only);
+    fs::set_permissions(path, permissions)
+}
+
+/// Whether programs may put something into this folder, and into all folders in it. Mountli can still do it, as Windows
+/// lets a cloud program in if it may change the rights.
+pub fn close(folder: &Path, closed: bool) -> io::Result<()> {
+    const EVERYBODY: &str = "*S-1-1-0";
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut command = Command::new(Path::new(&system).join(r"System32\icacls.exe"));
+    command.arg(folder);
+    if closed {
+        // No new files and no new folders, here and in all folders below.
+        command.args(["/deny", &format!("{EVERYBODY}:(CI)(WD,AD)")]);
+    } else {
+        command.args(["/remove:d", EVERYBODY]);
+    }
+    let output = command.creation_flags(NO_WINDOW).stdin(Stdio::null()).output()?;
+    if output.status.success() { Ok(()) } else { Err(io::Error::other("the rights of the folder cannot be changed")) }
+}
+
 /// Deletes a file, also one that may not be changed.
 pub fn delete(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let mut permissions = fs::symlink_metadata(path)?.permissions();
-            if !permissions.readonly() {
-                return Err(error);
-            }
-            #[expect(clippy::permissions_set_readonly_false, reason = "Windows has only this one attribute")]
-            permissions.set_readonly(false);
-            fs::set_permissions(path, permissions)?;
+            protect(path, false)?;
             fs::remove_file(path)
         }
         answer => answer,

@@ -17,7 +17,7 @@ The interface, the web client and the command line use the engine through one fu
 | `location.test` | `{ "form": Form, "id": "…" }` | Asks the server whether it works, and changes nothing. `id` only for a location that exists. |
 | `vault.create` | `{ "form": Form, "id": "…" }` | Makes an [encrypted folder](#encrypted-folders) out of an empty one. `id` as above. |
 | `location.add` | `{ "form": Form }` | Adds a location |
-| `location.change` | `{ "id": "…", "form": Form }` | Changes a location |
+| `location.change` | `{ "id": "…", "form": Form }` | Changes a location. With another folder or bucket it starts from the beginning, and is refused with `waiting` as long as changes for the old one are on their way. |
 | `location.remove` | `{ "id": "…", "force": false }` | Removes a location. With changes that wait, only with `force`. |
 | `location.pause` | `{ "id": "…", "paused": true }` | Disconnects or connects |
 | `location.retry` | `{ "id": "…" }` | Tries again now |
@@ -126,7 +126,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
   "paused": false,
   "problem": null,
   "place": "sending",
-  "waiting": { "files": 2, "bytes": 214000000 },
+  "waiting": { "changes": 2, "bytes": 214000000 },
   "conflicts": [{ "id": 12, "mine": "Plan (from this device, 1 Jan).dwg", "other": "Plan.dwg", "at": 1798761600 }],
   "refused": [{ "name": "Film.mov", "reason": "The storage is full." }],
   "deletions": 0,
@@ -176,7 +176,7 @@ The engine sends facts, never sentences. The words are in the interface, in one 
 | `unknown` | There is no location or file like this |
 | `vault` | The logins cannot be opened |
 | `system` | The system cannot show the folder |
-| `waiting` | Some changes are not on the server yet |
+| `waiting` | Some changes are not on the server yet. Also new names, new folders and deletions count. |
 | `login` | The server does not accept the login |
 | `address` | The address or another entry of the form is wrong |
 | `fingerprint` | The server shows an unknown key. `detail` has it, and a form that contains it accepts it |

@@ -106,7 +106,7 @@ async fn work_goes_on_without_a_network() {
     device.write("/New/Note.txt", "a note").await.unwrap();
     assert_eq!(device.read("/New/Note.txt").await.unwrap(), "a note");
     let status = device.files.status().unwrap();
-    assert_eq!((status.waiting_files, status.waiting_bytes), (2, 26));
+    assert_eq!((status.waiting_changes, status.waiting_bytes), (3, 26));
     let device = device.restart().await;
     assert_eq!(device.read("/Letter.txt").await.unwrap(), "changed on the train");
     server.control.come_back();
@@ -308,7 +308,7 @@ async fn a_full_server_is_named_and_tried_again() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let status = device.files.status().unwrap();
     assert_eq!(status.problems, [("/Letter.txt".to_owned(), "The storage is full.".to_owned())]);
-    assert_eq!((status.link, status.waiting_files), (Link::Online, 1));
+    assert_eq!((status.link, status.waiting_changes), (Link::Online, 1));
     device.finish().await;
     assert_eq!(on_server(&server), texts(&[("/Letter.txt", "one")]));
     assert!(device.files.status().unwrap().problems.is_empty());
@@ -347,6 +347,39 @@ async fn what_programs_write_for_themselves_stays_here() {
     device.finish().await;
     assert_eq!(on_server(&server), texts(&[("/Letter.docx", "the letter")]));
     assert_eq!(device.names("/").await, [".DS_Store", ".Letter.txt.swp", "Letter.docx"]);
+}
+
+#[tokio::test]
+async fn whatever_the_server_does_not_know_is_counted() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Old");
+    for name in ["/Old/a.txt", "/b.txt", "/c.txt", "/d.txt"] {
+        server.control.write(name, "text");
+    }
+    let device = device(&server);
+    for folder in ["/", "/Old"] {
+        device.names(folder).await;
+    }
+    device.read("/b.txt").await.unwrap();
+    server.control.fall_silent();
+    let waiting = || device.files.status().unwrap().waiting_changes;
+    assert_eq!(waiting(), 0);
+    device.rename("/Old", "/New").await.unwrap();
+    assert_eq!(waiting(), 1);
+    device.rename("/b.txt", "/New/b.txt").await.unwrap();
+    device.write("/New/b.txt", "changed").await.unwrap();
+    device.remove("/c.txt").await.unwrap();
+    assert_eq!(waiting(), 3);
+    // The trash of Linux stays here, with everything in it.
+    let trash = device.files.create_folder(Files::ROOT, ".Trash-1000").unwrap();
+    drop(device.files.create_file(trash.id, "note").unwrap());
+    device.rename("/d.txt", "/.Trash-1000/d.txt").await.unwrap();
+    assert_eq!(waiting(), 3);
+    server.control.come_back();
+    device.finish().await;
+    assert_eq!(waiting(), 0);
+    let wanted = [("/New/", ""), ("/New/a.txt", "text"), ("/New/b.txt", "changed"), ("/d.txt", "text")];
+    assert_eq!(on_server(&server), texts(&wanted));
 }
 
 #[tokio::test]
@@ -577,6 +610,29 @@ async fn nobody_loses_what_arrives_while_a_folder_is_deleted() {
         assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Letter.txt", "another letter")]), "{answer:?}");
         assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "another letter");
     }
+}
+
+#[tokio::test]
+async fn what_took_the_name_first_survives_when_the_folder_is_deleted_at_that_moment() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Letter.txt", "mine");
+    let device = device(&server);
+    let work = device.files.list(Files::ROOT).await.unwrap().into_iter().find(|item| item.folder).unwrap();
+    device.names("/Work").await;
+    // Nobody here has seen this one.
+    server.control.write("/Work/Letter.txt", "other");
+    device.rename("/Letter.txt", "/Work/Letter.txt").await.unwrap();
+    while !server.control.history().iter().any(|request| request.ends_with(" 412")) {
+        tokio::task::yield_now().await;
+    }
+    // Mountli is just finding out what has the name there.
+    server.control.fall_silent();
+    device.files.remove(work.id, true).unwrap();
+    server.control.come_back();
+    device.finish().await;
+    assert!(on_server(&server).contains(&("/Work/Letter.txt".to_owned(), "other".to_owned())));
+    assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "other");
 }
 
 #[tokio::test]

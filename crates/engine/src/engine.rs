@@ -412,6 +412,7 @@ impl Engine {
             Storage::new(&target, &secrets)?;
         }
         let name = self.free_name(&id, &form.name, &target)?;
+        self.leave(&id, &target)?;
         let saved = Saved { id, name, target, read_only: form.read_only, paused, limit: form.limit };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
@@ -419,6 +420,19 @@ impl Engine {
             self.logins.used(number);
         }
         if paused { Ok(()) } else { self.run(&saved) }
+    }
+
+    /// With another folder, a location starts from the beginning. What was done in the old one, such as giving a folder
+    /// another name, must never happen in the new one.
+    fn leave(&self, id: &str, target: &Target) -> Result<()> {
+        let mut state = lock(&self.state);
+        match state.store.location(id) {
+            Ok(old) if !old.target.same_files(target) => {
+                self.nothing_waits(&state, &old)?;
+                self.forget(&mut state, id)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The name is also the name of a folder, so it has to work as one, and only once.
@@ -451,30 +465,33 @@ impl Engine {
         let mut state = lock(&self.state);
         let saved = state.store.location(id)?;
         if !force {
-            // A location that is paused has to start once more, so that it can say what it has.
-            let waiting = match state.running.get(id) {
-                Some(running) => running.waiting()?,
-                None => self.look_at(&saved)?,
-            };
-            if waiting > 0 {
-                return Err(Error::Waiting(waiting));
-            }
+            self.nothing_waits(&state, &saved)?;
         }
-        match state.running.remove(id) {
-            Some(running) => {
-                running.remove(&self.data, id)?;
-                state.store.remove_location(id)?;
-            }
-            None => {
-                locations::clean(&locations::dir(&self.data, id));
-                state.store.remove_location(id)?;
-                // While it is paused, a system may still show its folder.
-                let all = state.store.locations()?;
-                self.system.only(&all.iter().map(|saved| saved.id.as_str()).collect::<Vec<_>>());
-            }
-        }
+        self.forget(&mut state, id)?;
+        state.store.remove_location(id)?;
         drop(state);
         lock(&self.vault).set(id, None)
+    }
+
+    fn nothing_waits(&self, state: &State, saved: &Saved) -> Result<()> {
+        // A location that is paused has to start once more, so that it can say what it has.
+        let waiting = match state.running.get(&saved.id) {
+            Some(running) => running.waiting()?,
+            None => self.look_at(saved)?,
+        };
+        if waiting > 0 { Err(Error::Waiting(waiting)) } else { Ok(()) }
+    }
+
+    /// Takes the folder of a location away, with everything that is on this device.
+    fn forget(&self, state: &mut State, id: &str) -> Result<()> {
+        if let Some(running) = state.running.remove(id) {
+            return running.remove(&self.data, id);
+        }
+        locations::clean(&locations::dir(&self.data, id));
+        // While it is paused, a system may still show its folder.
+        let all = state.store.locations()?;
+        self.system.only(&all.iter().map(|saved| saved.id.as_str()).filter(|other| *other != id).collect::<Vec<_>>());
+        Ok(())
     }
 
     /// How many changes a location has that is not running.
@@ -646,7 +663,7 @@ mod tests {
         let cloud = &overview["locations"][0];
         assert_eq!(cloud["provider"], "webdav");
         assert_eq!(cloud["readOnly"], false);
-        assert_eq!(cloud["waiting"]["files"], 2);
+        assert_eq!(cloud["waiting"]["changes"], 2);
         let first = json!({ "name": "Offer Meiringen.docx", "kind": "file", "place": "sending", "event": "sending", "percent": 64 });
         assert_eq!(cloud["activity"][0], first);
         assert!(overview["locations"][3]["unreachableSince"].is_u64());
@@ -788,6 +805,20 @@ mod tests {
         let changed = engine.call("location.change", json!({ "id": id, "form": later })).unwrap();
         assert_eq!(changed["locations"][0]["options"]["vault"], "cryptomator");
         assert_eq!(engine.vault.lock().unwrap().get(&id).unwrap().get("vault"), PASSWORD);
+        // Without the encryption, the same folder has other names.
+        let mut plain = form.clone();
+        plain["secrets"] = json!({ "password": "secret" });
+        let added = ask("location.add", &plain).unwrap();
+        let plain_id = added["locations"][1]["id"].as_str().unwrap().to_owned();
+        let names = || {
+            let listing = engine.call("files.list", json!({ "id": plain_id, "folder": Files::ROOT })).unwrap();
+            let entries = listing["entries"].as_array().unwrap().clone();
+            entries.iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert!(names().contains(&"masterkey.cryptomator".to_owned()));
+        let changed = json!({ "id": plain_id, "form": secret_form(&server, PASSWORD) });
+        engine.call("location.change", changed).unwrap();
+        assert_eq!(names(), ["Taxes"]);
         // Another server hears neither the login nor anything that was written with the password.
         let other = TestServer::empty().unwrap();
         later["options"]["address"] = json!(other.address());
@@ -828,6 +859,49 @@ mod tests {
         engine.call("location.change", again).unwrap();
         assert_eq!(stored().get("vault"), "a public password");
         assert_ne!(stored().get("password"), first.get("password"));
+    }
+
+    #[test]
+    fn another_folder_starts_from_the_beginning() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let paths = || server.control.all().into_keys().collect::<Vec<_>>();
+        for folder in ["/old", "/old/Letters", "/new", "/new/Letters"] {
+            server.control.create_folder(folder);
+        }
+        for number in 0..30 {
+            server.control.write(&format!("/old/{number}.txt"), "old");
+        }
+        let engine = open(dir.path());
+        let mut form = form(&server);
+        form["options"]["folder"] = json!("/old");
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let entries = || {
+            let listing = engine.call("files.list", json!({ "id": id, "folder": Files::ROOT })).unwrap();
+            listing["entries"].as_array().unwrap().clone()
+        };
+        assert_eq!(entries().len(), 31);
+
+        // What was meant for the old folder never happens to the new one.
+        server.control.fall_silent();
+        let letters = entries().iter().find(|entry| entry["name"] == "Letters").unwrap()["id"].as_u64().unwrap();
+        engine.files(&id).unwrap().rename(letters, Files::ROOT, "Old letters", false).unwrap();
+        form["options"]["folder"] = json!("/new");
+        let change = || engine.call("location.change", json!({ "id": id, "form": form }));
+        assert_eq!(json!(change().unwrap_err())["code"], "waiting");
+        server.control.come_back();
+        for _ in 0..200 {
+            if paths().contains(&"/old/Old letters".to_owned()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let before = paths();
+        std::thread::sleep(Duration::from_millis(300));
+        change().unwrap();
+        assert_eq!(entries().iter().map(|entry| entry["name"].clone()).collect::<Vec<_>>(), ["Letters"]);
+        assert_eq!(engine.overview().unwrap().locations[0].problem, None);
+        assert_eq!(paths(), before);
     }
 
     #[test]

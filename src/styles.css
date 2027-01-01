@@ -329,6 +329,12 @@ main {
   background: var(--blue);
   color: var(--on-blue);
 }
+.buttons > .link {
+  padding-inline: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--blue);
+}
 .buttons > .danger {
   border-color: var(--bad);
   color: var(--bad);
@@ -344,6 +350,9 @@ main {
   border: 1px solid var(--line);
   border-inline-start: 3px solid var(--warn);
   border-radius: 10px;
+}
+.notice.calm {
+  border-inline-start-color: var(--blue);
 }
 .notice p,
 .hint,

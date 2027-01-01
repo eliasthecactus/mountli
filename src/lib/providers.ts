@@ -15,6 +15,12 @@ export type Field = {
   long?: boolean;
   value?: string;
   choices?: [value: string, label: string][];
+  /** The name that the engine uses, if an option has the same one. */
+  as?: string;
+  /** Not needed by somebody who signs in with the browser. */
+  byHand?: boolean;
+  /** Only needed as long as Mountli itself is not registered with the service. */
+  ownApp?: boolean;
 };
 
 export type Group = "servers" | "clouds" | "buckets";
@@ -28,6 +34,8 @@ export type Choice = {
   /** Makes the options of the provider out of what was typed. */
   complete?: (typed: Record<string, string>) => Record<string, string>;
   note?: string;
+  /** People can sign in on a page: one of their own server, or one of a service that has to lead back to Mountli. */
+  browser?: "server" | "service";
 };
 
 const user: Field = { name: "user", label: "User name" };
@@ -70,6 +78,13 @@ const webdav = (id: string, name: string, address: string, note?: string): Choic
   complete: (typed) => ({ ...typed, address }),
   note,
 });
+
+/** A service with a page of its own for the login. */
+const service = (id: string, name: string, provider: Provider, client: Partial<Field>, secret?: Partial<Field>) => {
+  const fields: Field[] = [{ name: "client", label: "", ownApp: true, ...client }];
+  if (secret) fields.push({ name: "clientSecret", label: "", as: "client", ownApp: true, secret: true, ...secret });
+  return { id, name, group: "clouds", provider, browser: "service", fields: [...fields, folder] } satisfies Choice;
+};
 
 /** A service that speaks S3. `{region}` in the address is filled in. */
 const s3 = (id: string, name: string, address: string, regions: string, extra?: Partial<Choice>): Choice => ({
@@ -146,9 +161,23 @@ export const choices: Choice[] = [
     name: "Nextcloud",
     group: "clouds",
     provider: "webdav",
-    fields: [{ name: "address", label: "Address", example: "https://cloud.example.ch" }, user, appPassword],
+    browser: "server",
+    fields: [
+      { name: "address", label: "Address", example: "https://cloud.example.ch" },
+      { ...user, byHand: true },
+      { ...appPassword, byHand: true },
+    ],
     complete: personal,
   },
+  service("dropbox", "Dropbox", "dropbox", { label: "App key" }),
+  service(
+    "googledrive",
+    "Google Drive",
+    "googledrive",
+    { label: "Client ID", example: "123-abc.apps.googleusercontent.com" },
+    { label: "Client secret", hint: "Google shows it next to the client ID." },
+  ),
+  service("onedrive", "OneDrive", "onedrive", { label: "Application (client) ID" }),
   {
     id: "owncloud",
     name: "ownCloud",
@@ -365,15 +394,20 @@ export function kindOf(provider: Provider, options: Record<string, string>): str
   return (byId.get(options.preset ?? "") ?? forEditing(provider))?.name ?? provider;
 }
 
+/** What somebody has to fill in, depending on how they sign in and on whether Mountli is registered there. */
+export const needed = (chosen: Choice, byHand: boolean, known: Provider[]): Field[] =>
+  chosen.fields.filter((field) => !(field.byHand && !byHand) && !(field.ownApp && known.includes(chosen.provider)));
+
 /** Sorts what was typed into options and secrets, the way the engine wants them. */
 export function toForm(chosen: Choice, typed: Record<string, string>, complete = chosen.complete) {
-  const secret = new Set(chosen.fields.filter((field) => field.secret).map((field) => field.name));
-  const pick = (secrets: boolean) =>
-    Object.fromEntries(Object.entries(typed).filter(([name, value]) => secret.has(name) === secrets && value !== ""));
-  const options = pick(false);
+  const secret = new Map(chosen.fields.filter((field) => field.secret).map(({ name, as }) => [name, as ?? name]));
+  const given = Object.entries(typed).filter(([, value]) => value !== "");
+  const options = Object.fromEntries(given.filter(([name]) => !secret.has(name)));
   return {
     provider: chosen.provider,
     options: { ...(complete ? complete(options) : options), preset: chosen.id } as Record<string, string>,
-    secrets: pick(true),
+    secrets: Object.fromEntries(
+      given.flatMap(([name, value]) => (secret.has(name) ? [[secret.get(name) ?? name, value]] : [])),
+    ) as Record<string, string>,
   };
 }

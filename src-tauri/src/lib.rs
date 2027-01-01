@@ -24,6 +24,16 @@ async fn call(app: AppHandle, name: String, params: Value) -> Result<Value, Valu
         let engine = app.state::<Opened>().0.clone()?;
         match name.as_str() {
             "folder.open" => open_folder(&app, &engine, &params),
+            "login.open" => open_login(&app, &engine, &params),
+            #[cfg(desktop)]
+            "login.state" => {
+                let state = engine.call(&name, params).map_err(|error| json!(error))?;
+                // The person is in the browser, and the rest happens here.
+                if state["state"] == "done" {
+                    desktop::show(&app);
+                }
+                Ok(state)
+            }
             #[cfg(desktop)]
             "login.start" => desktop::starts_at_login(&app, &params).map_err(|error| problem(&error)),
             _ => engine.call(&name, params).map_err(|error| json!(error)),
@@ -42,12 +52,21 @@ fn open_folder(app: &AppHandle, engine: &Engine, params: &Value) -> Result<Value
     Ok(Value::Null)
 }
 
+/// The same goes for the page of a login: the engine has checked its address, and the window cannot name another one.
+fn open_login(app: &AppHandle, engine: &Engine, params: &Value) -> Result<Value, Value> {
+    let page = engine.login_page(params["login"].as_str().unwrap_or_default()).map_err(|error| json!(error))?;
+    app.opener().open_url(page, None::<&str>).map_err(|error| problem(&error))?;
+    Ok(Value::Null)
+}
+
 fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     let dir = match own_dir() {
         Some(dir) => dir,
         None => app.path().app_data_dir()?,
     };
-    let engine = mountli_system::open(&dir).map(Arc::new).map_err(|error| {
+    // On a phone, an app that is not in front sleeps and hears no browser.
+    let ready = |engine: Engine| Arc::new(if cfg!(desktop) { engine.with_browser() } else { engine });
+    let engine = mountli_system::open(&dir).map(ready).map_err(|error| {
         tracing::error!("{error}");
         json!(error)
     });

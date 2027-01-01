@@ -41,9 +41,9 @@ export function App() {
         {settings ? (
           <SettingsView overview={overview} />
         ) : route.page === "add" ? (
-          <AddView chosen={route.choice} />
+          <AddView chosen={route.choice} signIn={overview.signIn} />
         ) : route.page === "edit" && choice ? (
-          <FormView key={chosen.id} chosen={choice} location={chosen} />
+          <FormView key={chosen.id} chosen={choice} location={chosen} signIn={overview.signIn} />
         ) : shown ? (
           <LocationView key={shown.id} location={shown} narrow={narrow} />
         ) : locations.length ? (

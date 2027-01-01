@@ -90,6 +90,12 @@ class FilesProvider : DocumentsProvider() {
         return cursor
     }
 
+    override fun queryRecentDocuments(root: String, projection: Array<String>?): Cursor {
+        val cursor = MatrixCursor(projection ?: DOCUMENT)
+        for (document in answered { device.recent(root) }) add(cursor, root, document)
+        return cursor
+    }
+
     override fun isChildDocument(parent: String, documentId: String): Boolean = try {
         findDocumentPath(parent, documentId)
         true
@@ -236,7 +242,7 @@ class FilesProvider : DocumentsProvider() {
 
     private companion object {
         const val TAG = "mountli"
-        const val FIND = Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_SUPPORTS_SEARCH
+        const val FIND = Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_SUPPORTS_SEARCH or Root.FLAG_SUPPORTS_RECENTS
         const val CHANGE =
             Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_MOVE
 

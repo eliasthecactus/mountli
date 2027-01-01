@@ -23,7 +23,7 @@ Mountli is a [documents provider](https://developer.android.com/guide/topics/pro
 - An app can write a file anew, change a part of it or add something at its end. It cannot make an open file shorter, because Android has no way for that here.
 - Within a location, moving is one step on the server. Between two locations, the **Files** app copies and then deletes.
 - Search finds files and folders by their name, in the location that you have open. It shows up to 50 results, and it only knows what your device has seen before. What is in a folder that you have never opened is missing.
-- Recent files are not there yet.
+- The files that you have opened last appear under **Recent** on Android 8 and 9. Newer versions show only files there that are on the device itself.
 - The app needs the WebView of Android from 2023 or newer, which the app store keeps up to date. With a much older one, its window stays empty. Your locations still work in other apps.
 - Mountli trusts the certificates of Android. A certificate that you have added yourself does not count.
 - Mountli contains nothing from Google Play Services. It works on devices without Google, too.

@@ -4,6 +4,7 @@
 //! A file is known by its location and its number in there. The number stays the same when the file gets another name.
 
 use std::{
+    cmp::Reverse,
     collections::BTreeSet,
     path::Path,
     sync::{
@@ -184,6 +185,14 @@ impl Device {
     pub fn search(&self, location: String, text: String) -> Result<Vec<Document>> {
         let place = self.place(&location)?;
         Ok(present(&place, place.files.named(&text, SOME)?))
+    }
+
+    /// The files that programs have opened last. Android wants to have them in the order of their last change.
+    pub fn recent(&self, location: String) -> Result<Vec<Document>> {
+        let place = self.place(&location)?;
+        let mut documents = present(&place, place.files.opened(SOME)?);
+        documents.sort_by_key(|document| Reverse(document.modified));
+        Ok(documents)
     }
 
     /// The way from the top of the location down to a file or folder, including both.
@@ -679,6 +688,23 @@ mod tests {
         phone.device.remove(phone.location.clone(), post).unwrap();
         assert_eq!(search("letter"), ["Letter.txt".to_owned()].into());
         server.control.come_back();
+    }
+
+    #[test]
+    fn what_was_opened_is_recent() {
+        let server = TestServer::empty().unwrap();
+        for name in ["/Letter.txt", "/Never opened.txt"] {
+            server.control.write(name, "hello");
+        }
+        let phone = phone(&server, false);
+        let recent = || phone.device.recent(phone.location.clone()).unwrap();
+        phone.find("Letter.txt");
+        assert!(recent().is_empty());
+        let new = phone.create(Files::ROOT, "New.txt", false).unwrap();
+        drop(phone.open(phone.find("Letter.txt").id, true, true).unwrap());
+        assert_eq!(recent().into_iter().map(|document| document.name).collect::<Vec<_>>(), ["Letter.txt", "New.txt"]);
+        phone.device.remove(phone.location.clone(), new.id).unwrap();
+        assert_eq!(recent().len(), 1);
     }
 
     #[test]

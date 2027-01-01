@@ -249,6 +249,15 @@ class ProofTest {
         assertEquals(deep, documents(search, arguments))
     }
 
+    @Test
+    fun aFileThatWasOpenedIsRecent() {
+        val deep = mapOf("Deep.txt" to find(find(top, "Notes"), "Deep.txt"))
+        val recent = DocumentsContract.buildRecentDocumentsUri(authority, top.substringBefore('/'))
+        assertTrue(documents(recent).isEmpty())
+        read(deep.values.single())
+        assertEquals(deep, documents(recent))
+    }
+
     /** Nobody asks for a file after the crash. Only the job starts Mountli again. */
     @Test
     fun aChangeIsSentEvenIfTheAppIsKilledFirst() {

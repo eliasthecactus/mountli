@@ -865,7 +865,10 @@ fn whatever_happens_nothing_is_lost() {
                 }
             }
         };
-        story.push(format!("{number}: {done}"));
+        // The same clock as in the log, to find the two next to each other.
+        let (now, requests) = (now() / 1_000_000, windows.server.control.changed().len());
+        let (minutes, seconds, millis) = (now / 60_000 % 60, now / 1000 % 60, now % 1000);
+        story.push(format!("{number} ({minutes:02}:{seconds:02}.{millis:03}, {requests} requests): {done}"));
         // Sometimes everything at once, sometimes with a pause in which something can arrive.
         let pause = [0, 0, 50, 300, 1_500, 3_000][dice.roll(6)];
         thread::sleep(Duration::from_millis(pause));
@@ -887,7 +890,7 @@ fn whatever_happens_nothing_is_lost() {
             same = None;
         }
         if start.elapsed() > Duration::from_secs(100) {
-            println!("{}", story.join("\n"));
+            println!("{}\n{:#?}", story.join("\n"), windows.server.control.changed());
             panic!("seed {seed}: lost {lost:?}\nhere: {here:#?}\nthere: {there:#?}");
         }
         thread::sleep(Duration::from_millis(200));

@@ -101,11 +101,11 @@ if [ "${1:-}" = all ]; then
    "secrets": {"password": "public-password"}},
   {"name": "Azure", "provider": "azure", "options": {'"$azure"', "container": "files"},
    "secrets": {"password": "'"$azure_key"'"}},
-  {"name": "Google Cloud Storage", "provider": "gcs", "versions": true,
+  {"name": "Google Cloud Storage", "provider": "gcs", "versions": true, "gap": true,
    "options": {"address": "http://127.0.0.1:8733", "bucket": "files"}, "secrets": {}},
   {"name": "Nextcloud", "provider": "webdav", "versions": true,
    "options": {"address": "http://127.0.0.1:8734/remote.php/dav/files/anna", "user": "anna"},
    "secrets": {"password": "public-password"}}'
 fi
 echo "[$servers]" > "$work/servers.json"
-MOUNTLI_TEST_SERVERS="$work/servers.json" cargo test -p mountli-storage -p mountli-files --test servers -- --ignored --nocapture
+MOUNTLI_TEST_SERVERS="$work/servers.json" cargo test --no-fail-fast -p mountli-storage -p mountli-files --test servers -- --ignored --nocapture

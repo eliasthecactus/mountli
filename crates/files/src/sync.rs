@@ -76,6 +76,12 @@ impl Shared {
         }
     }
 
+    /// The server was not there, and nothing is waiting that would find out when it is back.
+    fn nobody_asks(&self) -> bool {
+        let core = self.core();
+        matches!(core.link, Link::Offline(_)) && core.uploads.is_empty()
+    }
+
     /// Does everything that can be done now. Returns how long there is nothing more to do.
     async fn round(self: &Arc<Self>) -> Result<Duration> {
         loop {
@@ -92,12 +98,26 @@ impl Shared {
                 match core.next_step(self, &mut wait)? {
                     Some(step) => {
                         core.begin(&step.places());
-                        (step, core.storage.clone())
+                        (Ok(step), core.storage.clone())
                     }
                     None => {
+                        let storage = core.storage.clone();
                         drop(core);
-                        return Ok(wait.min(self.start_uploads()?));
+                        (Err(wait.min(self.start_uploads()?)), storage)
                     }
+                }
+            };
+            let step = match step {
+                Ok(step) => step,
+                Err(wait) if !self.nobody_asks() => return Ok(wait),
+                Err(_) => {
+                    let answer = storage.look("/", true).await;
+                    self.heard(&answer);
+                    // This says nothing about the server, so it changes nothing either.
+                    if matches!(answer, Err(Error::Here(_))) {
+                        return Ok(PAUSES[0]);
+                    }
+                    continue;
                 }
             };
             let places = step.places();

@@ -14,6 +14,17 @@ struct Check {
     func run() async throws {
         let work = "Check \(UUID().uuidString.prefix(8))"
         let folder = root.appendingPathComponent(work, isDirectory: true)
+        try await step("the folder answers") {
+            // The first question starts the extension. On a slow computer, the system loses its patience with it.
+            for attempt in 1... {
+                do {
+                    _ = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    return
+                } catch where attempt < 20 {
+                    try await Task.sleep(nanoseconds: 3_000_000_000)
+                }
+            }
+        }
         try await step("a new folder") {
             try write(folder) { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: false) }
             try await arrives { await status("\(work)/") != 404 }

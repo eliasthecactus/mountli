@@ -381,6 +381,41 @@ async fn a_file_and_a_folder_never_share_a_name() {
 }
 
 #[tokio::test]
+async fn a_version_with_an_old_mark_can_be_read_again() {
+    let (server, storage) = empty();
+    let file = new(&server, put(&storage, "/a.txt", &Expect::Absent, "one")).await;
+    let other = new(&server, put(&storage, "/b.txt", &Expect::Absent, "two")).await;
+    assert_eq!(get(&storage, "/a.txt").await.unwrap(), b"one");
+    let before = storage.look("/a.txt", false).await.unwrap();
+    server.control.write_in_the_same_second(&file, server.control.read(&other).unwrap());
+    assert_eq!(storage.look("/a.txt", false).await.unwrap().mark, before.mark, "nobody can see the change");
+    // What is remembered of the old version may cost one attempt, but never shows anything wrong.
+    assert!(matches!(get(&storage, "/a.txt").await.as_deref(), Err(Error::Damaged) | Ok(b"two")));
+    assert_eq!(get(&storage, "/a.txt").await.unwrap(), b"two");
+}
+
+/// A server that does not answer has not said that there is nothing.
+#[tokio::test]
+async fn what_nobody_may_look_at_is_not_absent() {
+    let server = TestServer::empty().unwrap();
+    let storage = open_with(&server, &PASSWORD, "", PLAIN_FOLDERS);
+    put(&storage, "/Letter", &Expect::Absent, "text").await.unwrap();
+    for folder in ["/Top", "/Top/Inside"] {
+        storage.create_folder(folder).await.unwrap();
+    }
+    server.control.close("/Top/Inside");
+    let before = server.control.all();
+    for answer in [
+        put(&storage, "/Top/Inside", &Expect::Absent, "x").await.map(drop),
+        storage.rename("/Letter", "/Top/Inside", false).await,
+        storage.delete_folder("/Top").await,
+    ] {
+        assert!(!matches!(answer, Ok(()) | Err(Error::Absent)), "{answer:?}");
+    }
+    assert_eq!(server.control.all(), before);
+}
+
+#[tokio::test]
 async fn a_folder_moves_with_its_content() {
     for options in WAYS {
         let server = TestServer::empty().unwrap();

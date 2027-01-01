@@ -106,7 +106,7 @@ jobs:
           $env:MOUNTLI_TEST_SERVERS = "$PWD\servers.json"
           cargo test -p mountli-storage --test servers --locked -- --ignored --nocapture
 
-  # Encrypted folders, in turns with the official library of Cryptomator.
+  # Encrypted folders, in turns with the official library of Cryptomator and with rclone.
   vault:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

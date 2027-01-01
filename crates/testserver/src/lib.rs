@@ -86,6 +86,8 @@ pub struct Control {
     listed: AtomicUsize,
     /// Who has locked a file, and the secret that belongs to it. Without it, the server knows no locks.
     locks: Mutex<Option<BTreeMap<String, (String, String)>>>,
+    /// Nobody may look at these.
+    closed: Mutex<Vec<String>>,
     /// What is free and what is used, if the server says it.
     room: Mutex<Option<(u64, u64)>>,
     instead: Mutex<Option<String>>,
@@ -150,6 +152,16 @@ impl Control {
         lock(&self.files).put(path, content.into(), None);
     }
 
+    /// The same within the same second. Many servers give both versions the same mark then.
+    pub fn write_in_the_same_second(&self, path: &str, content: impl Into<Bytes>) {
+        let mut files = lock(&self.files);
+        let version = files.get(path).and_then(|file| Some(file.as_ref()?.version));
+        files.put(path, content.into(), None);
+        if let (Some(version), Some(Some(file))) = (version, files.get_mut(path)) {
+            file.version = version;
+        }
+    }
+
     /// Somebody else deletes a file, or a folder with everything in it.
     pub fn remove(&self, path: &str) {
         lock(&self.files).throw_away(path);
@@ -171,6 +183,11 @@ impl Control {
 
     pub fn create_folder(&self, path: &str) {
         lock(&self.files).create_folder(path);
+    }
+
+    /// From now on, the server does not say what is at this path, or whether there is anything.
+    pub fn close(&self, path: &str) {
+        lock(&self.closed).push(path.to_owned());
     }
 
     /// Everything that is on the server. A folder has no content.
@@ -254,6 +271,7 @@ impl TestServer {
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
             locks: Mutex::default(),
+            closed: Mutex::default(),
             room: Mutex::default(),
             instead: Mutex::default(),
         });
@@ -378,6 +396,9 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
         }
         lock(&known.history).push(format!("{line} {}", answer.status().as_u16()));
         return answer;
+    }
+    if lock(&control.closed).contains(&path) {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let Some(node) = lock(&control.files).get(&path).cloned() else { return StatusCode::NOT_FOUND.into_response() };
     if matches!(method.as_str(), "LOCK" | "UNLOCK") {

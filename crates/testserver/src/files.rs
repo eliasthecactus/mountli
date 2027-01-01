@@ -133,6 +133,10 @@ impl Files {
         }
     }
 
+    pub fn get_mut(&mut self, path: &str) -> Option<&mut Node> {
+        self.nodes.get_mut(path)
+    }
+
     /// Whether the folder that this belongs into exists.
     pub fn has_parent(&self, path: &str) -> bool {
         let parent = path.rsplit_once('/').map_or("/", |(parent, _)| if parent.is_empty() { "/" } else { parent });

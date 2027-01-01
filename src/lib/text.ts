@@ -121,6 +121,15 @@ export const text = {
       again: "The same password once more",
       yes: "Create it",
     },
+    /** In this format, nobody can look up whether a password is right as long as there is nothing. */
+    rclone: {
+      title: "Use these passwords from now on?",
+      body: "There is nothing encrypted in this folder. If there should be, check its name first. Mountli cannot tell whether your passwords are the same as in rclone, and everything that you put into this folder will be encrypted with them. Without them, nobody can open these files again, and nobody can bring them back.",
+      second: "The second password once more",
+      yes: "Use them",
+      wrong:
+        "Nothing in this folder opens with what you typed. Compare both passwords and the settings of the names with rclone.",
+    },
   },
   others: {
     title: "From another program",

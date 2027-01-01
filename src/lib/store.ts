@@ -102,11 +102,11 @@ export async function remove(id: string, force: boolean): Promise<Problem | null
 }
 
 /** Tries a location and keeps it if it works. Returns what is wrong otherwise. */
-export async function save(form: Form, id: string | null): Promise<Problem | null> {
+export async function save(form: Form, id: string | null, tested = false): Promise<Problem | null> {
   const known = new Set(useStore.getState().overview?.locations.map((location) => location.id));
   changes++;
   try {
-    await call("location.test", { form, id });
+    if (!tested) await call("location.test", { form, id });
     const overview = await call<Overview>(id ? "location.change" : "location.add", { form, id });
     useStore.setState({ overview, problem: null });
     const added = overview.locations.find((location) => !known.has(location.id));

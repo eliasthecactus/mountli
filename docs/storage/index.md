@@ -23,7 +23,7 @@ Mountli speaks the languages of storage. Most services use one of them, so the f
 | [pCloud](./more#pcloud) | Email address, password | Not yet |
 | [OneDrive, SharePoint, Google Drive, Dropbox](./cloud-accounts) | Your account | Not yet |
 | [Folder of this computer](./local) | The path | Yes, on Mac and Linux |
-| [Encrypted folders](./encrypted) | A password. Works over all of the above | Yes, in the format of Cryptomator |
+| [Encrypted folders](./encrypted) | A password. Works over all of the above | Yes, in the formats of Cryptomator and rclone |
 
 “Tried with” means that [the same tests](/develop/providers#the-tests) run against this server with every change. **“Not yet” means that it is built, but nobody has used it with a real account.** Begin there with a folder that you could lose, and [say how it went](https://github.com/eliasthecactus/mountli/issues).
 

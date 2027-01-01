@@ -51,8 +51,10 @@ export async function inside(file: string, text: string): Promise<[name: string,
     return [[file, "This file is protected with a password. Take the password away with “rclone config” first."]];
   const sections = ini(text);
   if (sections.length === 0) return [[file, "This is not a file that Mountli can read."]];
+  const all = new Map(sections);
+  const answer = (values: Values) => (values.type === "crypt" ? encrypted(values, all) : remote(values));
   return Promise.all(
-    sections.map(async ([name, values]): Promise<[string, Answer]> => [name, await remote(values).catch(() => null)]),
+    sections.map(async ([name, values]): Promise<[string, Answer]> => [name, await answer(values).catch(() => null)]),
   );
 }
 
@@ -216,11 +218,56 @@ async function remote(values: Values): Promise<Answer> {
       if (values.drive_type !== "documentLibrary") return { choice: type, typed };
       return { choice: "sharepoint", typed, note: "rclone does not say the address of the library." };
     }
-    case "crypt":
-      return "Folders that are encrypted with rclone crypt cannot be opened yet.";
     default:
       return null;
   }
+}
+
+/** A folder in the format of rclone crypt. It lies in another storage of the same file, as `name:some/folder`. */
+async function encrypted(values: Values, all: Map<string, Values>): Promise<Answer> {
+  const names = values.filename_encryption ?? "standard";
+  const encoding = (values.filename_encoding ?? "base32").toLowerCase();
+  const isOff = (value: string | undefined) => /^(0|f|false)$/i.test(value ?? "");
+  if (values.no_data_encryption && !isOff(values.no_data_encryption)) {
+    return "Only the names in it are encrypted, and Mountli opens no such folder.";
+  }
+  if (!["standard", "off"].includes(names)) return "Mountli cannot read names that are only obfuscated.";
+  if (!["base32", "base64"].includes(encoding)) return `Mountli cannot read names that are written in ${encoding}.`;
+
+  const [, name = "", path = ""] = /^([^,:/\\]+):(.*)$/.exec(values.remote ?? "") ?? [];
+  const around = all.get(name);
+  if (!around) return "Mountli does not find the storage in which this encrypted folder lies.";
+  const found = around.type === "crypt" ? null : await remote(around);
+  if (!found || typeof found === "string") return `It lies in “${name}”, and Mountli cannot use that one.`;
+  const vault = {
+    vault: "rclone",
+    vaultPassword: await reveal(values.password ?? ""),
+    vaultSalt: await reveal(values.password2 ?? ""),
+    vaultNames: names === "off" ? "off" : "",
+    vaultFolders: names !== "off" && isOff(values.directory_name_encryption) ? "off" : "",
+    vaultEncoding: names !== "off" && encoding !== "base32" ? encoding : "",
+    vaultSuffix: names === "off" ? (values.suffix ?? "") : "",
+  };
+  const inside = below(found, path);
+  return { ...inside, typed: { ...inside.typed, ...vault } };
+}
+
+/** The same storage, but only this folder in it. */
+function below(found: Omit<Draft, "id" | "name">, path: string): Omit<Draft, "id" | "name"> {
+  const typed = { ...found.typed };
+  const fields = new Set(choice(found.choice)?.fields.map((field) => field.name));
+  const top = ["bucket", "container", "share", "library"].find((name) => fields.has(name) && !typed[name]);
+  const parts = path.split("/").filter(Boolean);
+  if (top) typed[top] = parts.shift() ?? "";
+  const rest = parts.join("/");
+  // Without a slash in front, rclone starts where this person does. So does Mountli with SSH, but not with FTP.
+  const relative = rest !== "" && !path.startsWith("/");
+  let note = top === "share" && typed.share ? undefined : found.note;
+  if (relative && found.choice === "ftp")
+    note = "The folder has to start at the top of the server. Please complete it.";
+  if (fields.has("folder")) typed.folder = rest && (relative && found.choice === "sftp" ? rest : `/${rest}`);
+  else if (rest) typed.address = [typed.address?.replace(/\/+$/, ""), ...parts.map(encodeURIComponent)].join("/");
+  return { ...found, typed, note };
 }
 
 /** The same for everybody and published with rclone. It only keeps passwords from being read over a shoulder. */

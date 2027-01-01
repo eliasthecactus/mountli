@@ -88,7 +88,7 @@ test("a bookmark of another program becomes a location", async ({ page, address 
   await page
     .getByLabel("Choose files")
     .setInputFiles([file("a.duck", text), file("rclone.conf", "[old]\ntype = crypt\nremote = a:b")]);
-  await expect(page.getByText("old: Folders that are encrypted with rclone crypt")).toBeVisible();
+  await expect(page.getByText("old: Mountli does not find the storage")).toBeVisible();
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
   await page.getByRole("button", { name: /^Mountain Duck/ }).click();
@@ -98,7 +98,7 @@ test("a bookmark of another program becomes a location", async ({ page, address 
   await expect(page.getByRole("heading", { name: "From the duck" })).toBeVisible();
   await page.goto(`${address.split("#")[0]}#/add`);
   const others = page.getByRole("region", { name: "From another program" });
-  await expect(others.getByText("old: Folders")).toBeVisible();
+  await expect(others.getByText("old: Mountli")).toBeVisible();
   await expect(others.getByRole("link")).toHaveCount(0);
 });
 
@@ -275,4 +275,71 @@ test("an encrypted folder is created, and opened only with its password", async 
 
   await fill("another password");
   await expect(page.getByRole("alert")).toHaveText("The password of the encrypted folder is wrong.");
+});
+
+test("a folder of rclone is taken over, and its passwords are only believed if they open something", async ({
+  page,
+  address,
+}) => {
+  // Both passwords are "potato", from the tests of rclone.
+  const text = `[dav]
+type = webdav
+url = ${cloud}
+[secret]
+type = crypt
+remote = dav:Sealed
+password = YWFhYWFhYWFhYWFhYWFhYXMaGgIlEQ
+password2 = YmJiYmJiYmJiYmJiYmJiYp3gcEWbAw
+`;
+  const open = async () => {
+    await page.goto(address);
+    await page.getByRole("link", { name: "Add a location" }).last().click();
+    const file = { name: "rclone.conf", mimeType: "text/plain", buffer: Buffer.from(text) };
+    await page.getByLabel("Choose files").setInputFiles([file]);
+    await page.getByRole("link", { name: "secret WebDAV", exact: true }).click();
+    await expect(page.getByLabel(/^Encrypted with/)).toHaveValue("rclone");
+    await expect(page.getByLabel(/^Only this folder/)).toHaveValue("/Sealed");
+  };
+  await open();
+  await page.getByLabel(/^Names of the files/).selectOption("Not encrypted");
+  await expect(page.getByLabel(/^Names of the folders/)).toHaveCount(0);
+  await expect(page.getByLabel(/^Ending of the encrypted files/)).toBeVisible();
+  await page.getByLabel(/^Names of the files/).selectOption("Encrypted (usual)");
+  await page.getByRole("button", { name: "Connect" }).click();
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText("Use these passwords from now on?");
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
+  const use = notice.getByRole("button", { name: "Use them" });
+  await notice.getByLabel("The same password once more").fill("potato");
+  await expect(use).toBeDisabled();
+  await notice.getByLabel("The second password once more").fill("potato");
+  await use.click();
+  await expect(page.getByText("Everything is on the server")).toBeVisible();
+
+  // Now there is something that only these passwords open.
+  await page.getByRole("button", { name: "Files" }).click();
+  await page.getByRole("button", { name: "New folder" }).click();
+  await page.getByLabel("Name of the folder").fill("Taxes");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /^Taxes/ }).first()).toBeVisible();
+  await expect(async () => {
+    const answer = await fetch(`${cloud.replace(/\/$/, "")}/Sealed`, { method: "PROPFIND", headers: { depth: "1" } });
+    const listing = await answer.text();
+    expect(listing).toMatch(/Sealed\/[0-9a-v]{26}/);
+    expect(listing).not.toContain("Taxes");
+  }).toPass();
+  await open();
+  await page.getByLabel(/^Second password/).fill("tomato");
+  await page.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByRole("alert")).toContainText("Nothing in this folder opens with what you typed.");
+  await page.getByLabel(/^Second password/).fill("potato");
+  await page.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByText("Everything is on the server")).toBeVisible();
+
+  // Changing the name needs no password again.
+  await page.getByRole("link", { name: "Change" }).click();
+  await expect(page.getByLabel(/^Second password/)).toHaveAttribute("placeholder", "Unchanged");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Everything is on the server")).toBeVisible();
 });

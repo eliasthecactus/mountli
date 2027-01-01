@@ -86,7 +86,23 @@ describe("providers", () => {
     expect(names("googledrive", false)).toEqual(["client", "clientSecret", "folder", vault]);
     expect(names("dropbox", false)).toEqual(["client", "folder", vault]);
     expect(names("dropbox", false, ["dropbox"])).toEqual(["folder", vault]);
-    // The engine has an option and a secret of the same name.
+  });
+  it("asks for the settings of rclone only where they count", () => {
+    const names = (typed: Record<string, string>, stored = {}) =>
+      needed(choice("koofr")!, true, [], typed, stored)
+        .map((field) => field.name)
+        .filter((name) => name.startsWith("vault"));
+    const both = ["vaultPassword", "vault"];
+    expect(names({ vault: "rclone", vaultNames: "off" })).toEqual(["vaultPassword"]);
+    expect(names({ vaultPassword: "x" })).toEqual(both);
+    expect(names({}, { vault: "cryptomator" })).toEqual(both);
+    const sealed = ["vaultSalt", "vaultNames", "vaultFolders", "vaultEncoding"];
+    expect(names({ vaultPassword: "x", vault: "rclone" })).toEqual([...both, ...sealed]);
+    expect(names({ vault: "rclone" }, { vault: "rclone" })).toEqual([...both, ...sealed]);
+    const off = { vaultPassword: "x", vault: "rclone", vaultNames: "off" };
+    expect(names(off)).toEqual([...both, "vaultSalt", "vaultNames", "vaultSuffix"]);
+  });
+  it("gives an option and a secret the same name", () => {
     expect(form("googledrive", { client: "me", clientSecret: "x" })).toEqual({
       provider: "googledrive",
       options: { client: "me", preset: "googledrive" },
@@ -94,10 +110,10 @@ describe("providers", () => {
     });
   });
   it.each(choices.map(({ id }) => id))("%s never stores the password of an encrypted folder as an option", (id) => {
-    const typed = { vault: "cryptomator", vaultPassword: "a public password" };
+    const typed = { vault: "rclone", vaultPassword: "a public password", vaultSalt: "another public one" };
     const { options, secrets } = form(id, typed);
-    expect(secrets).toEqual({ vault: "a public password" });
-    expect(options.vault).toBe("cryptomator");
+    expect(secrets).toEqual({ vault: "a public password", vaultSalt: "another public one" });
+    expect(options.vault).toBe("rclone");
     expect(JSON.stringify(options)).not.toContain("public");
   });
   it("keeps a stored login only for the same server", () => {
@@ -105,6 +121,7 @@ describe("providers", () => {
     const same = (typed: Record<string, string>) => keepsLogin(old, { ...old, ...typed }, choice("webdav")!);
     expect(same({ folder: "/photos", password: "" })).toBe(true);
     expect(same({ vault: "cryptomator", vaultPassword: "x" })).toBe(true);
+    expect(same({ vault: "rclone", vaultNames: "off", vaultSuffix: ".x", vaultSalt: "x" })).toBe(true);
     expect(same({ address: "https://b.example" })).toBe(false);
     expect(same({ user: "" })).toBe(false);
   });

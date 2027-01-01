@@ -44,7 +44,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox |
 | [Trash](./trash) of the server, to get back what was deleted | Yes, for Nextcloud, Google Drive and Dropbox |
 | [Encrypted folders](/storage/encrypted) in the format of Cryptomator | Yes, not tried on the iPhone |
-| Encrypted folders in the format of rclone crypt | 0.5 |
+| Encrypted folders in the [format of rclone crypt](/storage/encrypted#the-format-of-rclone) | Yes, not tried on the iPhone |
 
 ## Storage
 

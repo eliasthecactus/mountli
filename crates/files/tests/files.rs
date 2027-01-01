@@ -632,6 +632,43 @@ async fn a_restart_does_not_forget_what_was_moved_aside() {
 }
 
 #[tokio::test]
+async fn what_disappears_while_it_was_moved_aside_is_not_looked_for_forever() {
+    let server = TestServer::empty().unwrap();
+    for name in ["One", "Two"] {
+        server.control.write(&format!("/{name}.txt"), name);
+        server.control.create_folder(&format!("/{name}"));
+        server.control.write(&format!("/{name}/Letter.txt"), name);
+    }
+    for (one, two) in [("One.txt", "Two.txt"), ("One", "Two")] {
+        let device = device(&server);
+        let files = &device.files;
+        let id = async |name: &str| files.at(&format!("/{name}")).await.unwrap().id;
+        let (first, second) = (id(one).await, id(two).await);
+        if one == "One" {
+            assert_eq!((device.names("/One").await.len(), device.names("/Two").await.len()), (1, 1));
+        }
+        // They swap their names, so one of them gets a hidden one. Then the server refuses the next steps.
+        let before = server.control.history().len();
+        server.control.fail(iter::once(Fault::None).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+        files.rename(first, Files::ROOT, "Three", false).unwrap();
+        files.rename(second, Files::ROOT, one, false).unwrap();
+        files.rename(first, Files::ROOT, two, false).unwrap();
+        while !server.control.history()[before..].iter().any(|request| request.ends_with(" 503")) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let away = server.control.all().into_keys().find(|path| path.starts_with("/.mountli-away-")).unwrap();
+        // Somebody cleans up on the server.
+        server.control.remove(&away);
+        server.control.fail_no_more();
+        device.finish().await;
+        let names = device.names("/").await;
+        let there: Vec<_> = server.control.all().into_keys().filter(|path| path.matches('/').count() == 1).collect();
+        assert_eq!(names.iter().map(|name| format!("/{name}")).collect::<Vec<_>>(), there);
+        assert_eq!(names.iter().filter(|name| [one, two].contains(&name.as_str())).count(), 1, "{names:?}");
+    }
+}
+
+#[tokio::test]
 async fn something_moved_aside_can_take_the_name_of_the_folder_it_is_in() {
     let server = TestServer::empty().unwrap();
     server.control.create_folder("/Work");

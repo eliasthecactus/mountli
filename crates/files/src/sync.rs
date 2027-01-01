@@ -200,6 +200,17 @@ impl Shared {
                 self.moved(row, place, Some(entry), known)
             }
             (Err(Error::Exists), Ok(entry)) => self.step_aside(row.id, &place, &entry),
+            (Err(Error::Absent), Err(Error::Absent)) if Self::lost(storage, row, from).await? => {
+                let mut core = self.core();
+                core.db.set_leaves(row.id, None)?;
+                let current = core.db.get(row.id)?;
+                // If its folder has moved here in the meantime, this was a look into the wrong place.
+                if current.there != row.there || core.db.server_path(row.id).is_ok_and(|path| path != from) {
+                    return Err(Error::Absent);
+                }
+                core.vanished += u64::from(row.folder);
+                self.nowhere(core, &current)
+            }
             (Err(Error::Absent), _) => {
                 // Somebody else has moved or deleted it. A look into the old folder shows what remains.
                 self.core().db.set_leaves(row.id, None)?;
@@ -210,6 +221,21 @@ impl Shared {
             }
             (Err(error), _) => Err(error),
         }
+    }
+
+    /// Whether something with a hidden name is gone for good. No list shows such names, so somebody has to ask for it.
+    async fn lost(storage: &Storage, row: &Row, path: &str) -> Result<bool> {
+        if !row.there.as_ref().is_some_and(|(_, called)| called.starts_with(AWAY)) {
+            return Ok(false);
+        }
+        let absent = |answer: Result<Entry>| match answer {
+            Ok(_) => Ok(false),
+            Err(Error::Absent) => Ok(true),
+            Err(error) => Err(error),
+        };
+        let above = path.rsplit_once('/').map_or("/", |(above, _)| if above.is_empty() { "/" } else { above });
+        // Without the folder around it, this says nothing about the thing itself.
+        Ok(absent(storage.look(path, row.folder).await)? && !absent(storage.look(above, true).await)?)
     }
 
     /// Finds out in the background what has happened in a folder on the server.

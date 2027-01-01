@@ -58,7 +58,7 @@ class FilesProvider : DocumentsProvider() {
                 .add(Root.COLUMN_DOCUMENT_ID, documentId(root.location, top))
                 .add(Root.COLUMN_TITLE, root.name)
                 .add(Root.COLUMN_SUMMARY, root.service)
-                .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_IS_CHILD or writable)
+                .add(Root.COLUMN_FLAGS, FIND or writable)
                 .add(Root.COLUMN_MIME_TYPES, "*/*")
                 .add(Root.COLUMN_ICON, R.drawable.mountli)
         }
@@ -80,6 +80,19 @@ class FilesProvider : DocumentsProvider() {
         // The Files app then shows that there is more to come, and asks again when it hears of a change.
         cursor.extras = Bundle().apply { putBoolean(DocumentsContract.EXTRA_LOADING, listing.loading) }
         for (document in listing.documents) add(cursor, location, document)
+        return cursor
+    }
+
+    /** Only what is known on this device. The server is not asked. */
+    override fun querySearchDocuments(root: String, text: String, projection: Array<String>?): Cursor {
+        val cursor = MatrixCursor(projection ?: DOCUMENT)
+        for (document in answered { device.search(root, text) }) add(cursor, root, document)
+        return cursor
+    }
+
+    override fun queryRecentDocuments(root: String, projection: Array<String>?): Cursor {
+        val cursor = MatrixCursor(projection ?: DOCUMENT)
+        for (document in answered { device.recent(root) }) add(cursor, root, document)
         return cursor
     }
 
@@ -229,6 +242,7 @@ class FilesProvider : DocumentsProvider() {
 
     private companion object {
         const val TAG = "mountli"
+        const val FIND = Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_SUPPORTS_SEARCH or Root.FLAG_SUPPORTS_RECENTS
         const val CHANGE =
             Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_MOVE
 

@@ -58,6 +58,11 @@ async function run() {
   const before = running();
   shell(`am start -W -n ${app}/.MainActivity`);
   await eventually("the first page", () => pages() === 1);
+  // The bars of the system are above and below the page, and not on top of it.
+  const views = shell(`dumpsys activity ${app}/.MainActivity`);
+  const [, top, bottom] = views.match(/RustWebView\{\S+ \S+ \S+ \d+,(\d+)-\d+,(\d+)/);
+  const [, height] = shell("wm size").match(/x(\d+)/);
+  if (top === "0" || bottom === height) throw new Error(`The page goes from ${top} to ${bottom} of ${height}.`);
 
   const options = { address };
   await call("location.add", { form: { name: "Smoke", provider: "webdav", options } });

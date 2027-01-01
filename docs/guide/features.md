@@ -36,19 +36,21 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | More than 50 deletions at once wait for your yes | Yes |
 | A folder that is suddenly empty is a fault, not a deletion | Yes |
 | Read-only locations | Yes |
+| A stored login is never sent to another server | Yes |
 | File locks for Office | 0.6 |
 | Earlier versions of a file | 0.6 |
 | Encrypted folders, Cryptomator and rclone crypt | 0.5 |
 
 ## Storage
 
-Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr and pCloud are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
+Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
 
 ## Around it
 
 | | |
 |---|---|
 | Logins encrypted, with the key in the safe of your system | Yes, on Android the key is a file in the private folder of the app |
+| Signing in with the browser, for Nextcloud, Dropbox, Google Drive and OneDrive | Yes, on a computer |
 | [Command line](./command-line) for servers without a screen | Yes |
 | A sign in the menu bar or tray, and a start at login | Yes |
 | The same interface in a browser | On the same computer. From others in 0.3 |

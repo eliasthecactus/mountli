@@ -15,7 +15,7 @@ OneDrive, Google Drive and Dropbox are opened with a login in your browser. Moun
 3. Press **Sign in with the browser**, and agree on the page that opens.
 4. Go back to Mountli. It continues by itself.
 
-This works in the app on a Mac, on Windows and on Linux. After the login, the browser has to find its way back to Mountli, and it can only do that on the same computer. On a phone and in the web client, Mountli does not offer these three yet.
+This works in the app on a Mac, on Windows and on Linux, and with [`mountli add --browser`](/guide/command-line#mountli-add). After the login, the browser has to find its way back to Mountli, and it can only do that on the same computer. On a phone and in the web client, Mountli does not offer these three yet.
 
 ## An app of your own
 
@@ -81,6 +81,8 @@ With an account from work or school, somebody there may have to allow the app fi
 | Changes from elsewhere | Every open folder is listed | Every open folder is listed | Every open folder is listed |
 | Shared with you | Later | Later | What is in your Dropbox |
 | Documents without a real file | OneNote notebooks and shortcuts to shared folders are not shown yet | Google Docs, Sheets and shortcuts are not shown yet | Paper is not shown yet |
+
+**Deleting a folder** also deletes the documents in it that Mountli does not show. All three services keep them in their own trash for a while, where you can get them back.
 
 Dropbox could refuse to replace a file that somebody else has changed. The library that Mountli uses does not pass this on yet.
 

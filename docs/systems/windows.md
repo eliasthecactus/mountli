@@ -1,6 +1,10 @@
 # Windows
 
-<Status is="planned" in="0.1" />
+<Status is="works">
+
+Folders you can write to work, and are tested on a Windows without a person in front of it. There is no installer yet, so you [build Mountli yourself](/guide/try-it).
+
+</Status>
 
 Your locations appear in the sidebar of Explorer, with the status signs you know from OneDrive.
 
@@ -12,7 +16,7 @@ Mountli uses the [Cloud Files API](https://learn.microsoft.com/windows/win32/cfa
 - **Free up space** in the menu of a file removes the local copy.
 - **Always keep on this device** keeps it.
 
-A small program, the agent, starts with your login. You can close the window of Mountli, and your folders stay.
+Mountli has to run for this. It sits in the tray, also when its window is closed, and can start when you log in.
 
 ## What to know
 

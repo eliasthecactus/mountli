@@ -84,18 +84,18 @@ As of 1 January 2027, with `mountli-testserver` on the same computer. The times 
 
 | | Linux | iPhone, simulator | Mac | Windows | Android |
 |---|---|---|---|---|---|
-| 1. 1,000 entries | 0.09 s | Mountli at once, iOS shows them after about 2 s | 1.6 s the first time | 0.2 to 1.3 s, once 3.3 s | open |
-| 2. 1 GB, right checksum | 0.7 s | yes | 5 s copied, 7 s read in pieces | 9 to 20 s, with Explorer 9 to 30 s | open |
-| 3. The middle of a file | one request of 1 MB | not possible on iOS | one request of 16 kB | not possible, the whole file comes first: 6 to 12 s for 1 GB | open |
-| 4. The server disappears | error after 30 s | “Waiting…”, continues by itself when the server is back | error after 46 s, the folder stays usable | error after 30 s, the folder stays usable | open |
-| 5. Mountli is ended | error at once, folder comes back | iOS starts it again and fetches the file completely | macOS starts it again, the program notices nothing | error at once, folder comes back and continues where it stopped | open |
+| 1. 1,000 entries | 0.09 s | Mountli at once, iOS shows them after about 2 s | 1.6 s the first time | 0.2 to 1.3 s, once 3.3 s | 0.05 s |
+| 2. 1 GB, right checksum | 0.7 s | yes | 5 s copied, 7 s read in pieces | 9 to 20 s, with Explorer 9 to 30 s | 38 to 50 s |
+| 3. The middle of a file | one request of 1 MB | not possible on iOS | one request of 16 kB | not possible, the whole file comes first: 6 to 12 s for 1 GB | one request of a part |
+| 4. The server disappears | error after 30 s | “Waiting…”, continues by itself when the server is back | error after 46 s, the folder stays usable | error after 30 s, the folder stays usable | error after 30 s, and writing goes on |
+| 5. Mountli is ended | error at once, folder comes back | iOS starts it again and fetches the file completely | macOS starts it again, the program notices nothing | error at once, folder comes back and continues where it stopped | Android starts it again |
 | 6. Memory | | 8.3 MB at most | 6.1 MB at most | | |
 
 What is open, and why:
 
 - **Mac:** proven with a certificate for development. Whether it also works in a download outside the App Store needs a “Developer ID”.
 - **Windows:** proven on Windows Server 2025 on GitHub, again with every pull request. The test allows 2 seconds for the folder with 1,000 entries. One machine of 19 needed 3.3 seconds, so this test can fail now and then. Mountli has its answer after 10 milliseconds, the rest is Windows writing the entries on the disk. Nobody has looked at it in Explorer on an ordinary Windows 11 yet.
-- **Android:** the code passes the type check, and has never run. The test is part of the checks on GitHub.
+- **Android:** proven in emulators with Android 8 and 15 on GitHub, again with every pull request. Nobody has used it on a real phone yet.
 - **iPhone:** the simulator does not enforce the limit for memory. The number has to be confirmed on a real device.
 
 ### Try it yourself

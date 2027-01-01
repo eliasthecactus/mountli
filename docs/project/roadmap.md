@@ -18,7 +18,7 @@ One folder from a test server, in Finder, in the Files app, in Explorer, on Linu
 
 ## 3. Engine and safe saving <Badge type="tip" text="now" />
 
-Files, local copies, outbox, conflicts and the vault for logins. Folders on all five systems can be written to. WebDAV, SFTP, FTP, S3, Azure, Google Cloud Storage, Swift, Seafile, Koofr and pCloud, and adding them in the app.
+Files, local copies, outbox, conflicts and the vault for logins. Folders on all five systems can be written to. WebDAV, SFTP, FTP, S3, Azure, Google Cloud Storage, Swift, Seafile, Koofr and pCloud, and adding them in the app. Signing in with the browser, also for Dropbox, Google Drive and OneDrive. A sign in the menu bar or tray, and a start at login.
 
 **Done when** the tests for storage, for pulled plugs and for two devices pass, on every pull request. [How a save works](/develop/saving)
 
@@ -26,8 +26,6 @@ Files, local copies, outbox, conflicts and the vault for logins. Folders on all 
 
 Mac, Windows and Linux.
 
-- The sign in the menu bar or tray, and a start at login
-- Signing in through the browser instead of app passwords
 - **Keep on this device** and **Free up space** in the menu of Finder and Explorer, and the signs of OneDrive there
 - Import from rclone, Cyberduck and Mountain Duck
 - Signed updates
@@ -52,7 +50,7 @@ Your files in a browser, served by a NAS or home server: password, HTTPS, upload
 
 ## Release 0.4: cloud accounts
 
-OneDrive with SharePoint, Google Drive and Dropbox, registered by Mountli, so that nobody needs a client ID of their own. Google Docs and Sheets open in the browser.
+OneDrive, Google Drive and Dropbox already work with [an app of your own](/storage/cloud-accounts#an-app-of-your-own). With this release they are registered by Mountli, so that nobody needs that any more. SharePoint joins them. Google Docs and Sheets open in the browser.
 
 **Done when** they pass the same tests as the others, with real accounts.
 

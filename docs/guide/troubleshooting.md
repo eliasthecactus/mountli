@@ -26,6 +26,29 @@ Another program uses the port. Choose any free one:
 mountli serve --port 0
 ```
 
+## The folder is there, but nothing in it opens
+
+Mac and iPhone ask you first, and until then they do not start Mountli:
+
+- **Mac:** open **System Settings**, **General**, **Login Items & Extensions**, and switch **Mountli** on under **File Providers**.
+- **iPhone, iPad:** open **Files**, tap **Browse**, tap the location, and choose **Turn On**.
+
+## Something does not go to the server
+
+Open the location in Mountli. It says what it is waiting for:
+
+| Mountli says | What to do |
+|---|---|
+| It cannot reach the server | Nothing. Your changes are on your device, and go out by themselves later. |
+| The server does not accept the login | Enter the password again. Many services want a password for apps. |
+| The server shows another key | For SFTP. Ask whoever runs the server whether the key has changed. If not, somebody may be in between. |
+| The server refuses a file | The reason is next to it, for example a full storage or a name that is not allowed there. |
+| Many deletions wait | Look at the number. Agree if it was you. |
+
+## “The stored login belongs to the old address”
+
+You changed the address or the user of a location. Mountli does not send the stored password to a new place, so enter it again.
+
 ## The window stays empty on Linux
 
 Some graphics drivers have trouble with the web view of the system. Start Mountli once like this:

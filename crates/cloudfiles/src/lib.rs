@@ -27,7 +27,11 @@ use cloud_filter::root::{
     Connection, HydrationType, PopulationType, SecurityId, Session, SyncRootId, SyncRootIdBuilder, SyncRootInfo,
 };
 use mountli_files::{Change, Files};
-use tokio::{runtime::Handle, sync::broadcast::error::RecvError, task::AbortHandle};
+use tokio::{
+    runtime::Handle,
+    sync::{broadcast::error::RecvError, watch},
+    task::AbortHandle,
+};
 
 use filter::Filter;
 use index::Index;
@@ -43,6 +47,8 @@ const LONGEST_PATH: usize = 240;
 struct Shared {
     root: Arc<Path>,
     index: Arc<Mutex<Index>>,
+    /// Whether the folder ends now.
+    end: watch::Sender<bool>,
 }
 
 impl Shared {
@@ -69,6 +75,7 @@ impl Shared {
 pub struct Mount {
     connection: Option<Connection<Filter>>,
     events: Sender<Event>,
+    end: watch::Sender<bool>,
     keeper: Option<JoinHandle<()>>,
     listener: AbortHandle,
 }
@@ -94,16 +101,17 @@ impl Mount {
                 memory
             }
         };
-        let shared = Shared { root: root.clone().into(), index: Arc::default() };
+        let shared = Shared { root: root.clone().into(), index: Arc::default(), end: watch::Sender::new(false) };
         let (events, arrived) = mpsc::channel();
         let keeper = Keeper::new(files.clone(), runtime.clone(), shared.clone(), arrived, memory);
         let listener = runtime.spawn(listen(files.clone(), events.clone())).abort_handle();
+        let end = shared.end.clone();
         let filter = Filter { files, runtime, shared, events: events.clone() };
         let connection = Session::new()
             .connect(&root, filter)
             .map_err(|error| io::Error::other(format!("Windows does not connect the folder: {error}")))?;
         let keeper = thread::Builder::new().name("folder".to_owned()).spawn(|| keeper.run())?;
-        Ok(Self { connection: Some(connection), events, keeper: Some(keeper), listener })
+        Ok(Self { connection: Some(connection), events, end, keeper: Some(keeper), listener })
     }
 
     pub fn end(mut self) -> io::Result<()> {
@@ -113,6 +121,7 @@ impl Mount {
 
     fn stop(&mut self) {
         self.listener.abort();
+        self.end.send_replace(true);
         let _ = self.events.send(Event::End);
         if let Some(keeper) = self.keeper.take() {
             let _ = keeper.join();

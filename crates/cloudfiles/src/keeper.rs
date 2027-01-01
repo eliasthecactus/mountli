@@ -41,6 +41,7 @@ pub enum Event {
     Listed(u64),
     /// Windows does not say any more what happens.
     Blind,
+    /// Only to wake the keeper up. What counts is that `Shared::end` says so.
     End,
 }
 
@@ -61,6 +62,8 @@ const FETCHES: usize = 2;
 enum Trouble {
     /// Another program is not done yet.
     Busy,
+    /// Mountli ends now, and goes on here after its next start.
+    Ending,
     Disk(io::Error),
     Files(Error),
 }
@@ -70,6 +73,7 @@ impl fmt::Display for Trouble {
     fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => text.write_str("it is in use"),
+            Self::Ending => text.write_str("Mountli ends"),
             Self::Disk(error) => write!(text, "{error}"),
             Self::Files(error) => text.write_str(error.kind()),
         }
@@ -210,7 +214,28 @@ impl Keeper {
         }
         self.uncover();
         self.remember();
-        true
+        !self.ends()
+    }
+
+    fn ends(&self) -> bool {
+        *self.shared.end.borrow()
+    }
+
+    /// Waits for something, but not longer than Mountli runs.
+    fn wait<T>(&self, work: impl Future<Output = std::result::Result<T, Error>>) -> Result<T> {
+        let mut end = self.shared.end.subscribe();
+        self.runtime.block_on(async {
+            tokio::select! {
+                answer = work => Ok(answer?),
+                _ = end.wait_for(|end| *end) => Err(Trouble::Ending),
+            }
+        })
+    }
+
+    /// Asks the server what is in a folder.
+    fn list(&self, folder: u64) -> Result<()> {
+        let late = |_| Error::Unreachable("it does not answer".to_owned());
+        self.wait(async { tokio::time::timeout(PATIENCE, self.files.list(folder)).await.map_err(late)?.map(drop) })
     }
 
     // What belongs to Mountli's own memory.
@@ -226,6 +251,10 @@ impl Keeper {
     /// The number of the last news only as long as nothing is left to do. Otherwise it stays in doubt, and the next
     /// start looks again.
     fn remember(&mut self) {
+        if self.ends() {
+            // Something may have been skipped.
+            return;
+        }
         let done = self.later.is_empty() && self.lost.is_empty();
         let until = if done { self.memory.until } else { self.saved.until };
         let memory = Memory { until, ..self.memory.clone() };
@@ -238,7 +267,7 @@ impl Keeper {
         let tries = self.tries.entry(path.clone()).or_default();
         *tries += 1;
         match trouble {
-            Trouble::Busy => tracing::debug!("a file is in use, try {tries}"),
+            Trouble::Busy | Trouble::Ending => tracing::debug!("a file is in use, try {tries}"),
             trouble if *tries <= 3 => tracing::warn!("a file cannot be brought over: {trouble}"),
             _ => {}
         }
@@ -272,6 +301,9 @@ impl Keeper {
         let mut folders = HashMap::new();
         let (mut order, mut new, mut gone) = (Vec::new(), Vec::new(), Vec::new());
         for path in paths.into_values() {
+            if self.ends() {
+                return;
+            }
             let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { continue };
             self.later.remove(&path);
             // What is in a folder that nobody knows yet is found together with it.
@@ -408,7 +440,7 @@ impl Keeper {
             let (start, usn) = (Instant::now(), found.usn);
             let same = || disk::usn(&path).is_ok_and(|now| now == usn);
             let work = self.files.take_if(note.id, base.edition, &path, found.modified, same);
-            let item = self.runtime.block_on(work)?;
+            let item = self.wait(work)?;
             self.taken.insert(note.id, (Instant::now(), start.elapsed()));
             // From here on, Mountli has it, whatever happens to the file.
             let (size, modified) = (item.size, millis(item.modified));
@@ -595,10 +627,8 @@ impl Keeper {
         let same = || disk::usn(&path).is_ok_and(|now| now == usn);
         let item = match before {
             Some((item, _)) if same_content(found, &item) => item,
-            Some((item, note)) => {
-                self.runtime.block_on(self.files.take_if(item.id, note.edition, &path, modified, same))?
-            }
-            None => self.runtime.block_on(self.files.add_if(parent, &entry.name, &path, modified, same))?,
+            Some((item, note)) => self.wait(self.files.take_if(item.id, note.edition, &path, modified, same))?,
+            None => self.wait(self.files.add_if(parent, &entry.name, &path, modified, same))?,
         };
         let note = Note { parent, name: entry.name.clone(), ..Note::of(&item) };
         self.shared.index().set(note.clone(), false);
@@ -644,8 +674,7 @@ impl Keeper {
         self.go_through(inside);
         if !matches!(item.state, State::Waiting | State::Here) {
             // The server may have something in it.
-            let list = async { tokio::time::timeout(PATIENCE, self.files.list(item.id)).await };
-            let _ = self.runtime.block_on(list);
+            let _ = self.list(item.id);
             self.names(item.id);
         }
         Ok(())
@@ -837,15 +866,16 @@ impl Keeper {
         let filled = self.shared.index().is_filled(folder);
         if !filled {
             let Some(path) = self.path(folder) else { return Ok(()) };
-            let late = |_| Error::Unreachable("it does not answer".to_owned());
-            let list = async { tokio::time::timeout(PATIENCE, self.files.list(folder)).await.map_err(late) };
-            self.runtime.block_on(list)??;
+            self.list(folder)?;
             self.shared.index().fill(folder);
             self.names(folder);
             disk::complete(&self.shared.at(&path))?;
         }
         let inside = self.shared.index().children(folder);
         for id in inside {
+            if self.ends() {
+                return Err(Trouble::Ending);
+            }
             let Some(seen) = self.seen(id) else { continue };
             self.keep(id, seen.folder)?;
         }
@@ -1018,6 +1048,9 @@ impl Keeper {
             }
         }
         self.go_through(paths);
+        if self.ends() {
+            return Err(Trouble::Ending);
+        }
         let deletions = deleted.len();
         for item in deleted {
             let moved = self.seen(item.id).is_some();

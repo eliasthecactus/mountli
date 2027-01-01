@@ -284,6 +284,45 @@ fn saving_as_programs_do_is_one_new_version() {
     assert_eq!(windows.names("").len(), 7, "{:?}", windows.names(""));
 }
 
+/// For a moment, the old and the new file are the same one for Mountli. Whenever it ends, both stay.
+#[test]
+fn an_old_version_that_was_moved_away_stays() {
+    const PAUSES: [u64; 6] = [0, 200, 500, 900, 1_300, 2_000];
+    let server = TestServer::empty().unwrap();
+    for number in 0..PAUSES.len() {
+        server.control.write(&format!("/Plan {number}.txt"), format!("old {number}"));
+        server.control.write(&format!("/Last year {number}.txt"), format!("older {number}"));
+    }
+    let mut windows = Windows::new(server);
+    for (number, pause) in PAUSES.into_iter().enumerate() {
+        let (plan, last) = (format!("Plan {number}.txt"), format!("Last year {number}.txt"));
+        windows.has(&plan, &format!("old {number}"));
+        windows.has(&last, &format!("older {number}"));
+        fs::rename(windows.at(&plan), windows.at(&last)).unwrap();
+        // Some programs save several times.
+        for part in ["new", "newer", "newest"] {
+            fs::write(windows.at(&plan), format!("{part} {number}")).unwrap();
+            thread::sleep(Duration::from_millis(pause / 3));
+        }
+        windows.stop();
+        windows.start();
+        let start = Instant::now();
+        loop {
+            // If Mountli ended before it could write down what was there, it keeps the replaced file as well, and the
+            // old version gets another name.
+            let (here, there) = (inside(&windows.folder), windows.texts());
+            let old = there.values().any(|text| *text == format!("old {number}"));
+            let new = there.get(&format!("/{plan}")).is_some_and(|text| *text == format!("newest {number}"));
+            if old && new && here.as_ref().is_ok_and(|here| *here == there) {
+                break;
+            }
+            let changed = windows.server.control.changed();
+            assert!(start.elapsed() < Duration::from_secs(45), "{number}: {here:#?}\n{there:#?}\n{changed:?}");
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
 #[test]
 fn what_others_do_appears_and_nobody_loses_anything() {
     let server = TestServer::empty().unwrap();

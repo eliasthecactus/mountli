@@ -328,12 +328,22 @@ impl Keeper {
                         continue;
                     };
                     let entry = Entry { parent, path: above.join(&name), name, found };
-                    match &entry.found.note {
-                        Some(note) if !self.found.contains_key(&note.id) => {
-                            order.push(note.id);
-                            self.found.insert(note.id, entry);
+                    let Some(id) = entry.found.note.as_ref().map(|note| note.id) else {
+                        new.push(entry);
+                        continue;
+                    };
+                    match self.found.remove(&id) {
+                        None => {
+                            order.push(id);
+                            self.found.insert(id, entry);
                         }
-                        _ => new.push(entry),
+                        // Two files say that they are the same one. It is the one in the place that Mountli knows.
+                        Some(other) => {
+                            let known = self.path(id).is_some_and(|known| same_path(&known, &entry.path));
+                            let (one, other) = if known { (entry, other) } else { (other, entry) };
+                            self.found.insert(id, one);
+                            new.push(other);
+                        }
                     }
                 }
                 Ok(None) => gone.push((path.clone(), parent, name.to_string_lossy().into_owned())),
@@ -372,6 +382,11 @@ impl Keeper {
     fn compare(&mut self, mut entry: Entry) -> Result<()> {
         let Some(mut written) = entry.found.note.clone() else { return Ok(()) };
         let (id, folder) = (written.id, entry.found.folder);
+        if !folder && entry.found.whole && self.has_successor(id, &entry.path) {
+            // The new file is the next version, so this one is a file of its own. This comes before everything else: its
+            // content does not belong to the new file, and it is no old version of it either.
+            return self.newcomer(entry);
+        }
         self.lost.remove(&id);
         let seen = self.seen(id);
         let item = match self.files.there(id) {
@@ -395,15 +410,9 @@ impl Keeper {
         };
 
         if (entry.parent, &entry.name) != (base.parent, &base.name) {
-            if !folder && entry.found.whole {
-                if self.has_successor(id, &entry.path) {
-                    // The new file is the next version, so this one is a file of its own.
-                    return self.newcomer(entry);
-                }
-                if !self.waited_long_enough(id, &entry.path) {
-                    self.later.insert(entry.path, Instant::now() + GRACE);
-                    return Ok(());
-                }
+            if !folder && entry.found.whole && !self.waited_long_enough(id, &entry.path) {
+                self.later.insert(entry.path, Instant::now() + GRACE);
+                return Ok(());
             }
             item = self.move_there(&entry, item)?;
         }
@@ -1001,7 +1010,10 @@ impl Keeper {
             // Mountli knew already that this one is gone. Somebody has brought it back.
             let back = matches!(files.there(note.id), Err(Error::Absent))
                 && news.as_ref().is_none_or(|news| !news.contains(&note.id));
-            if !back && seen.insert(note.id) {
+            // Two files can say that they are the same one, if the first was moved away for the second. Then the one that
+            // is still in its place counts.
+            let in_place = (note.parent, &note.name) == (entry.parent, &entry.name);
+            if !back && (seen.insert(note.id) || in_place) {
                 let mut index = shared.index();
                 index.set(note.clone(), entry.found.folder);
                 if entry.found.folder && entry.found.whole {

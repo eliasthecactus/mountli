@@ -285,8 +285,9 @@ async fn a_saved_file_keeps_its_tags() {
         let path = format!("/{name}");
         let entry = put(&storage, &path, Expect::Absent, content(1, 10)).await.unwrap();
 
+        let host = target.get("host");
         let config = smb2::ClientConfig {
-            addr: target.get("host").to_owned(),
+            addr: if host.contains(':') { host.to_owned() } else { format!("{host}:445") },
             username: target.get("user").to_owned(),
             password: secrets.get("password").to_owned(),
             ..Default::default()

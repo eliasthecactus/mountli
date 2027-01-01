@@ -238,7 +238,7 @@ jobs:
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, servers, browser, iphone, android, android-files, windows-files]
+    needs: [interface, documentation, engine, servers, windows-share, browser, container, iphone, android, android-files, windows-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

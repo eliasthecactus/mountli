@@ -36,16 +36,17 @@ export function App() {
           </a>
         </aside>
       )}
-      <main>
+      {/* A page of its own for each address, so that it starts at the top. */}
+      <main key={JSON.stringify(route)}>
         {problem && <p className="problem">{problem.message}</p>}
         {settings ? (
           <SettingsView overview={overview} />
         ) : route.page === "add" ? (
-          <AddView chosen={route.choice} />
+          <AddView chosen={route.choice} can={overview.can} />
         ) : route.page === "edit" && choice ? (
-          <FormView key={chosen.id} chosen={choice} location={chosen} />
+          <FormView key={chosen.id} chosen={choice} location={chosen} can={overview.can} />
         ) : shown ? (
-          <LocationView key={shown.id} location={shown} narrow={narrow} />
+          <LocationView key={shown.id} location={shown} can={overview.can} narrow={narrow} />
         ) : locations.length ? (
           list
         ) : (

@@ -8,6 +8,7 @@ mod db;
 mod merge;
 mod names;
 mod sync;
+mod wish;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -22,6 +23,7 @@ use std::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use mountli_storage::{AWAY, Error, Progress, Result, Space, Storage};
+use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Notify, broadcast},
     task::{AbortHandle, JoinHandle},
@@ -30,6 +32,7 @@ use tokio::{
 use content::{Content, here};
 use db::{Db, ROOT, Row, millis, moment};
 pub use names::stays_here;
+pub use wish::{Answer, Look, Wish};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -63,7 +66,7 @@ impl Default for Options {
 }
 
 /// Where a file is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     /// Only its name is here.
     Server,
@@ -78,7 +81,7 @@ pub enum State {
     Here,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub id: u64,
     pub parent: u64,
@@ -118,7 +121,7 @@ pub enum Change {
     Status,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Link {
     /// Nothing was asked yet.
     Unknown,
@@ -128,7 +131,7 @@ pub enum Link {
     Stopped(Error),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     pub path: String,
     pub up: bool,
@@ -136,7 +139,7 @@ pub struct Transfer {
     pub size: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     pub mine: u64,
     pub mine_path: String,
@@ -146,14 +149,14 @@ pub struct Conflict {
 }
 
 /// Something that happened to a file a while ago.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Past {
     pub path: String,
     pub time: SystemTime,
     pub state: State,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     pub link: Link,
     /// Since when this is so.
@@ -177,7 +180,7 @@ pub struct Status {
 }
 
 /// What to do about two versions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Choice {
     Both,
     Mine,
@@ -720,8 +723,7 @@ impl Files {
             let core = self.shared.core();
             (core.storage.clone(), core.space)
         };
-        if let Some((time, space)) = last.filter(|(time, _)| time.elapsed() < Duration::from_secs(60)) {
-            let _ = time;
+        if let Some((_, space)) = last.filter(|(time, _)| time.elapsed() < Duration::from_secs(60)) {
             return space;
         }
         let space = storage.space().await.ok().flatten();

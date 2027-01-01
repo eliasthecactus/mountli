@@ -199,12 +199,24 @@ pub enum Event {
     Held,
 }
 
+/// What is different from system to system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Abilities {
+    /// A person can choose files that always stay on this device.
+    pub keep: bool,
+    /// A location can be disconnected for a while.
+    pub pause: bool,
+    /// Mountli has the copies of the files itself, so a person can say how much space they may take.
+    pub limit: bool,
+}
+
 /// Everything the first screen needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Overview {
     pub version: String,
     /// True while made-up locations are shown to try the interface.
     pub examples: bool,
+    pub can: Abilities,
     pub settings: Settings,
     pub locations: Vec<Location>,
 }

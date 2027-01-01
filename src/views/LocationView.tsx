@@ -5,17 +5,20 @@ import { kindOf } from "../lib/providers";
 import { toEdit, toLocations } from "../lib/route";
 import { decide, decideDeletions, openFolder, pause, remove, retry } from "../lib/store";
 import { detail, happened, placeOf, summary, text } from "../lib/text";
-import type { Conflict, Location } from "../lib/types";
+import type { Abilities, Conflict, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
 import { FilesView, icons } from "./FilesView";
 
 const tabs = { activity: text.activity, files: text.files.tab, here: text.onThisDevice } as const;
 type Tab = keyof typeof tabs;
 
-export function LocationView({ location, narrow }: { location: Location; narrow: boolean }) {
+type Props = { location: Location; can: Abilities; narrow: boolean };
+
+export function LocationView({ location, can, narrow }: Props) {
   const [tab, setTab] = useState<Tab>("activity");
   const [removing, setRemoving] = useState(false);
   const { id, paused, problem } = location;
+  const all = (Object.keys(tabs) as Tab[]).filter((name) => name !== "here" || can.keep);
   return (
     <article className="page">
       {narrow && (
@@ -49,9 +52,11 @@ export function LocationView({ location, narrow }: { location: Location; narrow:
             {text.actions.retry}
           </button>
         )}
-        <button type="button" onClick={() => void pause(id, !paused)}>
-          {paused ? text.actions.resume : text.actions.pause}
-        </button>
+        {can.pause && (
+          <button type="button" onClick={() => void pause(id, !paused)}>
+            {paused ? text.actions.resume : text.actions.pause}
+          </button>
+        )}
         <a href={toEdit(id)}>{text.actions.edit}</a>
         <button type="button" onClick={() => setRemoving(true)}>
           {text.actions.remove}
@@ -94,15 +99,15 @@ export function LocationView({ location, narrow }: { location: Location; narrow:
         </section>
       )}
       <fieldset className="tabs" aria-label={location.name}>
-        {(Object.keys(tabs) as Tab[]).map((name) => (
+        {all.map((name) => (
           <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}>
             {tabs[name]}
           </button>
         ))}
       </fieldset>
       {tab === "activity" && <Recent location={location} />}
-      {tab === "files" && !paused && <FilesView location={location} />}
-      {tab === "here" && <Kept location={location} />}
+      {tab === "files" && !paused && <FilesView location={location} can={can} />}
+      {tab === "here" && <Kept location={location} can={can} />}
     </article>
   );
 }
@@ -183,16 +188,18 @@ function Recent({ location }: { location: Location }) {
   );
 }
 
-function Kept({ location }: { location: Location }) {
+function Kept({ location, can }: { location: Location; can: Abilities }) {
   return (
     <ul className="rows">
-      <li>
-        <HardDrive aria-hidden />
-        <span className="names">
-          <b>{text.used(location.space.used, location.space.limit)}</b>
-          <small>{text.usedHint}</small>
-        </span>
-      </li>
+      {can.limit && (
+        <li>
+          <HardDrive aria-hidden />
+          <span className="names">
+            <b>{text.used(location.space.used, location.space.limit)}</b>
+            <small>{text.usedHint}</small>
+          </span>
+        </li>
+      )}
       {location.kept.map(({ id, name }) => (
         <li key={id}>
           <Check aria-hidden />

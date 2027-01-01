@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Builds Mountli for the Mac with its part for Finder, or the small app that proves the extension on the iPhone.
+# Builds Mountli for the Mac and the iPhone with its part for Finder and the Files app, or the small app that proves it.
 #   scripts/apple.sh mac [--debug]   signed with the team in MOUNTLI_TEAM, because macOS loads no other extension
 #   scripts/apple.sh test            tests Finder with the real extension, from inside a debug build of the app
-#   scripts/apple.sh phone           for the simulator, without signing
+#   scripts/apple.sh app             Mountli for the simulator, without signing
+#   scripts/apple.sh phone           the small app for the simulator
 #   scripts/apple.sh check           the same, and then it uses the folder in the running simulator
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,9 +14,9 @@ case "${1:-}" in
   mac | test) target=aarch64-apple-darwin scheme=FilesMac sdk=macosx destination='platform=macOS,arch=arm64'
     signing=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$identity"
       "DEVELOPMENT_TEAM=${MOUNTLI_TEAM:?the number of your team at Apple}") ;;
-  phone | check) target=aarch64-apple-ios-sim scheme=ProofPhone sdk=iphonesimulator destination='generic/platform=iOS Simulator'
+  app | phone | check) target=aarch64-apple-ios-sim scheme=ProofPhone sdk=iphonesimulator destination='generic/platform=iOS Simulator'
     signing=(CODE_SIGN_IDENTITY=-) ;;
-  *) sed -n '2,6p' "$0"; exit 2 ;;
+  *) sed -n '2,7p' "$0"; exit 2 ;;
 esac
 
 export IPHONEOS_DEPLOYMENT_TARGET=16.0 MACOSX_DEPLOYMENT_TARGET=13.0
@@ -23,10 +24,19 @@ cargo build -p mountli-apple --features swift --release --locked --target "$targ
 cargo run -q -p mountli-ffi --features bindings --bin bindings --locked -- generate \
   --language swift --no-format --out-dir apple/generated "$libraries/$target/release/libmountli_apple.a"
 mv apple/generated/mountli_appleFFI.modulemap apple/generated/module.modulemap
+export MOUNTLI_LIBRARIES="$libraries" MOUNTLI_APPLE="$PWD/apple"
+if [ "$1" = app ]; then
+  project=src-tauri/gen/apple
+  [ -f "$project/project.yml" ] || npm run --silent tauri ios init -- --ci --skip-targets-install
+  grep -q app.yml "$project/project.yml" || sed -i '' '1i\
+include: [../../../apple/app.yml]
+' "$project/project.yml"
+  (cd "$project" && xcodegen generate --quiet)
+  exec npm run --silent tauri ios build -- --ci --debug --target aarch64-sim
+fi
 xcodegen generate --quiet --spec apple/project.yml
 xcodebuild -quiet -project apple/Mountli.xcodeproj -scheme "$scheme" -sdk "$sdk" -destination "$destination" \
-  -configuration Release -derivedDataPath "$products" "${signing[@]}" \
-  MOUNTLI_LIBRARIES="$libraries" MOUNTLI_PROFILE=release build
+  -configuration Release -derivedDataPath "$products" "${signing[@]}" build
 # Everything has to be inside the extension. The simulator would forgive a library outside, a real device does not.
 inside() {
   if otool -L "$1" | grep mountli_; then

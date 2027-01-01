@@ -6,3 +6,7 @@ useDefault = true
 [[allowlists]]
 description = "The key of Azurite, the emulator for Azure. Microsoft publishes it, and it opens nothing else."
 regexes = ['''Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==''']
+
+[[allowlists]]
+description = "The password of the servers that the tests start on the same computer."
+regexes = ['''^mountli:public-password$''']

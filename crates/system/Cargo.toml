@@ -17,7 +17,14 @@ tracing.workspace = true
 # `keyring` knows no iPhone. This is the part of it that does.
 [target.'cfg(target_os = "ios")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["protected"] }
+block2 = "0.6"
 keyring-core = "1"
+mountli-files.workspace = true
+mountli-storage.workspace = true
+objc2 = "0.6"
+objc2-foundation = "0.3"
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

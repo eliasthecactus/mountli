@@ -6,8 +6,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use mountli_files::{Files, Options};
-use mountli_storage::{Secrets, Storage, Target};
+use mountli_files::{Answer, Files, Options, Wish};
+use mountli_storage::{Error, Secrets, Storage, Target};
 use tokio::{runtime::Runtime, sync::Notify};
 
 use crate::{Ask, Call, Desk, Item, News, Refusal, Reply, ask::answer};
@@ -69,7 +69,25 @@ impl Location {
         let options = Options { limit: 0, read_only, system_keeps: true, ..Options::default() };
         let _inside = RUNTIME.enter();
         let storage = Storage::new(&target, &secrets)?;
-        Ok(Arc::new(Self(Side::Here(Files::open(folder.as_ref(), storage, options)?))))
+        // After a change of the settings, the last answers of the one before may take a moment.
+        for _ in 0..60 {
+            match Files::open(folder.as_ref(), storage.clone(), options.clone()) {
+                Err(Error::Here(why)) if why == Files::IN_USE => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                files => return Ok(Arc::new(Self(Side::Here(files?)))),
+            }
+        }
+        Err(Refusal::new("here", Files::IN_USE))
+    }
+
+    /// What the window of Mountli wants to know or to change, as JSON, and the answer to it.
+    pub fn window(&self, wish: Vec<u8>) -> Vec<u8> {
+        let answer: Result<Answer, Error> = match (&self.0, serde_json::from_slice::<Wish>(&wish)) {
+            (Side::Here(files), Ok(wish)) => RUNTIME.block_on(files.answer(wish)),
+            _ => Err(Error::Here(unexpected().to_string())),
+        };
+        serde_json::to_vec(&answer).unwrap_or_default()
     }
 
     pub fn about(&self, id: u64) -> Result<Item, Refusal> {

@@ -1,0 +1,79 @@
+//! What the interface wants from the files of a location. On the iPhone, they are in another process, so all of this can
+//! be sent.
+
+use mountli_storage::Result;
+use serde::{Deserialize, Serialize};
+
+use crate::{Choice, Files, Item, Status};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wish {
+    /// How everything is.
+    Look,
+    List {
+        folder: u64,
+    },
+    Keep {
+        id: u64,
+        keep: bool,
+    },
+    /// Removes the copy on this device.
+    Free {
+        id: u64,
+    },
+    Decide {
+        id: u64,
+        choice: Choice,
+    },
+    /// The answer to many deletions at once.
+    Delete {
+        agree: bool,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Answer {
+    Look(Box<Look>),
+    List {
+        /// The folders above this one, from the top, and the folder itself.
+        way: Vec<Item>,
+        items: Vec<Item>,
+    },
+    Done,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Look {
+    pub status: Status,
+    /// Number and path of everything that always stays on this device, and whether it is a folder.
+    pub kept: Vec<(u64, String, bool)>,
+}
+
+impl Files {
+    pub fn look(&self) -> Result<Look> {
+        Ok(Look { status: self.status()?, kept: self.kept()? })
+    }
+
+    pub async fn answer(&self, wish: Wish) -> Result<Answer> {
+        match wish {
+            Wish::Look => return Ok(Answer::Look(Box::new(self.look()?))),
+            Wish::List { folder } => {
+                let items = self.list(folder).await?;
+                let mut way = Vec::new();
+                let mut at = folder;
+                while at != Self::ROOT {
+                    let item = self.about(at)?;
+                    at = item.parent;
+                    way.insert(0, item);
+                }
+                return Ok(Answer::List { way, items });
+            }
+            Wish::Keep { id, keep } => self.keep(id, keep)?,
+            Wish::Free { id } => self.free(id)?,
+            Wish::Decide { id, choice } => self.decide(id, choice)?,
+            Wish::Delete { agree: true } => self.agree_to_delete(),
+            Wish::Delete { agree: false } => self.undo_delete()?,
+        }
+        Ok(Answer::Done)
+    }
+}

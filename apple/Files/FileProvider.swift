@@ -7,46 +7,52 @@ let log = Logger(subsystem: "ch.benavo.mountli", category: "files")
 /// The system starts this when somebody looks at a location in Finder or in the Files app, and ends it when it likes.
 /// It translates between the system and Mountli and decides nothing itself.
 final class FileProvider: NSObject, NSFileProviderReplicatedExtension {
-    private let location: Location?
-    private let manager: NSFileProviderManager?
+    let manager: NSFileProviderManager?
+    let name: String
     /// Files that are on their way between the system and Mountli.
     private let exchange: URL?
     /// Mountli's functions wait for an answer, so they run on threads of their own.
     private let queue = DispatchQueue(label: "ch.benavo.mountli.files", attributes: .concurrent)
     #if os(macOS)
     private let ahead = Ahead()
-    #endif
+    private let app: Location?
 
     required init(domain: NSFileProviderDomain) {
         manager = NSFileProviderManager(for: domain)
-        let name = domain.identifier.rawValue
+        name = domain.identifier.rawValue
         // The first part says which copy of Mountli it belongs to.
         let place = name.split(separator: "-", maxSplits: 1).first.map(String.init) ?? name
-        #if os(macOS)
         exchange = Shared.folder?.appendingPathComponent("exchange/\(place)", isDirectory: true)
-        location = Shared.folder.map { Location.inApp(socket: $0.appendingPathComponent(place).path, location: name) }
-        #else
-        exchange = Shared.folder?.appendingPathComponent("exchange/\(name)", isDirectory: true)
-        let files = Shared.folder?.appendingPathComponent("locations/\(name)", isDirectory: true)
-        if let files, let place = Shared.place(of: name) {
-            location = try? Location.here(
-                folder: files.path, target: place.target, secrets: place.secrets, readOnly: place.readOnly)
-        } else {
-            location = nil
+        app = Shared.folder.map { [name] in
+            Location.inApp(socket: $0.appendingPathComponent(place).path, location: name)
         }
-        #endif
         super.init()
-        if location == nil { log.error("the extension does not know where the files are") }
+        if app == nil { log.error("the extension does not know where the files are") }
     }
+
+    private func location() throws -> Location {
+        guard let app else { throw NSFileProviderError(.notAuthenticated) }
+        return app
+    }
+    #else
+    required init(domain: NSFileProviderDomain) {
+        manager = NSFileProviderManager(for: domain)
+        name = domain.identifier.rawValue
+        exchange = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        super.init()
+        queue.async { Places.clean() }
+    }
+
+    private func location() throws -> Location { try Places.location(name) }
+    #endif
 
     func invalidate() {}
 
     /// Runs `work` on a thread that may wait, and turns every problem into one that the system understands.
     func run(_ failed: @escaping (Error) -> Void, _ work: @escaping (Location) throws -> Void) {
-        queue.async { [location] in
+        queue.async { [self] in
             do {
-                guard let location else { throw NSFileProviderError(.notAuthenticated) }
-                try work(location)
+                try work(location())
             } catch {
                 log.error("a question of the system failed: \(Self.kind(of: error), privacy: .public)")
                 failed(Self.translate(error))

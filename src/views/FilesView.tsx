@@ -4,13 +4,13 @@ import { toProblem } from "../lib/engine";
 import { ago, bytes } from "../lib/format";
 import { free, keep, list } from "../lib/store";
 import { text } from "../lib/text";
-import type { Entry, Kind, Listing, Location } from "../lib/types";
+import type { Abilities, Entry, Kind, Listing, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
 
 export const icons: Record<Kind, typeof File> = { file: File, folder: Folder, image: Image };
 
 /** Everything in a location, and what of it is on this device. */
-export function FilesView({ location }: { location: Location }) {
+export function FilesView({ location, can }: { location: Location; can: Abilities }) {
   const [folder, setFolder] = useState<number | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
   const [wrong, setWrong] = useState<string | null>(null);
@@ -72,7 +72,7 @@ export function FilesView({ location }: { location: Location }) {
             key={entry.id}
             entry={entry}
             onOpen={() => setFolder(entry.id)}
-            onKeep={() => void act(keep(location.id, entry.id, !entry.kept))}
+            onKeep={can.keep ? () => void act(keep(location.id, entry.id, !entry.kept)) : null}
             onFree={() => void act(free(location.id, entry.id))}
           />
         ))}
@@ -81,7 +81,7 @@ export function FilesView({ location }: { location: Location }) {
   );
 }
 
-type RowProps = { entry: Entry; onOpen: () => void; onKeep: () => void; onFree: () => void };
+type RowProps = { entry: Entry; onOpen: () => void; onKeep: (() => void) | null; onFree: () => void };
 
 function Row({ entry, onOpen, onKeep, onFree }: RowProps) {
   const Icon = icons[entry.kind];
@@ -106,16 +106,18 @@ function Row({ entry, onOpen, onKeep, onFree }: RowProps) {
             {text.files.free}
           </button>
         )}
-        <button
-          type="button"
-          className="pin"
-          aria-pressed={entry.kept}
-          aria-label={`${entry.kept ? text.files.letGo : text.files.keep}: ${entry.name}`}
-          title={entry.kept ? text.files.letGo : text.files.keep}
-          onClick={onKeep}
-        >
-          <Pin aria-hidden />
-        </button>
+        {onKeep && (
+          <button
+            type="button"
+            className="pin"
+            aria-pressed={entry.kept}
+            aria-label={`${entry.kept ? text.files.letGo : text.files.keep}: ${entry.name}`}
+            title={entry.kept ? text.files.letGo : text.files.keep}
+            onClick={onKeep}
+          >
+            <Pin aria-hidden />
+          </button>
+        )}
         {folder ? <span className="nodots" /> : <TwoDots place={entry.place} />}
       </span>
     </li>

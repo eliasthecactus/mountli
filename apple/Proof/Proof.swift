@@ -16,7 +16,8 @@ struct ProofApp: App {
             Text(state).padding().task {
                 do {
                     let set = ProcessInfo.processInfo.environment
-                    let usual = #"{"provider":"webdav","options":{"address":"http://127.0.0.1:8718"}}"#
+                    let address = set["MOUNTLI_CHECK"] ?? "http://127.0.0.1:8718"
+                    let usual = #"{"provider":"webdav","options":{"address":"\#(address)"}}"#
                     let target = set["MOUNTLI_TARGET"] ?? usual
                     if target.isEmpty {
                         try await NSFileProviderManager.remove(domain)

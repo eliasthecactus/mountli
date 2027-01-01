@@ -2,15 +2,16 @@ import { ArrowLeft, Cloud, Database, Server } from "lucide-react";
 import { choice, choices, type Group } from "../lib/providers";
 import { toChoice, toLocations } from "../lib/route";
 import { text } from "../lib/text";
+import type { Abilities } from "../lib/types";
 import { FormView } from "./FormView";
 
 const groups: Group[] = ["clouds", "servers", "buckets"];
 export const groupIcons: Record<Group, typeof Cloud> = { clouds: Cloud, servers: Server, buckets: Database };
 
 /** First what kind of storage it is, then how to reach it. */
-export function AddView({ chosen }: { chosen: string | null }) {
+export function AddView({ chosen, can }: { chosen: string | null; can: Abilities }) {
   const found = chosen ? choice(chosen) : undefined;
-  if (found) return <FormView key={found.id} chosen={found} location={null} />;
+  if (found) return <FormView key={found.id} chosen={found} location={null} can={can} />;
   return (
     <article className="page">
       <a className="back" href={toLocations}>

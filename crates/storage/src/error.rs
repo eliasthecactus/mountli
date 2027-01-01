@@ -1,9 +1,10 @@
 use opendal::ErrorKind;
+use serde::{Deserialize, Serialize};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// What can go wrong. Mountli reacts to the kind of an error, never to its text.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum Error {
     #[error("There is no such file or folder.")]
     Absent,

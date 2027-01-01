@@ -37,7 +37,14 @@ fn open_folder(app: &AppHandle, engine: &Engine, params: &Value) -> Result<Value
     let locations = engine.overview().map_err(|error| json!(error))?.locations;
     let location = locations.into_iter().find(|location| params["id"] == location.id.as_str());
     if let Some(folder) = location.and_then(|location| location.folder) {
-        app.opener().open_path(folder, None::<&str>).map_err(|error| problem(&error))?;
+        #[cfg(not(target_os = "ios"))]
+        let opened = app.opener().open_path(folder, None::<&str>);
+        // The Files app opens what comes after its own scheme.
+        #[cfg(target_os = "ios")]
+        let opened = tauri::Url::from_file_path(&folder).map_or(Ok(()), |url| {
+            app.opener().open_url(url.as_str().replacen("file", "shareddocuments", 1), None::<&str>)
+        });
+        opened.map_err(|error| problem(&error))?;
     }
     Ok(Value::Null)
 }

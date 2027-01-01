@@ -4,25 +4,55 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mountli_files::{Files, Item, Link, Options, State, Status};
+use mountli_files::{Answer, Files, Item, Link, Look, Options, State, Status, Wish};
 use mountli_storage::{Secrets, Storage};
 use tokio::runtime::Handle;
 
 use crate::{
     Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Space, Waiting,
     store::Saved,
-    system::{Setup, Shown, System},
+    system::{Desk, HandedOver, Order, Setup, Shown, System},
 };
 
 /// More than this does not fit on a screen.
 const ACTIVITIES: usize = 20;
 
+/// The files of a location that is running.
+#[derive(Clone)]
+pub enum Source {
+    Here(Files),
+    /// In another process.
+    There(Arc<dyn Desk>),
+}
+
+impl Source {
+    fn look(&self, now: bool) -> Result<Look> {
+        Ok(match self {
+            Self::Here(files) => files.look()?,
+            Self::There(desk) => desk.look(now)?,
+        })
+    }
+
+    /// May wait for the server.
+    pub fn ask(&self, wish: Wish, runtime: &Handle) -> Result<Answer> {
+        Ok(match self {
+            Self::Here(files) => runtime.block_on(files.answer(wish))?,
+            Self::There(desk) => desk.ask(wish)?,
+        })
+    }
+}
+
+pub fn unexpected() -> Error {
+    Error::System("the parts of Mountli have different versions".to_owned())
+}
+
 /// One location between its start and its end.
 pub struct Running {
-    pub files: Option<Files>,
+    pub files: Option<Source>,
     shown: Option<Box<dyn Shown>>,
     problem: Option<Problem>,
 }
@@ -44,12 +74,20 @@ impl Running {
         let mut running = Self { files: None, shown: None, problem: None };
         let started = secrets.and_then(|secrets| {
             let _inside = runtime.enter();
+            let Saved { id, name, target, read_only, .. } = saved;
+            let order = Order { id, name, read_only: *read_only, target, secrets: &secrets };
+            if let Some(answer) = system.hand_over(order) {
+                let HandedOver { shown, desk } = answer.map_err(Error::System)?;
+                running.shown = Some(shown);
+                running.files = Some(Source::There(desk));
+                return Ok(());
+            }
             let system_keeps = system.keeps_files();
             let limit = if system_keeps { 0 } else { saved.limit };
             let options = Options { limit, read_only: saved.read_only, system_keeps, ..Options::default() };
             let storage = Storage::new(&saved.target, &secrets)?;
             let files = open(&dir(data, &saved.id), storage, options)?;
-            running.files = Some(files.clone());
+            running.files = Some(Source::Here(files.clone()));
             let setup = Setup { id: &saved.id, name: &saved.name, read_only: saved.read_only, files };
             running.shown = Some(system.show(setup, runtime).map_err(Error::System)?);
             Ok(())
@@ -62,7 +100,7 @@ impl Running {
     }
 
     pub fn end(mut self) -> Result<()> {
-        if let Some(files) = &self.files {
+        if let Some(Source::Here(files)) = &self.files {
             files.settle()?;
         }
         self.shown.take().map_or(Ok(()), |shown| shown.end().map_err(Error::System))
@@ -81,7 +119,7 @@ impl Running {
     /// Changes that only exist on this device. Without files, nobody can say that there are none.
     pub fn waiting(&self) -> Result<usize> {
         match &self.files {
-            Some(files) => Ok(files.status()?.waiting_files),
+            Some(files) => Ok(files.look(true)?.status.waiting_files),
             None => {
                 Err(Error::System(self.problem.as_ref().map_or_else(String::new, |problem| problem.message.clone())))
             }
@@ -193,7 +231,15 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         location.place = if location.problem.is_some() { Place::Unreachable } else { Place::Both };
         return Ok(location);
     };
-    let status = files.status()?;
+    let Look { status, kept } = match files.look(false) {
+        Ok(look) => look,
+        Err(error) => {
+            // The other locations are still fine.
+            location.problem.get_or_insert(Problem::from(&error));
+            location.place = Place::Unreachable;
+            return Ok(location);
+        }
+    };
     let reachable = !matches!(status.link, Link::Offline(_) | Link::Stopped(_));
     if let Link::Stopped(error) = &status.link {
         location.problem = Some(Problem::from(&Error::from(error.clone())));
@@ -225,8 +271,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         })
         .collect();
     location.refused = status.problems.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
-    location.kept = files
-        .kept()?
+    location.kept = kept
         .into_iter()
         .map(|(id, path, folder)| Kept { id, kind: kind(&path, folder), name: path.trim_start_matches('/').to_owned() })
         .collect();

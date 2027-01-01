@@ -112,13 +112,14 @@ jobs:
       - run: rustup target add aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci
+      - run: command -v xcodegen || brew install xcodegen
       - run: npm run tauri ios init -- --ci --skip-targets-install
       - run: npm run icons
-      - run: npm run tauri ios build -- --ci --debug --target aarch64-sim
+      # The real app, with its part for the Files app inside.
+      - run: scripts/apple.sh app
       # An app in the simulator changes files in the folder, and asks a server each time whether it arrived.
       - name: Use the folder in the simulator
         run: |
-          command -v xcodegen || brew install xcodegen
           phone=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
           xcrun simctl bootstatus "$phone" -b
           MOUNTLI_SIMULATOR="$phone" scripts/apple.sh check

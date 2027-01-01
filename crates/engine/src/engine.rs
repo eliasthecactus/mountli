@@ -5,15 +5,15 @@ use std::{
     time::Duration,
 };
 
-use mountli_files::{Choice, Files};
+use mountli_files::{Answer, Choice, Files, Wish};
 use mountli_storage::{Secrets, Storage, Target};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::{
-    Error, Form, Listing, Location, Overview, Result, Settings, Step, VERSION, examples,
-    locations::{self, Running},
+    Abilities, Error, Form, Listing, Location, Overview, Result, Settings, Step, VERSION, examples,
+    locations::{self, Running, Source},
     store::{Saved, Store},
     system::{Nothing, System},
     vault::{Safe, Vault},
@@ -112,6 +112,11 @@ impl Engine {
         Ok(Overview {
             version: VERSION.to_owned(),
             examples: state.examples,
+            can: Abilities {
+                keep: self.system.can_keep(),
+                pause: self.system.can_pause(),
+                limit: !self.system.keeps_files(),
+            },
             settings: state.store.settings()?,
             locations: match state.examples {
                 true => examples::locations(),
@@ -165,47 +170,54 @@ impl Engine {
             "location.retry" => self.retry(&read::<String>(call, "id", params)?)?,
             "location.deletions" => {
                 let agree: bool = read(call, "agree", params.clone())?;
-                let files = self.files(&read::<String>(call, "id", params)?)?;
-                if agree { files.agree_to_delete() } else { files.undo_delete()? }
+                self.ask(&read::<String>(call, "id", params)?, Wish::Delete { agree })?;
             }
             "conflict.decide" => {
                 let choice: Decision = read(call, "choice", params.clone())?;
-                let file: u64 = read(call, "file", params.clone())?;
-                self.files(&read::<String>(call, "id", params)?)?.decide(file, choice.into())?;
+                let id: u64 = read(call, "file", params.clone())?;
+                let wish = Wish::Decide { id, choice: choice.into() };
+                self.ask(&read::<String>(call, "id", params)?, wish)?;
             }
             "files.list" => {
                 let folder: Option<u64> = read(call, "folder", params.clone())?;
-                let files = self.files(&read::<String>(call, "id", params)?)?;
-                return Ok(json!(self.list(&files, folder.unwrap_or(Files::ROOT))?));
+                let id: String = read(call, "id", params)?;
+                return Ok(json!(self.list(&id, folder.unwrap_or(Files::ROOT))?));
             }
             "files.keep" => {
                 let keep: bool = read(call, "keep", params.clone())?;
-                let file: u64 = read(call, "file", params.clone())?;
-                self.files(&read::<String>(call, "id", params)?)?.keep(file, keep)?;
+                let id: u64 = read(call, "file", params.clone())?;
+                self.ask(&read::<String>(call, "id", params)?, Wish::Keep { id, keep })?;
             }
             "files.free" => {
-                let file: u64 = read(call, "file", params.clone())?;
-                self.files(&read::<String>(call, "id", params)?)?.free(file)?;
+                let id: u64 = read(call, "file", params.clone())?;
+                self.ask(&read::<String>(call, "id", params)?, Wish::Free { id })?;
             }
             _ => return Err(Error::UnknownCall(call.to_owned())),
         }
         Ok(json!(self.overview()?))
     }
 
-    /// The files of a location that is running.
-    pub fn files(&self, id: &str) -> Result<Files> {
+    fn source(&self, id: &str) -> Result<Source> {
         lock(&self.state).running.get(id).and_then(|running| running.files.clone()).ok_or(Error::Unknown)
     }
 
-    fn list(&self, files: &Files, folder: u64) -> Result<Listing> {
-        let items = self.runtime()?.block_on(files.list(folder))?;
-        let mut way = Vec::new();
-        let mut at = folder;
-        while at != Files::ROOT {
-            let item = files.about(at)?;
-            way.insert(0, Step { id: item.id, name: item.name });
-            at = item.parent;
+    /// The files of a location that is running in this process.
+    pub fn files(&self, id: &str) -> Result<Files> {
+        match self.source(id)? {
+            Source::Here(files) => Ok(files),
+            Source::There(_) => Err(Error::Unknown),
         }
+    }
+
+    fn ask(&self, id: &str, wish: Wish) -> Result<Answer> {
+        self.source(id)?.ask(wish, self.runtime()?.handle())
+    }
+
+    fn list(&self, id: &str, folder: u64) -> Result<Listing> {
+        let Answer::List { way, items } = self.ask(id, Wish::List { folder })? else {
+            return Err(locations::unexpected());
+        };
+        let way = way.into_iter().map(|item| Step { id: item.id, name: item.name }).collect();
         let mut entries: Vec<_> = items.into_iter().map(locations::entry).collect();
         entries.sort_by_cached_key(|entry| (entry.kind != crate::Kind::Folder, entry.name.to_lowercase()));
         Ok(Listing { folder, way, entries })

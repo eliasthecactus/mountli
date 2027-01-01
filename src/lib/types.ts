@@ -79,4 +79,20 @@ export type Listing = { folder: number; way: { id: number; name: string }[]; ent
 
 export type Settings = { theme: Theme };
 
-export type Overview = { version: string; examples: boolean; settings: Settings; locations: Location[] };
+/** What is different from system to system. */
+export type Abilities = {
+  /** A person can choose files that always stay on this device. */
+  keep: boolean;
+  /** A location can be disconnected for a while. */
+  pause: boolean;
+  /** Mountli has the copies of the files itself, so a person can say how much space they may take. */
+  limit: boolean;
+};
+
+export type Overview = {
+  version: string;
+  examples: boolean;
+  can: Abilities;
+  settings: Settings;
+  locations: Location[];
+};

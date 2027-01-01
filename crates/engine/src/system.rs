@@ -1,8 +1,9 @@
 //! What the engine wants from an operating system. The crate `mountli-system` has the answers.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-use mountli_files::Files;
+use mountli_files::{Answer, Files, Look, Wish};
+use mountli_storage::{Secrets, Target};
 use tokio::runtime::Handle;
 
 /// One location, as a system gets it.
@@ -13,10 +14,49 @@ pub struct Setup<'a> {
     pub files: Files,
 }
 
+/// One location for a system that works with the files in another process.
+pub struct Order<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub read_only: bool,
+    pub target: &'a Target,
+    pub secrets: &'a Secrets,
+}
+
+/// The files of a location in another process.
+pub trait Desk: Send + Sync {
+    /// Answers at once, with what was true a moment ago if need be. Only if it has to be true `now`, it may wait.
+    fn look(&self, now: bool) -> mountli_storage::Result<Look>;
+
+    fn ask(&self, wish: Wish) -> mountli_storage::Result<Answer>;
+}
+
+/// A location that another process has taken over.
+pub struct HandedOver {
+    pub shown: Box<dyn Shown>,
+    pub desk: Arc<dyn Desk>,
+}
+
 pub trait System: Send + Sync {
     /// Whether the system has its own copies of the files, as Finder does. Then Mountli stores only changes.
     fn keeps_files(&self) -> bool {
         false
+    }
+
+    /// Whether a person can decide here that a file always stays on this device.
+    fn can_keep(&self) -> bool {
+        true
+    }
+
+    /// Whether a folder can be disconnected and come back later.
+    fn can_pause(&self) -> bool {
+        true
+    }
+
+    /// For a system that works with the files in a process of its own, as the iPhone does. Everybody else says nothing,
+    /// and then the files are opened here.
+    fn hand_over(&self, _: Order<'_>) -> Option<Result<HandedOver, String>> {
+        None
     }
 
     /// Shows a location in the file manager.

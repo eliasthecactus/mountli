@@ -4,6 +4,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "ios")]
+mod phone;
 
 use std::path::{Path, PathBuf};
 
@@ -38,7 +40,9 @@ fn system(data: &Path) -> Box<dyn System> {
     if let Some(finder) = mac::Finder::new(data) {
         return Box::new(finder);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "ios")]
+    return Box::new(phone::Phone);
+    #[cfg(not(any(target_os = "linux", target_os = "ios")))]
     Box::new(Nothing)
 }
 

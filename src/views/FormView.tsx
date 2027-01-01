@@ -5,13 +5,13 @@ import { type Choice, type Field, toForm } from "../lib/providers";
 import { toAdd, toLocation } from "../lib/route";
 import { save } from "../lib/store";
 import { text } from "../lib/text";
-import type { Location, Problem } from "../lib/types";
+import type { Abilities, Location, Problem } from "../lib/types";
 
 const GB = 1_000_000_000;
 const limits = [1, 5, 10, 20, 50, 100, 500].map((count) => count * GB);
 
 /** For a new location, and for changing one. Secrets that are known already are not shown, only that they are. */
-export function FormView({ chosen, location }: { chosen: Choice; location: Location | null }) {
+export function FormView({ chosen, location, can }: { chosen: Choice; location: Location | null; can: Abilities }) {
   const [typed, setTyped] = useState<Record<string, string>>(() => ({
     ...Object.fromEntries(chosen.fields.flatMap((field) => (field.value ? [[field.name, field.value]] : []))),
     ...location?.options,
@@ -65,19 +65,21 @@ export function FormView({ chosen, location }: { chosen: Choice; location: Locat
           value={name}
           onChange={setName}
         />
-        <label className="field">
-          <span>{text.add.space}</span>
-          <select value={limit} onChange={(event) => setLimit(Number(event.target.value))}>
-            {[...new Set([...limits, limit])]
-              .sort((a, b) => a - b)
-              .map((each) => (
-                <option key={each} value={each}>
-                  {bytes(each)}
-                </option>
-              ))}
-          </select>
-          <small>{text.add.spaceHint}</small>
-        </label>
+        {can.limit && (
+          <label className="field">
+            <span>{text.add.space}</span>
+            <select value={limit} onChange={(event) => setLimit(Number(event.target.value))}>
+              {[...new Set([...limits, limit])]
+                .sort((a, b) => a - b)
+                .map((each) => (
+                  <option key={each} value={each}>
+                    {bytes(each)}
+                  </option>
+                ))}
+            </select>
+            <small>{text.add.spaceHint}</small>
+          </label>
+        )}
         <label className="check">
           <input type="checkbox" checked={readOnly} onChange={(event) => setReadOnly(event.target.checked)} />
           {text.add.readOnly}
@@ -130,6 +132,7 @@ function Input({ field, known, value, onChange }: InputProps) {
     "aria-describedby": field.hint ? hint : undefined,
     autoComplete: "off",
     autoCapitalize: "none",
+    autoCorrect: "off",
     spellCheck: false,
   };
   const change = (event: { target: { value: string } }) => onChange(event.target.value);

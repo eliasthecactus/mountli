@@ -79,11 +79,13 @@ describe("providers", () => {
   it("asks only for what a login in the browser does not bring", () => {
     const names = (id: string, byHand: boolean, known: Parameters<typeof needed>[2] = []) =>
       needed(choice(id)!, byHand, known).map((field) => field.name);
-    expect(names("nextcloud", false)).toEqual(["address"]);
-    expect(names("nextcloud", true)).toEqual(["address", "user", "password"]);
-    expect(names("googledrive", false)).toEqual(["client", "clientSecret", "folder"]);
-    expect(names("dropbox", false)).toEqual(["client", "folder"]);
-    expect(names("dropbox", false, ["dropbox"])).toEqual(["folder"]);
+    // Every folder can be an encrypted one.
+    const vault = "vaultPassword";
+    expect(names("nextcloud", false)).toEqual(["address", vault]);
+    expect(names("nextcloud", true)).toEqual(["address", "user", "password", vault]);
+    expect(names("googledrive", false)).toEqual(["client", "clientSecret", "folder", vault]);
+    expect(names("dropbox", false)).toEqual(["client", "folder", vault]);
+    expect(names("dropbox", false, ["dropbox"])).toEqual(["folder", vault]);
     // The engine has an option and a secret of the same name.
     expect(form("googledrive", { client: "me", clientSecret: "x" })).toEqual({
       provider: "googledrive",
@@ -91,10 +93,18 @@ describe("providers", () => {
       secrets: { client: "x" },
     });
   });
+  it.each(choices.map(({ id }) => id))("%s never stores the password of an encrypted folder as an option", (id) => {
+    const typed = { vault: "cryptomator", vaultPassword: "a public password" };
+    const { options, secrets } = form(id, typed);
+    expect(secrets).toEqual({ vault: "a public password" });
+    expect(options.vault).toBe("cryptomator");
+    expect(JSON.stringify(options)).not.toContain("public");
+  });
   it("keeps a stored login only for the same server", () => {
     const old = { address: "https://a.example", user: "anna", preset: "nextcloud" };
     const same = (typed: Record<string, string>) => keepsLogin(old, { ...old, ...typed }, choice("webdav")!);
     expect(same({ folder: "/photos", password: "" })).toBe(true);
+    expect(same({ vault: "cryptomator", vaultPassword: "x" })).toBe(true);
     expect(same({ address: "https://b.example" })).toBe(false);
     expect(same({ user: "" })).toBe(false);
   });

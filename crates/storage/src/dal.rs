@@ -315,6 +315,11 @@ impl Dal {
         }
     }
 
+    /// A whole file, for somebody who does not know its size.
+    pub async fn whole(&self, file: &str) -> Result<Pieces> {
+        Ok(self.operator.reader(file).await?.into_bytes_stream(..).await?.map_err(Error::from).boxed())
+    }
+
     /// Whether the file is still what the person saw who changed it.
     async fn check(&self, file: &str, expect: &Expect) -> Result<()> {
         expect.check(self.look(file, false).await)

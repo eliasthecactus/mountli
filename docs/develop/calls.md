@@ -15,6 +15,7 @@ The interface, the web client and the command line use the engine through one fu
 | `examples.show` | `{ "on": true }` | Shows made-up locations until Mountli ends |
 | `ready` | none | The interface says that it is on the screen. For tests. |
 | `location.test` | `{ "form": Form, "id": "…" }` | Asks the server whether it works, and changes nothing. `id` only for a location that exists. |
+| `vault.create` | `{ "form": Form, "id": "…" }` | Makes an [encrypted folder](#encrypted-folders) out of an empty one. `id` as above. |
 | `location.add` | `{ "form": Form }` | Adds a location |
 | `location.change` | `{ "id": "…", "form": Form }` | Changes a location |
 | `location.remove` | `{ "id": "…", "force": false }` | Removes a location. With changes that wait, only with `force`. |
@@ -35,7 +36,7 @@ The interface, the web client and the command line use the engine through one fu
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |
 
-Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, and `files.versions` with a list.
+Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test`, `vault.create` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, and `files.versions` with a list.
 
 ## Overview
 
@@ -87,6 +88,18 @@ The stored login only belongs to the server it was entered for. If the address o
 | `koofr` | `address`, `user`, `folder` | `password` |
 | `pcloud` | `region`, `user`, `folder` | `password` |
 | `dropbox`, `googledrive`, `onedrive` | `client`, `folder` | `client`, only for Google. The lasting key comes from the login. |
+
+## Encrypted folders
+
+Every form can have the secret `vault`, the password of a folder that is encrypted with Cryptomator. The location then has the option `vault` with the value `cryptomator`, which says that it is one and nothing else. It stays when the password gets lost.
+
+| `code` | Means |
+|---|---|
+| `vault-password` | The password is wrong or missing. The login of the server was fine, otherwise it is `login`. |
+| `vault-empty` | The folder is empty. Ask the person, and then call `vault.create` with the same form. |
+| `vault-missing` | There is something else in this folder, and no vault |
+| `vault-unusable` | It is a vault that Mountli cannot open or may not create. The message says why. |
+| `damaged` | The content of a file or folder is not what somebody with the password has written |
 
 ## Signing in with the browser
 

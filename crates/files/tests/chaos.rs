@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use common::{Device, device_with, on_server};
+use common::{Device, device_on, encrypted, on_server, on_storage, storage};
 use mountli_files::{Files, Options};
 use mountli_testserver::{Fault, TestServer};
 
@@ -67,9 +67,15 @@ struct World {
     over: BTreeSet<String>,
     log: Vec<String>,
     direct: bool,
+    encrypted: bool,
 }
 
 impl World {
+    async fn there(&self) -> Vec<(String, String)> {
+        // Somebody who knows nothing of what the devices remember.
+        if self.encrypted { on_storage(&encrypted(&self.server, self.direct)).await } else { on_server(&self.server) }
+    }
+
     /// The text in a file, if the device can say it and has no other one by now. Reading takes time, and whoever
     /// deletes a file in this moment means what the device shows then.
     async fn text(&self, device: &Device, id: u64) -> Option<String> {
@@ -183,16 +189,21 @@ impl World {
     }
 }
 
-async fn run(seed: u64) {
+async fn run(seed: u64, secret: bool) {
     let direct = seed % 2 == 0;
     let server = TestServer::empty().unwrap();
     // Nobody looks at the server on its own account. This way the test knows what a person has seen.
     let options = Options { quiet: Duration::from_millis(5), fresh: Duration::from_secs(600), ..Options::default() };
-    let mut one = device_with(&server, direct, options.clone());
-    let two = device_with(&server, direct, options);
+    let connect = || if secret { encrypted(&server, direct) } else { storage(&server, direct) };
+    let (first, second) = (connect(), connect());
+    if secret {
+        first.create_vault().await.unwrap();
+    }
+    let mut one = device_on(&server, first, options.clone());
+    let two = device_on(&server, second, options);
     let dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (count, saved, over, log) = (0, BTreeSet::new(), BTreeSet::new(), Vec::new());
-    let mut world = World { server, dice, count, saved, over, log, direct };
+    let mut world = World { server, dice, count, saved, over, log, direct, encrypted: secret };
     for _ in 0..90 {
         for (name, device) in [("one", &one), ("two", &two)] {
             world.act(name, device).await;
@@ -210,7 +221,7 @@ async fn run(seed: u64) {
     println!("{}", world.log.join("\n"));
     let problem = heal(&world, &one, &two).await;
     if let Some(problem) = problem {
-        println!("Server: {:#?}", short(&on_server(&world.server)));
+        println!("Server: {:#?}", short(&world.there().await));
         println!("What happened there: {:#?}", world.server.control.history());
         println!("One: {:?}{}\nTwo: {:?}{}", one.files.status(), one.rows(), two.files.status(), two.rows());
         panic!("seed {seed}: {problem}");
@@ -235,7 +246,7 @@ async fn heal(world: &World, one: &Device, two: &Device) -> Option<String> {
             look_everywhere(&device.files).await;
         }
     }
-    let there: BTreeMap<String, String> = on_server(&world.server).into_iter().collect();
+    let there: BTreeMap<String, String> = world.there().await.into_iter().collect();
     for (name, device) in [("one", one), ("two", two)] {
         let mut here = BTreeMap::new();
         for (path, id, folder) in view(&device.files).into_iter().skip(1) {
@@ -260,10 +271,19 @@ async fn heal(world: &World, one: &Device, two: &Device) -> Option<String> {
 
 #[test]
 fn whatever_happens_nothing_gets_lost() {
+    run_all(32, false);
+}
+
+#[test]
+fn nothing_gets_lost_in_an_encrypted_folder() {
+    run_all(32, true);
+}
+
+fn run_all(usual: u64, secret: bool) {
     let number = |name: &str| std::env::var(name).ok().and_then(|text| text.parse::<u64>().ok());
     let seeds: Vec<u64> = match number("SEED") {
         Some(seed) => vec![seed],
-        None => (1..=number("SEEDS").unwrap_or(32)).collect(),
+        None => (1..=number("SEEDS").unwrap_or(usual)).collect(),
     };
     let workers: Vec<_> = (0..8)
         .map(|worker| {
@@ -273,7 +293,7 @@ fn whatever_happens_nothing_gets_lost() {
                 for seed in mine {
                     // One thread: between looking and changing, nothing else happens.
                     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                    let work = std::panic::AssertUnwindSafe(|| runtime.block_on(run(seed)));
+                    let work = std::panic::AssertUnwindSafe(|| runtime.block_on(run(seed, secret)));
                     if std::panic::catch_unwind(work).is_err() {
                         failed.push(seed);
                     }

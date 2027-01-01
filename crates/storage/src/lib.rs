@@ -17,6 +17,7 @@ mod reader;
 mod sftp;
 mod target;
 mod upload;
+mod vault;
 
 use std::{
     ops::Range,
@@ -28,8 +29,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use bytes::Bytes;
-use futures_util::Stream;
+use bytes::{Bytes, BytesMut};
+use futures_util::{Stream, StreamExt};
 
 pub use error::{Error, Result};
 pub use mark::Mark;
@@ -53,6 +54,9 @@ const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 pub const AWAY: &str = ".mountli-away-";
 /// Whoever moved it away does not come back. After this time everybody sees it again.
 const LOST: Duration = Duration::from_secs(60 * 60);
+
+/// The secret with the password of an encrypted folder, and the option that says that it is one.
+pub const VAULT: &str = "vault";
 
 /// A file on its way from the server.
 pub type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
@@ -117,6 +121,8 @@ enum Service {
     Dal(Box<dal::Dal>),
     Sftp(Box<sftp::Sftp>),
     Ftp(Box<ftp::Ftp>),
+    /// On top of one of the others.
+    Vault(Box<vault::Vault>),
 }
 
 /// Calls the same function of whatever service it is.
@@ -126,6 +132,7 @@ macro_rules! service {
             Service::Dal(service) => service.$name($($argument),*).await,
             Service::Sftp(service) => service.$name($($argument),*).await,
             Service::Ftp(service) => service.$name($($argument),*).await,
+            Service::Vault(service) => service.$name($($argument),*).await,
         }
     };
 }
@@ -155,14 +162,34 @@ impl Storage {
             Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
             _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
-        Ok(Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default() })
+        let storage = Self::on(service);
+        // The option stays when the password gets lost. Without it, the encrypted names would suddenly look like the
+        // files of this person.
+        if secrets.get(VAULT).is_empty() && target.get(VAULT).is_empty() {
+            return Ok(storage);
+        }
+        Ok(Self::on(Service::Vault(Box::new(vault::Vault::new(storage, secrets.get(VAULT))))))
+    }
+
+    fn on(service: Service) -> Self {
+        Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default() }
+    }
+
+    /// Turns an empty folder into an encrypted one, with the password that belongs to this storage.
+    pub async fn create_vault(&self) -> Result<()> {
+        self.rested()?;
+        match self.service.as_ref() {
+            Service::Vault(vault) => self.remember(vault.create().await),
+            _ => Err(Error::Password),
+        }
     }
 
     /// Whether a folder moves in one step, with everything in it. Without real folders, every file has to move.
     pub fn moves_folders(&self) -> bool {
         match self.service.as_ref() {
             Service::Dal(service) => service.moves_folders(),
-            Service::Sftp(_) | Service::Ftp(_) => true,
+            // Only the entry of the folder moves, and never its content.
+            Service::Sftp(_) | Service::Ftp(_) | Service::Vault(_) => true,
         }
     }
 
@@ -170,6 +197,7 @@ impl Storage {
         match self.service.as_ref() {
             Service::Dal(service) => service.guard(),
             Service::Sftp(_) | Service::Ftp(_) => Guard::Look,
+            Service::Vault(vault) => vault.guard(),
         }
     }
 
@@ -246,6 +274,7 @@ impl Storage {
     pub async fn space(&self) -> Result<Option<Space>> {
         match self.service.as_ref() {
             Service::Sftp(service) => service.space().await,
+            Service::Vault(vault) => vault.space().await,
             Service::Dal(_) | Service::Ftp(_) => Ok(None),
         }
     }
@@ -255,6 +284,9 @@ impl Storage {
         let found = std::mem::take(&mut *self.abandoned.lock().unwrap_or_else(PoisonError::into_inner));
         for path in found {
             let _ = service!(self, delete_file(&path, None));
+        }
+        if let Service::Vault(vault) = self.service.as_ref() {
+            vault.sweep().await;
         }
     }
 
@@ -275,7 +307,47 @@ impl Storage {
 
     /// A part of a file, piece by piece as it arrives. With a mark, only from this version.
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
-        service!(self, stream(file, range.clone(), mark))
+        self.part(file, range, mark, None).await
+    }
+
+    /// The same for somebody who knows the size of the file.
+    async fn part(&self, file: &str, range: Range<u64>, mark: Option<&Mark>, size: Option<u64>) -> Result<Pieces> {
+        match self.service.as_ref() {
+            Service::Dal(service) => service.stream(file, range, mark).await,
+            Service::Sftp(service) => service.stream(file, range, mark).await,
+            Service::Ftp(service) => service.stream(file, range, mark).await,
+            Service::Vault(service) => service.stream(file, range, mark, size).await,
+        }
+    }
+
+    /// A whole file that should have no more than `limit` bytes.
+    async fn small(&self, file: &str, limit: u64) -> Result<Bytes> {
+        self.rested()?;
+        let answer = match self.small_once(file, limit).await {
+            Err(Error::Unreachable(_)) => self.small_once(file, limit).await,
+            answer => answer,
+        };
+        self.remember(answer)
+    }
+
+    async fn small_once(&self, file: &str, limit: u64) -> Result<Bytes> {
+        let mut pieces = match self.service.as_ref() {
+            Service::Dal(service) => service.whole(file).await?,
+            // This one stops at the end of the file by itself.
+            Service::Sftp(service) => service.stream(file, 0..limit + 1, None).await?,
+            _ => {
+                let size = self.look(file, false).await?.size;
+                self.stream(file, 0..size.min(limit + 1), None).await?
+            }
+        };
+        let mut content = BytesMut::new();
+        while let Some(piece) = pieces.next().await {
+            content.extend_from_slice(&piece?);
+            if content.len() as u64 > limit {
+                return Err(Error::Damaged);
+            }
+        }
+        Ok(content.freeze())
     }
 
     /// For a program that jumps around in a file. See [`Reader`].

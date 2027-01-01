@@ -59,9 +59,11 @@ impl From<Error> for Failure {
             Error::Exists => Self::Exists,
             Error::Full => Self::Full,
             Error::Refused(_) => Self::Denied,
+            // Only the app can ask for another password.
             Error::Login | Error::Fingerprint(_) => Self::Login,
+            Error::Password | Error::NoVault { .. } | Error::Vault(_) => Self::Login,
             Error::Changed | Error::Unreachable(_) | Error::Address(_) => Self::Unreachable,
-            Error::Here(_) => Self::Here,
+            Error::Damaged | Error::Here(_) => Self::Here,
         }
     }
 }

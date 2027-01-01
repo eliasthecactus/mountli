@@ -143,6 +143,10 @@ fn refuse(error: &Error) -> CloudErrorKind {
     let (reason, kind) = match error {
         Error::Absent => ("it is not there", CloudErrorKind::NotInSync),
         Error::Login => ("the login is not accepted", CloudErrorKind::AuthenticationFailed),
+        Error::Password | Error::NoVault { .. } | Error::Vault(_) => {
+            ("the encrypted folder cannot be opened", CloudErrorKind::AuthenticationFailed)
+        }
+        Error::Damaged => ("the encrypted content is damaged", CloudErrorKind::Unsuccessful),
         Error::Refused(_) => ("the server refuses", CloudErrorKind::AccessDenied),
         Error::Unreachable(_) | Error::Address(_) => {
             ("the server is not reachable", CloudErrorKind::NetworkUnavailable)

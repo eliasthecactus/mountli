@@ -203,7 +203,12 @@ impl Ftp {
         let mut borrowed = self.borrow().await?;
         let path = self.path(file);
         if let Some(mark) = mark {
-            Expect::Same(mark.clone()).check(borrowed.connection.look(&path, false).await)?;
+            let entry = borrowed.connection.look(&path, false).await?;
+            let size = entry.size;
+            Expect::Same(mark.clone()).check(Ok(entry))?;
+            if size < range.end {
+                return Err(Error::Changed);
+            }
         }
         soon(borrowed.connection.stream.resume_transfer(range.start as usize)).await?;
         let transfer = soon(borrowed.connection.stream.retr_as_stream(&path)).await?;

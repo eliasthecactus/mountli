@@ -13,7 +13,7 @@ use mountli_storage::{
 };
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Server {
     name: String,
     #[serde(flatten)]
@@ -52,11 +52,38 @@ fn names(mut entries: Vec<Entry>) -> Vec<String> {
     entries.into_iter().map(|entry| entry.name).collect()
 }
 
+/// Everything once more in an encrypted folder. Nothing may be different there.
+async fn check_encrypted(server: Server) {
+    let Server { name, mut target, mut secrets } = server;
+    if target.provider == Provider::Sftp {
+        let Err(Error::Fingerprint(found)) = Storage::new(&target, &secrets).unwrap().list("/").await else {
+            panic!("the key was not compared")
+        };
+        target.options.insert("fingerprint".to_owned(), found);
+    }
+    let plain = Storage::new(&target, &secrets).unwrap();
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let folder = format!("/Vault {time}");
+    plain.create_folder(&folder).await.unwrap();
+    let inside = format!("{}{folder}", target.get("folder").trim_end_matches('/'));
+    target.options.insert("folder".to_owned(), inside);
+    secrets.0.insert("vault".to_owned(), "a public password".to_owned());
+    let storage = Storage::new(&target, &secrets).unwrap();
+    assert_eq!(storage.list("/").await, Err(Error::NoVault { empty: true }), "{name}");
+    storage.create_vault().await.unwrap();
+    secrets.0.insert("vault".to_owned(), "another public password".to_owned());
+    assert_eq!(Storage::new(&target, &secrets).unwrap().list("/").await, Err(Error::Password), "{name}");
+    secrets.0.insert("vault".to_owned(), "a public password".to_owned());
+    check(Server { name: format!("{name}, encrypted"), target, secrets }).await;
+    assert_eq!(names(plain.list(&folder).await.unwrap()), ["d", "masterkey.cryptomator", "vault.cryptomator"]);
+    plain.delete_folder(&folder).await.unwrap();
+}
+
 async fn check(server: Server) {
     let Server { name, mut target, secrets } = server;
     let start = Instant::now();
     let mut storage = Storage::new(&target, &secrets).unwrap();
-    if target.provider == Provider::Sftp {
+    if target.provider == Provider::Sftp && target.get("fingerprint").is_empty() {
         // Before anybody has said that this is the right server, not even the login is sent.
         let Err(Error::Fingerprint(found)) = storage.list("/").await else { panic!("the key was not compared") };
         assert!(found.starts_with("SHA256:"));
@@ -66,6 +93,7 @@ async fn check(server: Server) {
     if !target.get("user").is_empty() {
         let mut wrong = secrets.clone();
         wrong.0 = BTreeMap::from([("password".to_owned(), "d3Jvbmc=".to_owned())]);
+        wrong.0.extend(secrets.0.get("vault").map(|password| ("vault".to_owned(), password.clone())));
         let answer = Storage::new(&target, &wrong).unwrap().list("/").await;
         assert_eq!(answer, Err(Error::Login), "{name}");
     }
@@ -196,7 +224,11 @@ async fn every_server_behaves_the_same() {
     let servers: Vec<Server> = serde_json::from_slice(&std::fs::read(Path::new(&list)).unwrap()).unwrap();
     let only = std::env::var("ONLY").unwrap_or_default();
     let running = servers.into_iter().filter(|server| server.name.contains(&only));
-    let running: Vec<_> = running.map(|server| (server.name.clone(), tokio::spawn(check(server)))).collect();
+    let both = |server: Server| async {
+        check(server.clone()).await;
+        check_encrypted(server).await;
+    };
+    let running: Vec<_> = running.map(|server| (server.name.clone(), tokio::spawn(both(server)))).collect();
     let mut failed = Vec::new();
     for (name, test) in running {
         if test.await.is_err() {

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, build/vaults]
   pull_request:
 
 permissions:
@@ -82,6 +82,18 @@ jobs:
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: crates/storage/tests/servers.sh all
+
+  # Encrypted folders, in turns with the official library of Cryptomator.
+  vault:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: 25 }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: crates/storage/tests/vault/run.sh
 
   # The real interface with the real engine behind it, as a computer and as a phone.
   browser:
@@ -206,7 +218,7 @@ jobs:
   # The one name that a pull request needs. A job that was skipped or cancelled counts as failed.
   verify:
     if: always()
-    needs: [interface, documentation, engine, servers, browser, iphone, android, android-files, windows-files]
+    needs: [interface, documentation, engine, servers, vault, browser, iphone, android, android-files, windows-files]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

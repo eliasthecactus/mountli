@@ -55,7 +55,8 @@ impl Shared {
                 }
                 Link::Offline(why.clone())
             }
-            Err(error @ (Error::Login | Error::Fingerprint(_) | Error::Address(_))) => Link::Stopped(error.clone()),
+            // Only a person can change something about these.
+            Err(error) if stops(error) => Link::Stopped(error.clone()),
             // This says nothing about the server.
             Err(Error::Here(_)) => return,
             _ => {
@@ -129,7 +130,8 @@ impl Shared {
         let mut core = self.core();
         match error {
             // It is the server and not this file.
-            Error::Unreachable(_) | Error::Login | Error::Fingerprint(_) | Error::Address(_) => {}
+            Error::Unreachable(_) => {}
+            error if stops(error) => {}
             // Something is different than expected. The next round looks again.
             Error::Absent | Error::Changed | Error::Exists => core.wait(id, PAUSES[0]),
             error => {
@@ -583,6 +585,19 @@ enum Sent {
     Done(Entry),
     Conflict(Entry),
     Gone,
+}
+
+/// Whether nothing works with this location until a person changes it.
+fn stops(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Login
+            | Error::Fingerprint(_)
+            | Error::Address(_)
+            | Error::Password
+            | Error::NoVault { .. }
+            | Error::Vault(_)
+    )
 }
 
 /// Whether the server has exactly this content.

@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, VAULT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,7 +92,7 @@ impl Target {
     /// Whether the login of the other one would get to the same server in the same way. Otherwise it must not be used:
     /// whoever can change an address could read the password that way.
     pub fn may_use_login_of(&self, other: &Self) -> bool {
-        const INSIDE: [&str; 6] = ["folder", "bucket", "container", "library", "fingerprint", "preset"];
+        const INSIDE: [&str; 7] = ["folder", "bucket", "container", "library", "fingerprint", "preset", VAULT];
         let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !INSIDE.contains(&name.as_str()));
         self.provider == other.provider && names.all(|name| self.get(name) == other.get(name))
     }

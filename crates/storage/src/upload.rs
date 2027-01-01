@@ -2,7 +2,8 @@
 
 use std::{
     fs::File,
-    path::Path,
+    io::Write,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -12,7 +13,10 @@ use std::{
 
 use bytes::Bytes;
 
-use crate::{Error, Result};
+use crate::{Error, Result, beside};
+
+/// Up to this size, a file in another form is made in the memory.
+const SMALL: u64 = 1 << 20;
 
 /// Counts the bytes that are on their way. Cheap to clone, and everybody sees the same number.
 #[derive(Clone, Debug, Default)]
@@ -38,6 +42,8 @@ impl Progress {
 pub struct Source {
     content: Bytes,
     pub modified: Option<SystemTime>,
+    /// Where it is on the disk.
+    path: Option<PathBuf>,
 }
 
 impl Source {
@@ -48,11 +54,11 @@ impl Source {
         // An empty file has nothing to map, and some systems refuse it.
         let empty = file.metadata().map_err(here)?.len() == 0;
         let content = if empty { Bytes::new() } else { Bytes::from_owner(map(&file).map_err(here)?) };
-        Ok(Self { content, modified })
+        Ok(Self { content, modified, path: Some(path.to_owned()) })
     }
 
     pub fn bytes(content: impl Into<Bytes>) -> Self {
-        Self { content: content.into(), modified: None }
+        Self { content: content.into(), modified: None, path: None }
     }
 
     pub fn size(&self) -> u64 {
@@ -61,6 +67,49 @@ impl Source {
 
     pub fn content(&self) -> &Bytes {
         &self.content
+    }
+
+    /// The same file in another form, for example encrypted. If it is not small, it waits on the disk next to this one,
+    /// until nobody needs it any more.
+    pub(crate) fn rewritten(
+        &self,
+        size: u64,
+        fill: impl FnOnce(&[u8], &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>,
+    ) -> Result<Self> {
+        let Some(path) = self.path.as_ref().filter(|_| size > SMALL) else {
+            let mut content = Vec::with_capacity(size as usize);
+            fill(&self.content, &mut |part| {
+                content.extend_from_slice(part);
+                Ok(())
+            })?;
+            return Ok(Self { content: content.into(), modified: self.modified, path: None });
+        };
+        let here = |error: std::io::Error| Error::Here(error.to_string());
+        let mut new = Waiting { path: path.with_file_name(&beside("")[1..]), map: None };
+        let mut file = File::options().read(true).write(true).create_new(true).open(&new.path).map_err(here)?;
+        fill(&self.content, &mut |part| file.write_all(part).map_err(here))?;
+        new.map = Some(map(&file).map_err(here)?);
+        Ok(Self { content: Bytes::from_owner(new), modified: self.modified, path: None })
+    }
+}
+
+/// A file that disappears together with its last reader.
+struct Waiting {
+    map: Option<memmap2::Mmap>,
+    path: PathBuf,
+}
+
+impl AsRef<[u8]> for Waiting {
+    fn as_ref(&self) -> &[u8] {
+        self.map.as_deref().unwrap_or_default()
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        // Some systems do not delete a file that is in use.
+        self.map = None;
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

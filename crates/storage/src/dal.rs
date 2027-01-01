@@ -479,9 +479,16 @@ impl Dal {
             Err(error) => return Err(error),
         };
         let mut inside = self.everything(&old).await?;
+        // Some storages keep the folders of files that are gone, and say nothing about them when they are asked what is
+        // in there. So an earlier attempt may have left some, and only these names still tell where.
+        let names =
+            begun.as_ref().map_or_else(|| inside.keys().collect(), |begun| begun.files.keys().collect::<Vec<_>>());
+        let known = folders(names.into_iter().map(String::as_str));
         if inside.is_empty() {
-            // Only the last answer was missing.
             if begun.is_some() {
+                for folder in known {
+                    self.operator.delete(&format!("{old}{folder}")).await?;
+                }
                 self.operator.delete(&sign).await?;
             }
             return Err(Error::Absent);
@@ -541,7 +548,7 @@ impl Dal {
                 continue;
             }
             self.keep_folder(from).await?;
-            self.delete_copied(&old, inside, &copied).await?;
+            self.delete_copied(&old, inside, &copied, &known).await?;
             inside = self.everything(&old).await?;
             if inside.keys().all(|name| stay.contains(name)) {
                 break;
@@ -556,8 +563,9 @@ impl Dal {
         old: &str,
         inside: HashMap<String, Entry>,
         copied: &HashMap<String, Option<Mark>>,
+        known: &[String],
     ) -> Result<()> {
-        let folders = folders(inside.keys().map(String::as_str));
+        let folders = folders(inside.keys().chain(known).map(String::as_str));
         let files = inside.into_iter().filter(|(_, entry)| !entry.folder);
         let (files, others): (Vec<_>, Vec<_>) = files.partition(|(name, entry)| copied.get(name) == Some(&entry.mark));
         let files: Vec<_> = files

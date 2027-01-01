@@ -721,3 +721,49 @@ async fn a_folder_disappears_on_both_sides_while_a_file_in_it_is_open() {
     assert_eq!(on_server(&server), []);
     assert!(device.names("/").await.is_empty());
 }
+
+/// Whether some file on the server still has this content.
+fn there(server: &TestServer, text: &str) -> bool {
+    server.control.all().into_values().flatten().any(|content| content == text)
+}
+
+#[tokio::test]
+async fn a_folder_that_was_moved_aside_is_looked_into_before_the_one_around_it_goes() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.create_folder("/Work/Inner");
+    server.control.write("/Work/Inner/Old.txt", "old");
+    let device = device(&server);
+    assert_eq!((device.names("/Work").await.len(), device.names("/Work/Inner").await.len()), (1, 1));
+    // It leaves its place, and then the server refuses to delete it.
+    server.control.fail(iter::once(Fault::None).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+    device.remove("/Work/Inner").await.unwrap();
+    while !server.control.history().iter().any(|request| request.ends_with(" 503")) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let away = server.control.all().into_keys().find(|path| path.ends_with("/Old.txt")).unwrap();
+    server.control.write(&away.replace("Old", "New"), "from somebody who still had it open");
+    device.remove("/Work").await.unwrap();
+    server.control.fail_no_more();
+    device.finish().await;
+    assert!(there(&server, "from somebody who still had it open"), "{:?}", server.control.history());
+    assert_eq!(device.names("/Work/Inner").await, ["New.txt", "Old.txt"]);
+}
+
+#[tokio::test]
+async fn a_new_version_survives_when_the_old_one_is_moved_and_deleted_at_the_same_moment() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/Letter.txt", "old");
+    // Nobody looks on its own account, so this device does not hear about the change.
+    let device = device_with(&server, false, Options { fresh: Duration::from_secs(600), ..quick() });
+    assert_eq!(device.names("/Work").await, ["Letter.txt"]);
+    server.control.write("/Work/Letter.txt", "a new version");
+    server.control.fall_silent();
+    device.rename("/Work/Letter.txt", "/Work/Answer.txt").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    device.remove("/Work").await.unwrap();
+    server.control.come_back();
+    device.finish().await;
+    assert!(there(&server, "a new version"), "{:?}{}", server.control.history(), device.rows());
+}

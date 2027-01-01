@@ -261,9 +261,9 @@ impl Shared {
         if known {
             return core.db.set_mark(row.id, entry.mark.as_ref());
         }
-        // Somebody has changed it before it moved. With a change here as well, the old mark stays, and the next upload
-        // notices that there are two versions.
-        if !current.changed() && !core.written(row.id) {
+        // Somebody has changed it before it moved. If it was changed or deleted here as well, the old mark stays, and
+        // the next step for this file notices that there is another version.
+        if core.db.alive(row.id)? && !current.changed() && !core.written(row.id) {
             core.db.adopt(row.id, &entry)?;
             // Who has it open keeps the old version. Everybody else gets the new one.
             core.contents.remove(&row.id);
@@ -350,7 +350,20 @@ impl Shared {
     async fn only_known(&self, storage: &Storage, row: &Row, path: &str) -> Result<bool> {
         let mut folders = vec![(row.id, path.to_owned())];
         while let Some((id, path)) = folders.pop() {
-            let entries = storage.list(&path).await?;
+            let mut entries = match storage.list(&path).await {
+                Err(Error::Absent) if id != row.id => continue,
+                answer => answer?,
+            };
+            // What has already left its place has a name that no list shows, but it goes together with this folder.
+            let inside = self.core().db.children_on_server(id)?;
+            for row in inside {
+                let Some((_, called)) = row.there.filter(|(_, called)| called.starts_with(AWAY)) else { continue };
+                match storage.look(&join(&path, &called), row.folder).await {
+                    Ok(entry) => entries.push(Entry { name: called, ..entry }),
+                    Err(Error::Absent) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             let core = self.core();
             for entry in entries {
                 let Some(known) = core.db.at_server(id, &entry.name)? else {

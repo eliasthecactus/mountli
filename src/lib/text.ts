@@ -4,7 +4,8 @@ import { ago, bytes } from "./format";
 import type { Activity, Location, Place } from "./types";
 
 const files = (count: number) => (count === 1 ? "1 file" : `${count} files`);
-const changes = (count: number) => (count === 1 ? "1 change waits" : `${count} changes wait`);
+const changes = (count: number) => (count === 1 ? "1 change" : `${count} changes`);
+const waits = (count: number) => `${changes(count)} ${count === 1 ? "waits" : "wait"}`;
 
 /** What the two dots mean, for people who hear the interface instead of seeing it. */
 export const places: Record<Place, string> = {
@@ -26,7 +27,7 @@ export function summary(location: Location): string {
     case "both":
       return "Everything is saved";
     case "sending":
-      return `${files(location.waiting.files)} on ${location.waiting.files === 1 ? "its" : "their"} way`;
+      return `${changes(location.waiting.changes)} on ${location.waiting.changes === 1 ? "its" : "their"} way`;
     case "server":
       return "Everything is on the server";
     case "conflict":
@@ -43,14 +44,14 @@ export function detail(location: Location, now?: number): string {
     case "both":
       return "Nothing is waiting.";
     case "sending":
-      return `${bytes(location.waiting.bytes)} left. You can close the window.`;
+      return `${location.waiting.bytes ? `${bytes(location.waiting.bytes)} left. ` : ""}You can close the window.`;
     case "server":
       return "Files are fetched when you open them.";
     case "conflict":
       return "Both versions are kept. Decide when you have time.";
     case "unreachable": {
       const since = location.unreachableSince === null ? "" : `Last seen ${ago(location.unreachableSince, now)}. `;
-      const waiting = location.waiting.files ? `${changes(location.waiting.files)} on this device. ` : "";
+      const waiting = location.waiting.changes ? `${waits(location.waiting.changes)} on this device. ` : "";
       return `${since}${waiting}Mountli tries again by itself.`;
     }
   }

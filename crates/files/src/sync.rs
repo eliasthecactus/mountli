@@ -304,7 +304,9 @@ impl Shared {
                 changes.push(Change::Name { parent: place.0 as u64, name });
             }
             let entry = Entry { name: place.1.clone(), ..entry.clone() };
-            if core.reaches(place.0) && core.db.at_server(place.0, &place.1)?.is_none() {
+            // In a folder that was deleted here in the meantime, it stays unknown, so that it is not deleted as well.
+            let wanted = core.reaches(place.0) && core.db.alive(place.0)?;
+            if wanted && core.db.at_server(place.0, &place.1)?.is_none() {
                 core.appear(place.0, &entry, &mut changes)?;
             }
             core.later.remove(&id);
@@ -763,7 +765,7 @@ impl Core {
     }
 
     /// A new file waits for the same name. Its upload replaces the old one in one step, so that there is always one.
-    fn replaced(&self, row: &Row) -> Result<bool> {
+    pub fn replaced(&self, row: &Row) -> Result<bool> {
         let Some((above, called)) = row.there.as_ref().filter(|_| !row.folder) else { return Ok(false) };
         let new = self.db.child(*above, called)?;
         Ok(new.is_some_and(|new| !new.folder && new.changed() && new.there.is_none() && !names::stays_here(called)))

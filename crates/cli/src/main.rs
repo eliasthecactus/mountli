@@ -220,10 +220,10 @@ fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
     for location in overview.locations {
         let state = match location.place {
             Place::Both => "everything saved".to_owned(),
-            Place::Sending => format!("{} on the way to the server", files(location.waiting.files)),
+            Place::Sending => format!("{} on the way to the server", changes(location.waiting.changes)),
             Place::Server => "everything is on the server".to_owned(),
             Place::Conflict => format!("{} changed in two places", files(location.conflicts.len() as u32)),
-            Place::Unreachable => format!("not reachable, {} waiting", files(location.waiting.files)),
+            Place::Unreachable => format!("not reachable, {} waiting", changes(location.waiting.changes)),
         };
         println!("{:width$}  {state}", location.name);
     }
@@ -232,6 +232,10 @@ fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
 
 fn files(count: u32) -> String {
     if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
+}
+
+fn changes(count: u32) -> String {
+    if count == 1 { "1 change".to_owned() } else { format!("{count} changes") }
 }
 
 /// Passwords never belong on a command line, where every program can read them.

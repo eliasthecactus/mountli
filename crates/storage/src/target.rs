@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, VAULT};
+use crate::{Error, Result, VAULT, VAULT_OPTIONS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +60,11 @@ impl Secrets {
 /// The options that say which files of a server belong to a location.
 const PLACE: [&str; 7] = ["folder", "share", "bucket", "container", "library", "site", VAULT];
 
+/// The same, together with the settings of an encrypted folder. With other ones, the files have other names.
+fn place() -> impl Iterator<Item = &'static str> {
+    PLACE.into_iter().chain(VAULT_OPTIONS)
+}
+
 impl Target {
     pub fn new(provider: Provider, options: &[(&str, &str)]) -> Self {
         let options = options.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
@@ -99,7 +104,7 @@ impl Target {
     /// Whether the login of the other one would get to the same server in the same way. Otherwise it must not be used:
     /// whoever can change an address could read the password that way.
     pub fn may_use_login_of(&self, other: &Self) -> bool {
-        let inside = |name: &str| PLACE.contains(&name) || ["fingerprint", "preset"].contains(&name);
+        let inside = |name: &str| place().any(|place| place == name) || ["fingerprint", "preset"].contains(&name);
         let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !inside(name));
         // For a library of SharePoint, a person has to allow more than for the own OneDrive.
         let allowed = self.get("site").is_empty() == other.get("site").is_empty();
@@ -108,7 +113,7 @@ impl Target {
 
     /// Whether both show the same files. A server with a new address still has them, but another folder has others.
     pub fn same_files(&self, other: &Self) -> bool {
-        self.provider == other.provider && PLACE.iter().all(|name| self.get(name) == other.get(name))
+        self.provider == other.provider && place().all(|name| self.get(name) == other.get(name))
     }
 
     /// Whether the storage may have earlier versions of a file. Some have to be told first that they should keep them.

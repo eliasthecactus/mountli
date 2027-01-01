@@ -10,7 +10,7 @@ mod keys;
 mod names;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -23,12 +23,13 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use zeroize::Zeroizing;
 
 use self::{
-    content::{FileKey, PIECE},
+    content::FileKey,
     keys::{Config, Key},
     names::{NORMAL, Names, SHORT},
 };
 use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, Version, Watch, away,
+    sealed::{Contents, Format, Shape, apart, random, split},
 };
 
 const CONFIG: &str = "/vault.cryptomator";
@@ -53,8 +54,6 @@ const TRUST: Duration = Duration::from_secs(5);
 const ALWAYS: Duration = Duration::MAX;
 /// Questions at the same time.
 const MANY: usize = 8;
-/// Keys of files that are being read.
-const KEYS: usize = 16;
 const SHORTEST_PASSWORD: usize = 8;
 
 pub struct Vault {
@@ -67,7 +66,7 @@ pub struct Vault {
     names: Mutex<HashMap<String, String>>,
     /// Whether a name that Cryptomator would write in another way is really there like this.
     odd: Mutex<HashMap<String, bool>>,
-    keys: Mutex<VecDeque<(String, Mark, Arc<FileKey>)>>,
+    contents: Contents<Open>,
     /// What was in each folder when somebody last looked, by its id.
     looked: Mutex<HashMap<String, u64>>,
     /// Folders on their way out, until nothing of them is left.
@@ -159,12 +158,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn random<const SIZE: usize>() -> Result<Zeroizing<[u8; SIZE]>> {
-    let mut bytes = Zeroizing::new([0; SIZE]);
-    getrandom::fill(&mut *bytes).map_err(|error| Error::Here(error.to_string()))?;
-    Ok(bytes)
-}
-
 /// Passwords, keys and salts from the tests of cryptolib, which is the official library.
 #[cfg(test)]
 fn sample(name: &str) -> String {
@@ -195,16 +188,6 @@ fn versions(entries: &[Entry]) -> u64 {
     entries.iter().map(version).fold(0, u64::wrapping_add)
 }
 
-/// For work that would keep others waiting.
-async fn apart<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work).await.map_err(|error| Error::Here(error.to_string()))?
-}
-
-/// The folder around it and its name. `None` for the top.
-fn split(path: &str) -> Option<(&str, &str)> {
-    path.trim_end_matches('/').rsplit_once('/')
-}
-
 /// A new id for a folder or a vault, in the usual form for such ids.
 fn new_id() -> Result<String> {
     let mut id = *random::<16>()?;
@@ -230,13 +213,24 @@ impl Open {
         }
     }
 
-    /// The size that is shown. Something that cannot be a file must not look like an empty one.
-    fn size(&self, sealed: u64) -> u64 {
-        self.config.combo.plain(sealed).unwrap_or(sealed.max(1))
+    fn file(&self, name: &str, about: Entry) -> Entry {
+        Entry { name: name.to_owned(), size: self.shape().shown(about.size), ..about }
+    }
+}
+
+impl Format for Open {
+    type Key = FileKey;
+
+    fn shape(&self) -> Shape {
+        self.config.combo.shape()
     }
 
-    fn file(&self, name: &str, about: Entry) -> Entry {
-        Entry { name: name.to_owned(), size: self.size(about.size), ..about }
+    fn key(&self, header: &[u8]) -> Result<FileKey> {
+        FileKey::open(&self.key, self.config.combo, header)
+    }
+
+    fn open(key: &FileKey, number: u64, piece: BytesMut) -> Result<Bytes> {
+        key.read(number, piece)
     }
 }
 
@@ -271,13 +265,13 @@ impl std::fmt::Debug for Vault {
 impl Vault {
     pub fn new(inner: Storage, password: &str) -> Self {
         Self {
+            contents: Contents::new(inner.clone()),
             inner,
             password: Zeroizing::new(password.to_owned()),
             opened: tokio::sync::Mutex::new(Opened::Not),
             folders: Mutex::default(),
             names: Mutex::default(),
             odd: Mutex::default(),
-            keys: Mutex::default(),
             looked: Mutex::default(),
             leaving: Mutex::default(),
             strays: Mutex::default(),
@@ -574,10 +568,6 @@ impl Vault {
     /// What was in this folder does not count any more, because something was changed from here.
     fn unsee(&self, id: &str) {
         lock(&self.looked).remove(id);
-    }
-
-    fn forget_key(&self, file: &str) {
-        lock(&self.keys).retain(|(known, _, _)| known != file);
     }
 
     /// Asks something about the folder that is known here, and at the same time whether it is still that one.
@@ -898,7 +888,7 @@ impl Vault {
         let trust = if mark.is_some() { ALWAYS } else { TRUST };
         let id = self.id(&open, around, trust, trust).await?;
         let spot = self.spot(&open, &id, name, false).await?;
-        match self.read_at(&open, spot.file(), range.clone(), mark, size).await {
+        match self.contents.read(&open, &spot.file(), range.clone(), mark, size).await {
             Err(Error::Absent) if mark.is_some() => {
                 // Perhaps its folder is another one by now.
                 let now = self.id(&open, around, Duration::ZERO, Duration::ZERO).await?;
@@ -906,92 +896,10 @@ impl Vault {
                     return Err(Error::Absent);
                 }
                 let spot = self.spot(&open, &now, name, false).await?;
-                self.read_at(&open, spot.file(), range, mark, size).await
+                self.contents.read(&open, &spot.file(), range, mark, size).await
             }
             answer => answer,
         }
-    }
-
-    async fn read_at(
-        &self,
-        open: &Open,
-        file: String,
-        mut range: Range<u64>,
-        mark: Option<&Mark>,
-        size: Option<u64>,
-    ) -> Result<Pieces> {
-        let combo = open.config.combo;
-        let (mut mark, mut size) = (mark.cloned(), size);
-        // Both the end of the last piece and the version for more than one question have to be known.
-        if (size.is_none() && !range.end.is_multiple_of(PIECE)) || (mark.is_none() && range.start >= PIECE) {
-            let about = self.inner.look(&file, false).await?;
-            size = Some(combo.plain(about.size).ok_or(Error::Damaged)?);
-            mark = mark.or(about.mark);
-        }
-        range.end = range.end.min(size.unwrap_or(range.end));
-        if range.is_empty() {
-            return Ok(stream::empty().boxed());
-        }
-        let expected = size.map(|size| combo.sealed(size));
-        let flow = match self.start(open, &file, range, mark.as_ref(), size).await {
-            Ok(flow) => flow,
-            Err(error) => return Err(why(&self.inner, &file, mark.as_ref(), expected, error).await),
-        };
-        let inner = self.inner.clone();
-        // If a piece is not valid, a look tells whether the file is damaged or only another one.
-        let plain = stream::try_unfold((flow, inner, file, mark), move |(mut flow, inner, file, mark)| async move {
-            match flow.next().await {
-                Ok(Some(piece)) => Ok(Some((piece, (flow, inner, file, mark)))),
-                Ok(None) => Ok(None),
-                Err(error) => {
-                    drop(flow);
-                    Err(why(&inner, &file, mark.as_ref(), expected, error).await)
-                }
-            }
-        });
-        Ok(plain.boxed())
-    }
-
-    async fn start(
-        &self,
-        open: &Open,
-        file: &str,
-        range: Range<u64>,
-        mark: Option<&Mark>,
-        size: Option<u64>,
-    ) -> Result<Flow> {
-        let combo = open.config.combo;
-        let pieces = range.start / PIECE..range.end.div_ceil(PIECE);
-        let mut sealed = combo.range(pieces.clone(), size.unwrap_or(range.end));
-        let mut key = mark.and_then(|mark| {
-            let keys = lock(&self.keys);
-            keys.iter().find(|(known, version, _)| *known == file && version == mark).map(|(_, _, key)| key.clone())
-        });
-        if key.is_none() && pieces.start == 0 {
-            sealed.start = 0;
-        } else if key.is_none() {
-            let mut header = BytesMut::new();
-            let mut pieces = self.inner.stream(file, 0..combo.header(), mark).await?;
-            while let Some(piece) = pieces.next().await {
-                header.extend_from_slice(&piece?);
-            }
-            key = Some(self.keep(open, file, mark, &header)?);
-        }
-        let mut flow = Flow {
-            pieces: Some(self.inner.stream(file, sealed.clone(), mark).await?),
-            missing: sealed.end - sealed.start,
-            waiting: BytesMut::new(),
-            number: pieces.start,
-            skip: (range.start % PIECE) as usize,
-            count: range.end - range.start,
-            whole: combo.piece(),
-            key,
-        };
-        if flow.key.is_none() {
-            let header = flow.take(combo.header()).await?;
-            flow.key = Some(self.keep(open, file, mark, &header)?);
-        }
-        Ok(flow)
     }
 
     async fn place_of(&self, open: &Open, file: &str) -> Result<String> {
@@ -1002,106 +910,12 @@ impl Vault {
 
     async fn find_versions(&self, file: &str) -> Result<Vec<Version>> {
         let open = self.opened().await?;
-        let found = self.inner.versions(&self.place_of(&open, file).await?).await?;
-        // No encrypted file has just any size. Something else was there once.
-        let plain = |version: Version| Some(Version { size: open.config.combo.plain(version.size)?, ..version });
-        Ok(found.into_iter().filter_map(plain).collect())
+        self.contents.versions(&open, &self.place_of(&open, file).await?).await
     }
 
     async fn read_version(&self, file: &str, version: &Version) -> Result<Pieces> {
         let open = self.opened().await?;
-        let combo = open.config.combo;
-        let sealed = Version { size: combo.sealed(version.size), ..version.clone() };
-        let pieces = self.inner.version(&self.place_of(&open, file).await?, &sealed).await?;
-        let mut flow = Flow {
-            pieces: Some(pieces),
-            missing: sealed.size,
-            waiting: BytesMut::new(),
-            key: None,
-            number: 0,
-            whole: combo.piece(),
-            skip: 0,
-            count: version.size,
-        };
-        // Every version has a key of its own.
-        let header = flow.take(combo.header()).await?;
-        flow.key = Some(Arc::new(FileKey::open(&open.key, combo, &header)?));
-        let next = |mut flow: Flow| async move { Ok(flow.next().await?.map(|piece| (piece, flow))) };
-        Ok(stream::try_unfold(flow, next).boxed())
-    }
-
-    fn keep(&self, open: &Open, file: &str, mark: Option<&Mark>, header: &[u8]) -> Result<Arc<FileKey>> {
-        let key = Arc::new(FileKey::open(&open.key, open.config.combo, header)?);
-        if let Some(mark) = mark {
-            let mut keys = lock(&self.keys);
-            keys.truncate(KEYS - 1);
-            keys.push_front((file.to_owned(), mark.clone(), key.clone()));
-        }
-        Ok(key)
-    }
-}
-
-/// Something is not as expected: the file is damaged, or only another one than a moment ago. Runs when nothing else of
-/// this file is on its way, because that may use the only connection.
-async fn why(inner: &Storage, file: &str, mark: Option<&Mark>, size: Option<u64>, error: Error) -> Error {
-    if !matches!(error, Error::Damaged | Error::Changed) {
-        return error;
-    }
-    match inner.look(file, false).await {
-        Ok(about) if mark.is_some_and(|mark| !about.mark.as_ref().is_some_and(|now| now.same(mark))) => Error::Changed,
-        Ok(about) if size.is_some_and(|size| size != about.size) => Error::Damaged,
-        Ok(_) => error,
-        Err(error) => error,
-    }
-}
-
-/// A part of a file on its way from the server.
-struct Flow {
-    pieces: Option<Pieces>,
-    /// How much is still to come from the server.
-    missing: u64,
-    waiting: BytesMut,
-    key: Option<Arc<FileKey>>,
-    number: u64,
-    /// The size of a whole piece on the server.
-    whole: u64,
-    /// What nobody asked for at the start, and how much was asked for after that.
-    skip: usize,
-    count: u64,
-}
-
-impl Flow {
-    async fn take(&mut self, count: u64) -> Result<BytesMut> {
-        while (self.waiting.len() as u64) < count {
-            // The file is shorter than it should be. A connection that breaks is another error.
-            let piece = self.pieces.as_mut().ok_or(Error::Damaged)?.next().await.ok_or(Error::Damaged)??;
-            self.missing = self.missing.saturating_sub(piece.len() as u64);
-            self.waiting.extend_from_slice(&piece);
-        }
-        Ok(self.waiting.split_to(count as usize))
-    }
-
-    async fn next(&mut self) -> Result<Option<Bytes>> {
-        while self.count > 0 {
-            let size = self.whole.min(self.waiting.len() as u64 + self.missing);
-            let piece = self.take(size).await?;
-            let mut plain = self.key.as_ref().ok_or(Error::Damaged)?.read(self.number, piece)?;
-            self.number += 1;
-            let _ = plain.split_to(std::mem::take(&mut self.skip).min(plain.len()));
-            plain.truncate(self.count.min(plain.len() as u64) as usize);
-            self.count -= plain.len() as u64;
-            if !plain.is_empty() {
-                return Ok(Some(plain));
-            }
-            if self.missing == 0 && self.waiting.is_empty() {
-                return Err(Error::Damaged);
-            }
-        }
-        // The storage below may want to hear that this is the end.
-        if let Some(mut pieces) = self.pieces.take() {
-            let _ = pieces.next().await;
-        }
-        Ok(None)
+        self.contents.version(&open, &self.place_of(&open, file).await?, version).await
     }
 }
 
@@ -1118,7 +932,7 @@ impl Vault {
         }
         let sealed = {
             let (open, source) = (open.clone(), source.clone());
-            let size = open.config.combo.sealed(source.size());
+            let size = open.shape().sealed(source.size());
             apart(move || {
                 source.rewritten(size, |plain, write| content::seal_all(&open.key, open.config.combo, plain, write))
             })
@@ -1128,7 +942,7 @@ impl Vault {
             self.shell(&spot).await?;
         }
         let written = self.inner.replace(&spot.file(), expect, &sealed, progress).await;
-        self.forget_key(&spot.file());
+        self.contents.forget(&spot.file());
         self.unsee(&id);
         let written = written?;
         if spot.long.is_some() {
@@ -1170,8 +984,8 @@ impl Vault {
         }
         self.forget(from);
         self.forget(to);
-        self.forget_key(&source.file());
-        self.forget_key(&target.file());
+        self.contents.forget(&source.file());
+        self.contents.forget(&target.file());
         self.unsee(&one);
         self.unsee(&two);
         let moved = Stray { from: source, above: one, to: target, folder, around: around.to_owned(), id: two };
@@ -1218,7 +1032,7 @@ impl Vault {
             self.inner.look(&spot.file(), false).await?;
         }
         self.inner.delete_file(&spot.file(), mark).await?;
-        self.forget_key(&spot.file());
+        self.contents.forget(&spot.file());
         self.unsee(&id);
         if spot.long.is_some() {
             self.strip(&spot).await;

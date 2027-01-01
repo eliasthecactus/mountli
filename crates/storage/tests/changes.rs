@@ -7,8 +7,17 @@ use mountli_storage::{AWAY, Error, Expect, Guard, Progress, Provider, Result, Se
 use mountli_testserver::{Fault, TestServer};
 
 /// Servers behave in two ways, and the address tells which: some take conditions, others need a file next to the old one.
-/// Nothing may be different in an encrypted folder.
-const KINDS: [(&str, bool); 4] = [("", false), ("/remote.php/dav", false), ("", true), ("/remote.php/dav", true)];
+/// Nothing may be different in an encrypted folder, in both formats.
+const KINDS: [(&str, &str); 6] = [
+    ("", PLAIN),
+    ("/remote.php/dav", PLAIN),
+    ("", "cryptomator"),
+    ("/remote.php/dav", "cryptomator"),
+    ("", "rclone"),
+    ("/remote.php/dav", "rclone"),
+];
+const PLAIN: &str = "";
+const FORMATS: [&str; 3] = [PLAIN, "cryptomator", "rclone"];
 
 struct Place {
     server: TestServer,
@@ -17,19 +26,20 @@ struct Place {
     other: Storage,
 }
 
-async fn place((start, encrypted): (&str, bool)) -> Place {
+async fn place((start, format): (&str, &str)) -> Place {
     let server = TestServer::empty().unwrap();
     for (end, _) in start.match_indices('/').skip(1).chain([(start.len(), "")]).filter(|(end, _)| *end > 0) {
         server.control.create_folder(&start[..end]);
     }
     let address = format!("{}{start}", server.address().trim_end_matches('/'));
     let mut secrets = Secrets::default();
-    if encrypted {
+    if format != PLAIN {
         secrets.0.insert("vault".to_owned(), "a public password".to_owned());
     }
-    let open = || Storage::new(&Target::new(Provider::WebDav, &[("address", &address)]), &secrets).unwrap();
+    let open =
+        || Storage::new(&Target::new(Provider::WebDav, &[("address", &address), ("vault", format)]), &secrets).unwrap();
     let (storage, other) = (open(), open());
-    if encrypted {
+    if format != PLAIN {
         storage.create_vault().await.unwrap();
     }
     Place { server, storage, other }
@@ -120,8 +130,8 @@ async fn a_name_is_never_taken_from_somebody_else() {
 
 #[tokio::test]
 async fn half_a_file_never_replaces_the_old_one() {
-    for encrypted in [false, true] {
-        let place = place(("", encrypted)).await;
+    for format in FORMATS {
+        let place = place(("", format)).await;
         let old = place.write("/Letter.txt", &Expect::Absent, "the old letter").await.unwrap();
         place.server.control.fail([Fault::HalfAFile]);
         let result = place.write("/Letter.txt", &Expect::Same(old.mark.unwrap()), "the new letter").await;
@@ -151,7 +161,8 @@ async fn a_change_during_the_upload_is_noticed() {
         // Nothing but the server itself is fast enough to do this in between.
         place.write("/Letter.txt", &Expect::Absent, "from somebody else").await.unwrap();
         let mut all = place.server.control.all().into_iter();
-        let (path, other) = all.find(|(path, _)| path.ends_with("/Letter.txt") || path.ends_with("=.c9r")).unwrap();
+        let of_the_vault = |path: &str| path.ends_with(".cryptomator") || path.ends_with("/dirid.c9r");
+        let (path, other) = all.find(|(path, content)| content.is_some() && !of_the_vault(path)).unwrap();
         place.somebody_else_writes("/Letter.txt", "old").await;
         let old = place.storage.look("/Letter.txt", false).await.unwrap();
         let big = Source::bytes(vec![7; 40 << 20]);
@@ -173,7 +184,7 @@ async fn a_change_during_the_upload_is_noticed() {
 
 #[tokio::test]
 async fn nextcloud_keeps_the_time_and_is_asked_in_one_step() {
-    let place = place(("/remote.php/dav", false)).await;
+    let place = place(("/remote.php/dav", PLAIN)).await;
     assert_eq!(place.storage.guard(), Guard::Server);
     let mut source = Source::bytes("content");
     source.modified = Some(UNIX_EPOCH + Duration::from_secs(1_000_000_000));
@@ -184,8 +195,8 @@ async fn nextcloud_keeps_the_time_and_is_asked_in_one_step() {
 
 #[tokio::test]
 async fn a_reader_never_mixes_two_versions() {
-    for (weak, encrypted) in [(false, false), (true, false), (false, true), (true, true)] {
-        let place = place(("", encrypted)).await;
+    for (weak, format) in [false, true].into_iter().flat_map(|weak| FORMATS.map(|format| (weak, format))) {
+        let place = place(("", format)).await;
         if weak {
             place.server.control.only_weak_marks();
         }
@@ -194,13 +205,13 @@ async fn a_reader_never_mixes_two_versions() {
         assert_eq!(reader.read(0..3).await.unwrap(), "aaa");
         place.somebody_else_writes("/Letter.txt", &"b".repeat(3 << 20)).await;
         let answer = reader.read((2 << 20)..(2 << 20) + 3).await;
-        assert_eq!(answer, Err(Error::Changed), "weak: {weak}, encrypted: {encrypted}");
+        assert_eq!(answer, Err(Error::Changed), "weak: {weak}, format: {format}");
     }
 }
 
 #[tokio::test]
 async fn names_that_only_mountli_needs_are_hidden() {
-    let place = place(("", false)).await;
+    let place = place(("", PLAIN)).await;
     let name = |start: &str, hours: u64| {
         let time = SystemTime::now() - Duration::from_secs(hours * 3600);
         format!("{start}{:x}-1-1", time.duration_since(UNIX_EPOCH).unwrap().as_nanos())

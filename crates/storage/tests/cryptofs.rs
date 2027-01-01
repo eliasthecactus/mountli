@@ -1,6 +1,8 @@
 //! Mountli and the official library of Cryptomator work on the same vaults, in turns. See `vault/run.sh`.
 #![allow(clippy::unwrap_used)]
 
+mod turns;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -8,68 +10,15 @@ use std::{
     process::Command,
 };
 
-use mountli_storage::{Error, Expect, Progress, Provider, Secrets, Source, Storage, Target};
+use mountli_storage::{Provider, Secrets, Storage, Target};
 use mountli_testserver::TestServer;
-use sha2::{Digest, Sha256};
+use turns::{
+    Expected,
+    Step::{self, Delete, File, Folder, Move},
+    mountli, seen, to_disk, to_server,
+};
 
 const PASSWORD: &str = "a public password";
-
-enum Step {
-    Folder(String),
-    /// With this size, and this number for its content. Replaces what is there.
-    File(String, usize, u8),
-    Move(String, String),
-    Delete(String),
-}
-
-use Step::{Delete, File, Folder, Move};
-
-/// The same bytes as in Check.java.
-fn content(size: usize, seed: u8) -> Vec<u8> {
-    (0..size).map(|at| (at * 31 + (at >> 8) + usize::from(seed)) as u8).collect()
-}
-
-/// What should be there, by path. A folder has no content.
-#[derive(Default)]
-struct Expected(BTreeMap<String, Option<Vec<u8>>>);
-
-impl Expected {
-    fn take(&mut self, steps: &[Step]) {
-        // Cryptomator writes accents in the short way, whatever it is asked for.
-        let usual = |path: &str| path.replace("u\u{308}", "ü");
-        for step in steps {
-            match step {
-                Folder(path) => drop(self.0.insert(usual(path), None)),
-                File(path, size, seed) => drop(self.0.insert(usual(path), Some(content(*size, *seed)))),
-                Move(from, to) => {
-                    for (path, content) in self.remove(&usual(from)) {
-                        self.0.insert(format!("{}{path}", usual(to)), content);
-                    }
-                }
-                Delete(path) => drop(self.remove(&usual(path))),
-            }
-        }
-    }
-
-    /// Everything at this path and in it, with the rest of its path.
-    fn remove(&mut self, path: &str) -> Vec<(String, Option<Vec<u8>>)> {
-        let inside = format!("{path}/");
-        let found: Vec<_> = self.0.keys().filter(|key| *key == path || key.starts_with(&inside)).cloned().collect();
-        found.into_iter().map(|key| (key[path.len()..].to_owned(), self.0.remove(&key).unwrap())).collect()
-    }
-
-    fn lines(&self) -> BTreeSet<String> {
-        let file = |path: &String, content: &Vec<u8>| {
-            let sum: String = Sha256::digest(content).iter().map(|byte| format!("{byte:02x}")).collect();
-            format!("{path}\t{}\t{sum}", content.len())
-        };
-        let lines = self.0.iter().map(|(path, content)| match content {
-            Some(content) => file(path, content),
-            None => format!("{path}\tfolder"),
-        });
-        lines.chain(["/\tfolder".to_owned()]).collect()
-    }
-}
 
 /// The official library takes these steps, and finds no damage after that. Returns everything that it sees.
 fn library(vault: &Path, create: Option<&str>, steps: &[Step]) -> BTreeSet<String> {
@@ -98,85 +47,8 @@ fn library(vault: &Path, create: Option<&str>, steps: &[Step]) -> BTreeSet<Strin
     fs::read_to_string(all).unwrap().lines().map(str::to_owned).collect()
 }
 
-/// Mountli takes the same steps.
-async fn mountli(storage: &Storage, steps: &[Step]) {
-    for step in steps {
-        match step {
-            Folder(path) => storage.create_folder(path).await.unwrap(),
-            File(path, size, seed) => {
-                let expect = match storage.look(path, false).await {
-                    Ok(entry) => Expect::Same(entry.mark.unwrap()),
-                    Err(error) => {
-                        assert_eq!(error, Error::Absent);
-                        Expect::Absent
-                    }
-                };
-                let source = Source::bytes(content(*size, *seed));
-                let entry = storage.replace(path, &expect, &source, &Progress::default()).await.unwrap();
-                assert_eq!(entry.size, *size as u64);
-            }
-            Move(from, to) => {
-                let folder = storage.look(from, true).await.is_ok();
-                storage.rename(from, to, folder).await.unwrap();
-            }
-            Delete(path) => match storage.look(path, false).await {
-                Ok(entry) => storage.delete_file(path, entry.mark.as_ref()).await.unwrap(),
-                Err(_) => storage.delete_folder(path).await.unwrap(),
-            },
-        }
-    }
-}
-
-/// Everything that Mountli sees.
-async fn seen(storage: &Storage) -> BTreeSet<String> {
-    let mut expected = Expected::default();
-    let mut folders = vec![String::new()];
-    while let Some(folder) = folders.pop() {
-        for entry in storage.list(&format!("{folder}/")).await.unwrap() {
-            let path = format!("{folder}/{}", entry.name);
-            let content = if entry.folder {
-                folders.push(path.clone());
-                None
-            } else {
-                let mut reader = storage.open(&path, entry.size, entry.mark);
-                Some(reader.read(0..entry.size).await.unwrap().to_vec())
-            };
-            expected.0.insert(path, content);
-        }
-    }
-    expected.lines()
-}
-
-/// From the server of this test to the disk, where the library is.
-fn to_disk(server: &TestServer, vault: &Path) {
-    let _ = fs::remove_dir_all(vault);
-    fs::create_dir(vault).unwrap();
-    for (path, content) in server.control.all() {
-        let path = vault.join(&path[1..]);
-        match content {
-            Some(content) => fs::write(path, content).unwrap(),
-            None => fs::create_dir(path).unwrap(),
-        }
-    }
-}
-
-fn to_server(vault: &Path, server: &TestServer) {
-    for path in server.control.all().into_keys().filter(|path| path.matches('/').count() == 1) {
-        server.control.remove(&path);
-    }
-    let mut folders = vec![(vault.to_owned(), String::new())];
-    while let Some((folder, name)) = folders.pop() {
-        for file in fs::read_dir(folder).unwrap() {
-            let file = file.unwrap();
-            let path = format!("{name}/{}", file.file_name().to_str().unwrap());
-            if file.file_type().unwrap().is_dir() {
-                server.control.create_folder(&path);
-                folders.push((file.path(), path));
-            } else {
-                server.control.write(&path, fs::read(file.path()).unwrap());
-            }
-        }
-    }
+fn expected() -> Expected {
+    Expected { short_accents: true, ..Expected::default() }
 }
 
 fn open(server: &TestServer) -> Storage {
@@ -249,7 +121,7 @@ async fn a_vault_of_cryptomator_is_read_and_changed() {
         let work = tempfile::tempdir().unwrap();
         let vault = work.path().join("vault");
         fs::create_dir(&vault).unwrap();
-        let (server, mut expected) = (TestServer::empty().unwrap(), Expected::default());
+        let (server, mut expected) = (TestServer::empty().unwrap(), expected());
 
         expected.take(&first());
         assert_eq!(library(&vault, Some(combo), &first()), expected.lines(), "{combo}: the library itself");
@@ -277,7 +149,7 @@ async fn a_vault_of_cryptomator_is_read_and_changed() {
 async fn a_vault_of_mountli_is_read_and_changed_by_cryptomator() {
     let work = tempfile::tempdir().unwrap();
     let vault = work.path().join("vault");
-    let (server, mut expected) = (TestServer::empty().unwrap(), Expected::default());
+    let (server, mut expected) = (TestServer::empty().unwrap(), expected());
     let storage = open(&server);
     storage.create_vault().await.unwrap();
     to_disk(&server, &vault);
@@ -300,7 +172,7 @@ async fn a_vault_of_mountli_is_read_and_changed_by_cryptomator() {
 /// The same steps without the library, on every system and without Java.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_devices_with_mountli_see_the_same() {
-    let (server, mut expected) = (TestServer::empty().unwrap(), Expected::default());
+    let (server, mut expected) = (TestServer::empty().unwrap(), expected());
     let (storage, other) = (open(&server), open(&server));
     storage.create_vault().await.unwrap();
     for (steps, by) in [(first(), &storage), (second(), &other), (third(), &storage)] {

@@ -1,8 +1,6 @@
 //! The content of a file: a header with the key of this one file, then pieces of 32 KiB that are each encrypted and
 //! checked for themselves. So any part can be read without the rest.
 
-use std::ops::Range;
-
 use aes::Aes256;
 use aes_gcm::{AeadInOut, Aes256Gcm, KeyInit, Tag};
 use bytes::{Bytes, BytesMut};
@@ -12,12 +10,12 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use super::{keys::Key, random};
-use crate::{Error, Result};
+use crate::{Error, Result, sealed::Shape};
 
 type Ctr = ctr::Ctr128BE<Aes256>;
 
 /// The plain size of every piece but the last.
-pub const PIECE: u64 = 32 << 10;
+const PIECE: u64 = 32 << 10;
 /// In the header in front of the key: bytes that were meant for something that never came.
 const UNUSED: [u8; 8] = [0xff; 8];
 
@@ -45,34 +43,12 @@ impl Combo {
         }
     }
 
-    pub fn header(self) -> u64 {
+    fn header(self) -> u64 {
         (self.nonce() + UNUSED.len() + 32 + self.proof()) as u64
     }
 
-    /// The size of a whole piece on the server.
-    pub fn piece(self) -> u64 {
-        PIECE + (self.nonce() + self.proof()) as u64
-    }
-
-    /// The size of a file, from its size on the server. `None` if no file has such a size.
-    pub fn plain(self, size: u64) -> Option<u64> {
-        let content = size.checked_sub(self.header())?;
-        let (whole, rest) = (content / self.piece(), content % self.piece());
-        let rest = if rest == 0 { 0 } else { rest.checked_sub(self.piece() - PIECE).filter(|rest| *rest > 0)? };
-        Some(whole * PIECE + rest)
-    }
-
-    /// The size on the server of a file with this size.
-    pub fn sealed(self, size: u64) -> u64 {
-        let rest = size % PIECE;
-        let rest = if rest == 0 { 0 } else { rest + self.piece() - PIECE };
-        self.header() + size / PIECE * self.piece() + rest
-    }
-
-    /// Where these pieces are on the server, in a file with this size.
-    pub fn range(self, pieces: Range<u64>, size: u64) -> Range<u64> {
-        let start = self.header() + pieces.start * self.piece();
-        start..(self.header() + pieces.end * self.piece()).min(self.sealed(size))
+    pub fn shape(self) -> Shape {
+        Shape { header: self.header(), piece: PIECE, extra: (self.nonce() + self.proof()) as u64 }
     }
 }
 
@@ -211,7 +187,7 @@ impl Cipher {
 pub fn seal_all(key: &Key, combo: Combo, plain: &[u8], mut write: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
     let (own, header) = FileKey::new(key, combo)?;
     write(&header)?;
-    let mut sealed = Vec::with_capacity(combo.piece() as usize);
+    let mut sealed = Vec::with_capacity(combo.shape().whole() as usize);
     for (number, piece) in plain.chunks(PIECE as usize).enumerate() {
         sealed.clear();
         own.seal(number as u64, piece, &mut sealed)?;
@@ -239,7 +215,7 @@ mod tests {
         let header = combo.header() as usize;
         let own = FileKey::open(key, combo, sealed.get(..header).ok_or(Error::Damaged)?)?;
         let mut plain = Vec::new();
-        for (number, piece) in sealed[header..].chunks(combo.piece() as usize).enumerate() {
+        for (number, piece) in sealed[header..].chunks(combo.shape().whole() as usize).enumerate() {
             plain.extend_from_slice(&own.read(number as u64, piece.into())?);
         }
         Ok(plain)
@@ -286,15 +262,16 @@ mod tests {
     #[test]
     fn a_size_follows_from_the_other() {
         for combo in BOTH {
-            let extra = combo.piece() - PIECE;
+            let shape = combo.shape();
+            let (header, extra) = (shape.header, shape.extra);
             for size in [0, 1, 100, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE, 5 << 30] {
-                assert_eq!(combo.plain(combo.sealed(size)), Some(size));
+                assert_eq!(shape.plain(shape.sealed(size)), Some(size));
             }
-            assert_eq!(combo.sealed(0), combo.header());
-            for size in [0, combo.header() - 1, combo.header() + 1, combo.header() + extra] {
-                assert_eq!(combo.plain(size), None, "{combo:?} {size}");
+            assert_eq!(shape.sealed(0), header);
+            for size in [0, header - 1, header + 1, header + extra] {
+                assert_eq!(shape.plain(size), None, "{combo:?} {size}");
             }
-            assert_eq!(combo.plain(combo.header() + combo.piece() + extra), None);
+            assert_eq!(shape.plain(header + shape.whole() + extra), None);
         }
     }
 
@@ -309,9 +286,9 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-            assert_eq!(sealed.len() as u64, combo.sealed(70_000));
+            assert_eq!(sealed.len() as u64, combo.shape().sealed(70_000));
             assert!(read_all(&key, combo, &sealed).unwrap() == plain);
-            let (header, piece) = (combo.header() as usize, combo.piece() as usize);
+            let (header, piece) = (combo.header() as usize, combo.shape().whole() as usize);
             for at in [0, 20, header - 1, header, header + 40, header + piece - 1, header + piece, sealed.len() - 1] {
                 let mut bad = sealed.clone();
                 bad[at] ^= 1;

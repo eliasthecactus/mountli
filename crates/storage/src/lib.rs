@@ -6,6 +6,7 @@
 #[cfg(target_os = "android")]
 mod certificates;
 mod cloud;
+mod crypt;
 mod dal;
 mod documents;
 mod drive;
@@ -23,6 +24,7 @@ pub mod oauth;
 mod onedrive;
 mod properties;
 mod reader;
+mod sealed;
 mod sftp;
 mod sharepoint;
 mod smb;
@@ -79,8 +81,15 @@ const LONG: usize = 240;
 /// Whoever moved it away does not come back. After this time everybody sees it again.
 const LOST: Duration = Duration::from_secs(60 * 60);
 
-/// The secret with the password of an encrypted folder, and the option that says that it is one.
+/// The secret with the password of an encrypted folder, and the option that says that it is one, with its format.
 pub const VAULT: &str = "vault";
+/// The two formats.
+pub const CRYPTOMATOR: &str = "cryptomator";
+pub const RCLONE: &str = "rclone";
+/// The secret with the second password of rclone, which not every folder has.
+pub const VAULT_SALT: &str = "vaultSalt";
+/// The settings of rclone. They are not in the folder itself.
+pub const VAULT_OPTIONS: [&str; 4] = ["vaultNames", "vaultFolders", "vaultSuffix", "vaultEncoding"];
 
 /// A file on its way from the server.
 pub type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
@@ -149,6 +158,7 @@ enum Service {
     Local(local::Local),
     /// On top of one of the others.
     Vault(Box<vault::Vault>),
+    Crypt(Box<crypt::Crypt>),
 }
 
 /// Calls the same function of whatever service it is.
@@ -161,6 +171,7 @@ macro_rules! service {
             Service::Smb(service) => service.$name($($argument),*).await,
             Service::Local(service) => service.$name($($argument),*).await,
             Service::Vault(service) => service.$name($($argument),*).await,
+            Service::Crypt(service) => service.$name($($argument),*).await,
         }
     };
 }
@@ -199,9 +210,13 @@ impl Storage {
         if secrets.get(VAULT).is_empty() && target.get(VAULT).is_empty() {
             return Ok(storage);
         }
+        let service = match target.get(VAULT) {
+            "" | CRYPTOMATOR => Service::Vault(Box::new(vault::Vault::new(storage, secrets.get(VAULT)))),
+            RCLONE => Service::Crypt(Box::new(crypt::Crypt::new(storage, target, secrets)?)),
+            _ => return Err(Error::Vault("this version of Mountli does not know its format".to_owned())),
+        };
         // The storage below keeps to the limit, with what really goes to the server. Twice would be half as fast.
-        let vault = vault::Vault::new(storage, secrets.get(VAULT));
-        Ok(Self::on(Service::Vault(Box::new(vault)), Speed::default()))
+        Ok(Self::on(service, Speed::default()))
     }
 
     fn on(service: Service, speed: Speed) -> Self {
@@ -213,7 +228,19 @@ impl Storage {
         self.rested()?;
         match self.service.as_ref() {
             Service::Vault(vault) => self.remember(vault.create().await),
+            Service::Crypt(crypt) => self.remember(crypt.create().await),
             _ => Err(Error::Password),
+        }
+    }
+
+    /// Whether all of this works, for somebody who has just typed it. In the format of rclone, an empty folder cannot
+    /// tell whether the password is right. Then only a person can.
+    pub async fn test(&self) -> Result<()> {
+        let Service::Crypt(crypt) = self.service.as_ref() else { return self.list("/").await.map(drop) };
+        match self.list("/").await {
+            Err(Error::Absent) => Err(Error::NoVault { empty: true }),
+            Ok(_) if !crypt.proven() => Err(Error::NoVault { empty: true }),
+            answer => answer.map(drop),
         }
     }
 
@@ -223,6 +250,7 @@ impl Storage {
             Service::Dal(service) => service.moves_folders(),
             // Only the entry of the folder moves, and never its content.
             Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Local(_) | Service::Vault(_) => true,
+            Service::Crypt(crypt) => crypt.moves_folders(),
         }
     }
 
@@ -231,6 +259,7 @@ impl Storage {
             Service::Dal(service) => service.guard(),
             Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Local(_) => Guard::Look,
             Service::Vault(vault) => vault.guard(),
+            Service::Crypt(crypt) => crypt.guard(),
         }
     }
 
@@ -313,6 +342,7 @@ impl Storage {
             Service::Smb(service) => service.space().await,
             Service::Local(service) => service.space().await,
             Service::Vault(vault) => vault.space().await,
+            Service::Crypt(crypt) => crypt.space().await,
             Service::Ftp(_) => Ok(None),
         })
     }
@@ -370,6 +400,7 @@ impl Storage {
             Service::Dal(service) => service.watch().await,
             Service::Smb(service) => service.watch().await.map(|ear| Some(ear.into())),
             Service::Vault(vault) => Box::pin(vault.watch()).await,
+            Service::Crypt(crypt) => Box::pin(crypt.watch()).await,
             Service::Sftp(_) | Service::Ftp(_) | Service::Local(_) => Ok(None),
         };
         self.remember(found)
@@ -381,8 +412,10 @@ impl Storage {
         for path in found {
             let _ = service!(self, delete_file(&path, None));
         }
-        if let Service::Vault(vault) = self.service.as_ref() {
-            vault.sweep().await;
+        match self.service.as_ref() {
+            Service::Vault(vault) => vault.sweep().await,
+            Service::Crypt(crypt) => crypt.sweep().await,
+            _ => {}
         }
     }
 
@@ -426,6 +459,7 @@ impl Storage {
         let answer = match self.service.as_ref() {
             Service::Dal(service) => service.versions(file).await,
             Service::Vault(service) => service.versions(file).await,
+            Service::Crypt(service) => service.versions(file).await,
             _ => Err(versions::none()),
         };
         self.remember(answer)
@@ -436,6 +470,7 @@ impl Storage {
         let pieces = match self.service.as_ref() {
             Service::Dal(service) => service.version(file, version).await,
             Service::Vault(service) => service.version(file, version).await,
+            Service::Crypt(service) => service.version(file, version).await,
             _ => Err(versions::none()),
         };
         Ok(self.slowed(pieces?))
@@ -480,6 +515,7 @@ impl Storage {
             Service::Smb(service) => service.stream(file, range, mark).await,
             Service::Local(service) => service.stream(file, range, mark).await,
             Service::Vault(service) => service.stream(file, range, mark, size).await,
+            Service::Crypt(service) => service.stream(file, range, mark, size).await,
         };
         Ok(self.slowed(pieces?))
     }

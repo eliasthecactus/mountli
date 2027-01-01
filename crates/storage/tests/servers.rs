@@ -40,6 +40,11 @@ async fn put(storage: &Storage, path: &str, expect: Expect, bytes: Vec<u8>) -> R
     storage.replace(path, &expect, &Source::bytes(bytes), &Progress::default()).await
 }
 
+/// Accents can be written in two ways, and some servers decide for one of them.
+fn alike(name: &str) -> String {
+    name.replace("u\u{308}", "ü")
+}
+
 fn names(mut entries: Vec<Entry>) -> Vec<String> {
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries.into_iter().map(|entry| entry.name).collect()
@@ -82,14 +87,15 @@ async fn check(server: Server) {
         let path = format!("{folder}/{name}");
         let entry = put(&storage, &path, Expect::Absent, content(number as u8, size)).await;
         let entry = entry.unwrap_or_else(|error| panic!("{name:?}: {error:?}"));
-        assert_eq!((entry.name.as_str(), entry.size, entry.folder), (*name, size as u64, false));
+        assert_eq!((alike(&entry.name), entry.size, entry.folder), (alike(name), size as u64, false));
         let mut reader = storage.open(&path, entry.size, entry.mark);
         assert_eq!(reader.read(0..size as u64).await.unwrap(), content(number as u8, size), "{name}");
     }
     let listed = storage.list(&folder).await.unwrap();
-    let mut wanted = NAMES.map(str::to_owned).to_vec();
-    wanted.sort();
-    assert_eq!(names(listed.clone()), wanted);
+    let (mut found, mut wanted) = (names(listed.clone()), NAMES.to_vec());
+    found.sort_by_key(|name| alike(name));
+    wanted.sort_by_key(|name| alike(name));
+    assert_eq!(found.iter().map(|name| alike(name)).collect::<Vec<_>>(), wanted.iter().map(|name| alike(name)).collect::<Vec<_>>());
     for entry in &listed {
         let looked = storage.look(&format!("{folder}/{}", entry.name), false).await.unwrap();
         assert_eq!(looked.size, entry.size);

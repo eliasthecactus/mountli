@@ -55,7 +55,7 @@ if [ "${1:-}" = all ]; then
   docker run --detach --name mountli-test-azure -p 127.0.0.1:8732:10000 \
     mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck >/dev/null
   docker run --detach --name mountli-test-gcs -p 127.0.0.1:8733:8733 \
-    fsouza/fake-gcs-server -scheme http -port 8733 -external-url http://127.0.0.1:8733 >/dev/null
+    fsouza/fake-gcs-server -backend memory -scheme http -port 8733 -external-url http://127.0.0.1:8733 >/dev/null
   docker run --detach --name mountli-test-nextcloud -p 127.0.0.1:8734:80 \
     -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=anna -e NEXTCLOUD_ADMIN_PASSWORD=public-password \
     -e NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1 nextcloud:stable-apache >/dev/null

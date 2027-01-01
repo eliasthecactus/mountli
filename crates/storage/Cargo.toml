@@ -16,6 +16,7 @@ http = "1"
 memmap2 = "0.9"
 opendal = { version = "0.60", default-features = false, features = [
   "executors-tokio",
+  "reqsign-rustcrypto",
   "services-azblob",
   "services-dropbox",
   "services-gcs",

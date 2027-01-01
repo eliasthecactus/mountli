@@ -33,6 +33,11 @@ impl Reader {
         Self { storage, file, size, mark, at: 0, end: 0, length: FIRST, pieces: None, rest: Bytes::new() }
     }
 
+    /// The place that can be read without a new request.
+    pub fn place(&self) -> u64 {
+        self.at
+    }
+
     /// Exactly the bytes in `range`, or fewer at the end of the file.
     pub async fn read(&mut self, range: Range<u64>) -> Result<Bytes> {
         let range = range.start.min(self.size)..range.end.min(self.size);

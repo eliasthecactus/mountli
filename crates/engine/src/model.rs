@@ -53,6 +53,9 @@ pub struct Form {
     /// Names that are never uploaded, such as `node_modules` or `*.tmp`.
     #[serde(default)]
     pub never: Vec<String>,
+    /// All files are always on this device as well, and not only those that somebody has opened.
+    #[serde(default)]
+    pub everything: bool,
 }
 
 fn usual_limit() -> u64 {
@@ -149,6 +152,8 @@ pub struct Location {
     pub folder: Option<String>,
     /// Names that are never uploaded.
     pub never: Vec<String>,
+    /// All files are always on this device as well.
+    pub everything: bool,
     /// A person has disconnected it.
     pub paused: bool,
     pub problem: Option<Problem>,

@@ -24,6 +24,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         options: Default::default(),
         read_only: false,
         never: Vec::new(),
+        everything: false,
         versions: matches!(provider, Provider::WebDav | Provider::S3),
         folder: None,
         paused: false,

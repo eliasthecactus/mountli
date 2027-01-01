@@ -13,6 +13,8 @@ use crate::disk;
 pub struct Memory {
     /// Whether programs may not change anything in the folder.
     pub read_only: bool,
+    /// Whether all files are kept on this device.
+    pub everything: bool,
     /// The last news that are in the folder.
     pub until: u64,
     /// What cannot be shown at the moment, for example because something else has its name, perhaps with other capital
@@ -41,13 +43,14 @@ impl Memory {
 
     fn text(&self) -> String {
         let hidden: String = self.hidden.iter().map(|id| format!(" {id}")).collect();
-        format!("{} {}{hidden}", u8::from(self.read_only), self.until)
+        format!("{} {}{hidden}", u8::from(self.read_only) + 2 * u8::from(self.everything), self.until)
     }
 
     fn parse(text: &str) -> Option<Self> {
         let mut numbers = text.split(' ').map(|number| number.parse::<u64>().ok());
-        let (read_only, until) = (numbers.next()?? == 1, numbers.next()??);
-        Some(Self { read_only, until, hidden: numbers.collect::<Option<_>>()? })
+        let (marks, until) = (numbers.next()??, numbers.next()??);
+        let (read_only, everything) = (marks & 1 == 1, marks & 2 == 2);
+        Some(Self { read_only, everything, until, hidden: numbers.collect::<Option<_>>()? })
     }
 }
 
@@ -57,7 +60,9 @@ mod tests {
 
     #[test]
     fn a_memory_says_the_same_later() {
-        for memory in [Memory::default(), Memory { read_only: true, until: 42, hidden: [3, 7].into() }] {
+        for memory in
+            [Memory::default(), Memory { read_only: true, everything: true, until: 42, hidden: [3, 7].into() }]
+        {
             assert_eq!(Memory::parse(&memory.text()), Some(memory));
         }
         assert_eq!(Memory::parse("1"), None);

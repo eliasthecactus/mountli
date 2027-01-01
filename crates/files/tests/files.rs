@@ -379,6 +379,28 @@ async fn a_file_is_sent_while_the_next_version_is_written() {
 }
 
 #[tokio::test]
+async fn everything_can_be_kept_here() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["/Work", "/Work/Deep"] {
+        server.control.create_folder(folder);
+    }
+    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt"] {
+        server.control.write(name, "text");
+    }
+    let device = device(&server);
+    device.files.keep(Files::ROOT, true).unwrap();
+    let start = Instant::now();
+    let here = async |path: &str| device.files.at(path).await.is_ok_and(|item| item.state == State::Both);
+    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt"] {
+        while !here(name).await {
+            assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert!(device.files.stays(device.files.at("/Work/Deep/c.txt").await.unwrap().id).unwrap());
+}
+
+#[tokio::test]
 async fn what_programs_write_for_themselves_stays_here() {
     let server = TestServer::empty().unwrap();
     let device = device(&server);

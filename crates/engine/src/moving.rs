@@ -43,12 +43,14 @@ pub struct Place {
     pub limit: u64,
     #[serde(default)]
     pub never: Vec<String>,
+    #[serde(default)]
+    pub everything: bool,
 }
 
 impl From<Saved> for Place {
     fn from(saved: Saved) -> Self {
-        let Saved { name, target: Target { provider, options }, read_only, limit, never, .. } = saved;
-        Self { name, provider, options, read_only, limit, never }
+        let Saved { name, target: Target { provider, options }, read_only, limit, never, everything, .. } = saved;
+        Self { name, provider, options, read_only, limit, never, everything }
     }
 }
 
@@ -138,6 +140,7 @@ mod tests {
             read_only: false,
             limit: 1,
             never: vec!["*.tmp".to_owned()],
+            everything: false,
         }
     }
 

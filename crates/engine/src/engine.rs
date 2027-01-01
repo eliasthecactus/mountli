@@ -442,8 +442,8 @@ impl Engine {
             let id = new_id()?;
             let name = self.free_name(&id, &place.name, &target)?;
             let never = names(&place.never)?;
-            let Place { read_only, limit, .. } = place;
-            let saved = Saved { id, name, target, read_only, paused: false, limit, never };
+            let Place { read_only, limit, everything, .. } = place;
+            let saved = Saved { id, name, target, read_only, paused: false, limit, never, everything };
             lock(&self.vault).set(&saved.id, Some(secrets))?;
             lock(&self.state).store.set_location(&saved)?;
             self.run(&saved)?;
@@ -466,7 +466,16 @@ impl Engine {
         }
         let name = self.free_name(&id, &form.name, &target)?;
         self.leave(&id, &target)?;
-        let saved = Saved { id, name, target, read_only: form.read_only, paused, limit: form.limit, never };
+        let saved = Saved {
+            id,
+            name,
+            target,
+            read_only: form.read_only,
+            paused,
+            limit: form.limit,
+            never,
+            everything: form.everything,
+        };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
         if let Some(number) = &form.login {

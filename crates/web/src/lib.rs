@@ -205,6 +205,13 @@ impl App {
         if self.read_only && !LOOKING.contains(&call) {
             return Some(only_looking());
         }
+        // A login only ever goes into Mountli from here. A browser that somebody has left open must not take all of them.
+        if call == "locations.export" && params.get("password").is_some_and(|password| !password.is_null()) {
+            let message = "The logins do not leave through a browser. Use the app, or mountli export --logins.";
+            return Some(
+                (StatusCode::FORBIDDEN, Json(json!({ "code": "refused", "message": message }))).into_response(),
+            );
+        }
         self.only.as_ref()?;
         // Whoever sees only some of the locations does not decide about Mountli as a whole either.
         let about_one = call.starts_with("files.") || call == "conflict.decide" || call == "location.retry";

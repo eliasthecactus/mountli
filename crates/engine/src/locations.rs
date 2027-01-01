@@ -95,6 +95,9 @@ impl Running {
             let options = Options { limit, read_only: saved.read_only, never, system_keeps, ..Options::default() };
             let storage = Storage::with(&saved.target, &secrets, &access)?;
             let files = open(&dir(data, &saved.id), storage, options)?;
+            if files.about(Files::ROOT)?.kept != saved.everything {
+                files.keep(Files::ROOT, saved.everything)?;
+            }
             running.files = Some(Source::Here(files.clone()));
             let setup = Setup { id: &saved.id, name: &saved.name, read_only: saved.read_only, files };
             running.shown = Some(system.show(setup, runtime).map_err(Error::System)?);
@@ -225,6 +228,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         options: saved.target.options.clone(),
         read_only: saved.read_only,
         never: saved.never.clone(),
+        everything: saved.everything,
         versions: saved.target.keeps_versions(),
         folder: None,
         paused: saved.paused,
@@ -291,6 +295,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
     location.refused = status.problems.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
     location.kept = kept
         .into_iter()
+        .filter(|(id, ..)| *id != Files::ROOT)
         .map(|(id, path, folder)| Kept { id, kind: kind(&path, folder), name: path.trim_start_matches('/').to_owned() })
         .collect();
     Ok(location)

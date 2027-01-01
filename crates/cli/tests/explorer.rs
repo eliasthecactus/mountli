@@ -621,6 +621,26 @@ fn an_upload_survives_a_crash() {
 }
 
 #[test]
+fn everything_can_be_kept_here() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    for path in ["/Letter.txt", "/Work/Plan.txt"] {
+        server.control.write(path, path);
+    }
+    let windows = Windows::with(server, &["--everything"]);
+    let asked = |path| !windows.server.control.asked(path).is_empty();
+    // Nobody has looked into any folder yet.
+    soon("everything is fetched", 40, || asked("/Letter.txt") && asked("/Work/Plan.txt"));
+    thread::sleep(Duration::from_secs(1));
+    windows.server.control.fall_silent();
+    windows.has("Letter.txt", "/Letter.txt");
+    windows.has("Work/Plan.txt", "/Work/Plan.txt");
+    windows.server.control.come_back();
+    windows.server.control.write("/Work/New.txt", "new");
+    soon("a new file is fetched, too", 60, || asked("/Work/New.txt"));
+}
+
+#[test]
 fn names_that_a_person_has_excluded_stay_here() {
     let server = TestServer::empty().unwrap();
     server.control.write("/old.iso", "one");

@@ -57,6 +57,9 @@ enum Command {
         /// from the variable MOUNTLI_VAULT_PASSWORD or is asked for
         #[arg(long, value_name = "open|create")]
         vault: Option<Vault>,
+        /// Keep all files on this device as well, as a backup
+        #[arg(long)]
+        everything: bool,
         /// Never upload files and folders with this name, such as node_modules or '*.iso'. Can be given more than once
         #[arg(long, value_name = "PATTERN")]
         never: Vec<String>,
@@ -211,10 +214,10 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, browser, vault, never, read_only, untested } => {
+        Command::Add { data, name, provider, options, browser, vault, everything, never, read_only, untested } => {
             let engine = data.open()?.with_browser();
             let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_password(vault)?))).transpose()?;
-            add(&engine, &name, &provider, &options, browser, vault, &never, read_only, untested)
+            add(&engine, &name, &provider, &options, browser, vault, everything, &never, read_only, untested)
         }
         Command::Export { data, file, logins } => export(&data.open()?, &file, logins),
         Command::Import { data, file } => import(&data.open()?, &file),
@@ -307,6 +310,7 @@ fn add(
     options: &[String],
     browser: bool,
     vault: Option<(Vault, String)>,
+    everything: bool,
     never: &[String],
     read_only: bool,
     untested: bool,
@@ -333,7 +337,7 @@ fn add(
     secrets.extend(vault.map(|(_, password)| ("vault".to_owned(), password)));
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
-        "never": never,
+        "never": never, "everything": everything,
     });
     if browser {
         form["login"] = sign_in(engine, &form)?;

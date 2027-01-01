@@ -23,6 +23,8 @@ pub struct Index {
     /// By folder and name. For Windows, capital and small letters are the same.
     places: BTreeMap<(u64, String), u64>,
     filled: bool,
+    /// The whole folder is kept on this device. It has no entry that could say so.
+    pub kept: bool,
 }
 
 fn place(note: &Note) -> (u64, String) {
@@ -99,13 +101,13 @@ impl Index {
     pub fn is_kept_above(&self, id: u64) -> bool {
         let mut at = id;
         for _ in 0..1_000 {
-            let Some(above) = self.items.get(&at).map(|seen| seen.note.parent) else { return false };
+            let Some(above) = self.items.get(&at).map(|seen| seen.note.parent) else { break };
             if self.items.get(&above).is_some_and(|seen| seen.note.kept) {
                 return true;
             }
             at = above;
         }
-        false
+        self.kept
     }
 }
 

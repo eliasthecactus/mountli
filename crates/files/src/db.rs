@@ -550,7 +550,7 @@ impl Db {
     }
 
     pub fn kept(&self) -> Result<Vec<Row>> {
-        self.rows("WHERE kept AND parent IS NOT NULL", [])
+        self.rows(&format!("WHERE kept AND (parent IS NOT NULL OR id = {ROOT})"), [])
     }
 
     pub fn is_kept(&self, id: i64) -> Result<bool> {

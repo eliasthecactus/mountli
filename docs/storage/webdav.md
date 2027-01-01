@@ -39,6 +39,7 @@ Choose **WebDAV** and enter the full address of the folder. Mountli tries the lo
 |---|---|---|
 | Replace only if unchanged | Yes, `If-Match` | A look right before |
 | How a file is replaced | By the server itself, which never shows half a file | Written under a hidden name that starts with `.mountli-`, then moved into place |
+| [Trash](/guide/trash) | Nextcloud: yes, with the app **Deleted files** | No |
 | Time of the change | Kept, `X-OC-Mtime` | If the server supports it |
 | Moving and renaming | One step, and it stays the same file with its history and shares | One step |
 | Free space | Shown if the account has a limit | If the server says it |

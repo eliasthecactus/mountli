@@ -52,6 +52,7 @@ export default defineConfig({
           { text: "What others change", link: "/guide/changes" },
           { text: "Who has it open", link: "/guide/locks" },
           { text: "Earlier versions", link: "/guide/versions" },
+          { text: "Trash", link: "/guide/trash" },
           { text: "More control", link: "/guide/control" },
           { text: "Command line", link: "/guide/command-line" },
           { text: "When something does not work", link: "/guide/troubleshooting" },

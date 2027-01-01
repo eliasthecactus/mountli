@@ -53,6 +53,7 @@ A file is encrypted in pieces of 32 KB, and each piece carries its own proof. If
 
 - **Other kinds of vaults** cannot be opened: those of Cryptomator Hub, and vaults in a format older than 8. Cryptomator upgrades the old ones when you open them there.
 - **Links** in a vault are not shown, and neither is anything with a name that cannot be read, such as a copy that a sync program made because of a conflict. Mountli does not touch them. A folder that contains one of them comes back when you delete it.
+- **The trash** of the server is not shown for an encrypted folder. The server only knows names that say nothing, and Mountli cannot tell what they were.
 - **Space for uploads:** a file is encrypted on your device before it is sent. Until then, a big file needs its size a second time on your disk.
 - **Accents** are always written in the short form, as Cryptomator does it.
 - **Speed:** each folder and each change needs a few more questions to the server than without encryption. You notice it with many small files.

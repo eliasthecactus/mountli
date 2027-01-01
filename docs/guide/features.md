@@ -42,6 +42,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | [Changes of others appear by themselves](./changes) in Finder and Explorer | Yes. Within seconds for Nextcloud, network shares and Dropbox, and up to 40 seconds for others |
 | [Locks for open documents](./locks), so that others see who has one open | Yes, for WebDAV and Nextcloud, if the server knows locks. On Windows, others see yours, and you get a notice about theirs |
 | [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox |
+| [Trash](./trash) of the server, to get back what was deleted | Yes, for Nextcloud, Google Drive and Dropbox |
 | [Encrypted folders](/storage/encrypted) in the format of Cryptomator | Yes, not tried on the iPhone |
 | Encrypted folders in the format of rclone crypt | 0.5 |
 

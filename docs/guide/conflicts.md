@@ -23,7 +23,7 @@ If both sides contain exactly the same, there is nothing to decide, and Mountli 
 | **Use mine** | Yours gets the original name and replaces the other version |
 | **Use the server’s** | Yours is deleted, here and on the server |
 
-The last two cannot be undone, except with the trash or the [earlier versions](./versions) of your server. If you are not sure, choose **Keep both** and look at the two files first.
+The last two cannot be undone, except with the [trash](./trash) or the [earlier versions](./versions) of your server. If you are not sure, choose **Keep both** and look at the two files first.
 
 ## Other meetings of two changes
 

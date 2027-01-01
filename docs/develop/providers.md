@@ -20,6 +20,7 @@ Everything goes through one type, `Storage`. Paths start with `/` and are writte
 | `replace(file, expect, source, progress)` | Puts a new version in the place of the old one, completely or not at all |
 | `rename(from, to, folder)` | Never replaces anything |
 | `versions(file)`, `version(file, version)` | Earlier versions, and the content of one. Only where the server keeps them. |
+| `trash()`, `recover(id)` | What was deleted and can come back, and putting it back. Only where the server has a trash. Never replaces anything, and answers with the new path. |
 | `delete_file(file, mark)`, `delete_folder(folder)` | A file only if it is still the known version |
 | `create_folder(folder)` | It is fine if the folder exists |
 | `guard()` | Whether the server itself refuses to replace a newer file, or whether Mountli can only look right before |
@@ -50,6 +51,7 @@ The engine reacts to the kind of an error, not to its text:
 | `Unreachable` | Tries again later. Changes wait. |
 | `Login`, `Fingerprint`, `Address` | Stops, and asks the person |
 | `Refused`, `Full` | Shows the reason, and tries this file again after five minutes |
+| `NoTrash`, `NoFolder` | Only from the trash. The server has none, or the old folder is gone. |
 | `Here` | Something is wrong on this device. This says nothing about the server. |
 
 Taking something unknown for `Absent` is the worst possible mistake, because the engine would delete local copies. When in doubt, use `Unreachable`.

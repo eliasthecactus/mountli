@@ -17,6 +17,7 @@ A browser cannot show a folder in Finder or Explorer. So the web client brings i
 - **Upload** files, with the button or by dragging them into the window. If a name is taken, Mountli asks before it replaces anything.
 - **New folder**, **Rename**, **Move** and **Delete**
 - **Earlier versions** of a file, [where the storage has them](/guide/versions)
+- **The trash** of the server, [where Mountli can show it](/guide/trash)
 - Everything else that you know from the app: adding locations, conflicts, files that are always kept
 
 PDF, Word and Excel files are downloaded. Mountli does not show them, [for a good reason](./security#files-are-strangers).

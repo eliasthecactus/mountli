@@ -94,7 +94,7 @@ if [ "${1:-}" = all ]; then
       .then((answer) => process.exit(answer.status === 201 ? 0 : 1));' "$azure_key"
   # The server answers before it has an account.
   for _ in $(seq 120); do
-    docker exec --user www-data mountli-test-nextcloud php occ user:info anna >/dev/null 2>&1 && break
+    docker exec --user www-data mountli-test-nextcloud php occ user:setting anna files quota "5 GB" >/dev/null 2>&1 && break
     sleep 1
   done
   servers+=',

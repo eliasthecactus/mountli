@@ -85,6 +85,7 @@ export const text = {
   activity: "Activity",
   onThisDevice: "On this device",
   used: (used: number, limit: number) => `${bytes(used)} of at most ${bytes(limit)}`,
+  free: (left: number) => `${bytes(left)} free`,
   usedHint: "Older files make room by themselves, once they are saved",
   add: {
     title: "Add a location",

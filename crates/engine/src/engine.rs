@@ -191,6 +191,9 @@ impl Engine {
                 return Ok(Value::Null);
             }
             "files.versions" if examples => return Ok(json!(examples::versions())),
+            "files.space" if examples => {
+                return Ok(json!({ "free": 431_000_000_000_u64, "total": 1_000_000_000_000_u64 }));
+            }
             "files.find" if examples => {
                 let text: String = read(call, "text", params)?;
                 return Ok(json!(examples::found(&text)));
@@ -285,6 +288,12 @@ impl Engine {
                     return Err(locations::unexpected());
                 };
                 return Ok(json!(found.into_iter().map(locations::version).collect::<Vec<_>>()));
+            }
+            "files.space" => {
+                let Answer::Space(space) = self.ask(&read::<String>(call, "id", params)?, Wish::Space)? else {
+                    return Err(locations::unexpected());
+                };
+                return Ok(json!(space));
             }
             "files.restore" => {
                 let id: u64 = read(call, "file", params.clone())?;
@@ -693,6 +702,8 @@ mod tests {
         assert_eq!(listing["entries"][0]["name"], "Letter.txt");
 
         let letter = listing["entries"][0]["id"].clone();
+        server.control.limit(70, 30);
+        assert_eq!(engine.call("files.space", json!({ "id": id })).unwrap(), json!({ "free": 70, "total": 100 }));
         let found = engine.call("files.find", json!({ "id": id, "text": "LETTER" })).unwrap();
         assert_eq!((&found[0]["id"], &found[0]["path"]), (&letter, &json!("/")), "{found}");
         assert_eq!(engine.call("files.find", json!({ "id": id, "text": "nothing" })).unwrap(), json!([]));

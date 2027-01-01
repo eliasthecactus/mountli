@@ -32,11 +32,12 @@ The interface, the web client and the command line use the engine through one fu
 | `files.remove` | `{ "id": "…", "file": 7 }` | Deletes a file, or a folder with everything in it |
 | `files.versions` | `{ "id": "…", "file": 7 }` | Earlier versions that the server has, the newest first. Each with `id`, `size` and `modified`. |
 | `files.restore` | `{ "id": "…", "file": 7, "version": "…" }` | Makes one of them the newest version. Answers when the server has it. |
+| `files.space` | `{ "id": "…" }` | How much room the server has, in bytes: `{ "free": 431000000000, "total": 1000000000000 }`, or `null` if it does not say it. An answer can be a minute old. |
 | `login.begin` | `{ "form": Form, "id": "…" }` | Starts a [login in the browser](#signing-in-with-the-browser) |
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |
 
-Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test`, `vault.create` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, and `files.versions` with a list.
+Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test`, `vault.create` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, `files.versions` with a list, and `files.space` with the room on the server.
 
 ## Overview
 

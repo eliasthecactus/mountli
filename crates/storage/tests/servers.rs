@@ -263,6 +263,7 @@ async fn check(server: Server) {
     let guard = if storage.guard() == Guard::Server { "the server itself" } else { "a look right before" };
     let time = if keeps { "kept" } else { "not kept" };
     let space = storage.space().await.unwrap().is_some();
+    assert!(space || !name.contains("Nextcloud"), "the account there has a limit");
     println!("{name}: fine after {:.1?}. Guard: {guard}. Times: {time}. Space: {space}", start.elapsed());
 }
 

@@ -6,9 +6,10 @@ use futures_util::{StreamExt, TryStreamExt};
 use opendal::{Buffer, EntryMode, HttpTransporter, Metadata, Operator, services};
 
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Target, beside,
+    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
     http::{Extra, LATER, Transport, base64},
     oauth::{Access, Tokens},
+    properties::Properties,
     versions::{self, History, Version},
 };
 
@@ -40,6 +41,8 @@ pub struct Dal {
     beside: bool,
     /// There are only files with long names, and no real folders.
     flat: bool,
+    /// Only for WebDAV.
+    properties: Option<Properties>,
     /// Only for a Nextcloud.
     history: Option<History>,
 }
@@ -58,7 +61,7 @@ impl Dal {
         let mut by = By::Time;
         let mut beside = false;
         let mut flat = false;
-        let mut history = None;
+        let (mut properties, mut history) = (None, None);
         let operator = match target.provider {
             Provider::WebDav => {
                 let address = target.need("address")?.trim_end_matches('/');
@@ -70,7 +73,10 @@ impl Dal {
                 // Nextcloud and ownCloud never show half a file, and a file that is moved there would lose its
                 // history and everybody it is shared with.
                 beside = !address.contains("/remote.php/");
-                history = History::new(address, &folder, target.get("user"), secrets.get("password"))?;
+                let (user, password) = (target.get("user"), secrets.get("password"));
+                let about = Properties::new(address, &folder, user, password)?;
+                history = History::new(address, &about, user, password)?;
+                properties = Some(about);
                 Operator::new(service)?
             }
             Provider::S3 => {
@@ -192,7 +198,7 @@ impl Dal {
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
         let transport = Transport::new(tokens)?;
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
-        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, history })
+        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, properties, history })
     }
 
     pub fn guard(&self) -> Guard {
@@ -281,6 +287,13 @@ impl Dal {
         let (pieces, same) = futures_util::join!(pieces, same);
         same?;
         Ok(pieces.map_err(|error: Error| error)?.map_err(Error::from).boxed())
+    }
+
+    pub async fn space(&self) -> Result<Option<Space>> {
+        match &self.properties {
+            Some(properties) => properties.space().await,
+            None => Ok(None),
+        }
     }
 
     pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {

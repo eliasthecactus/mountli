@@ -84,6 +84,9 @@ export type Entry = {
   kept: boolean;
 };
 
+/** On the server, in bytes. */
+export type Room = { free: number; total: number };
+
 /** An earlier version of a file. */
 export type Version = { id: string; size: number; modified: number };
 

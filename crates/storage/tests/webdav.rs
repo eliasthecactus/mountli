@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use mountli_storage::{Access, Error, Expect, Progress, Provider, Secrets, Source, Speed, Storage, Target};
+use mountli_storage::{Access, Error, Expect, Progress, Provider, Secrets, Source, Space, Speed, Storage, Target};
 use mountli_testserver::{
     TestServer,
     content::{self, BIG, BIG_SIZE, MANY, MANY_COUNT, ODD},
@@ -116,4 +116,13 @@ async fn both_directions_keep_to_their_limit() {
     let read = storage.open("/Slow.bin", 2 << 20, None).read(0..2 << 20).await.unwrap();
     assert!(read == content && start.elapsed() > Duration::from_millis(600), "{:?}", start.elapsed());
     assert!(send("/Fast.bin").await < slow, "the limit for the other direction does not count");
+}
+
+#[tokio::test]
+async fn the_room_is_only_known_if_the_server_says_it() {
+    let server = TestServer::local().unwrap();
+    let storage = connect(&server);
+    assert_eq!(storage.space().await, Ok(None));
+    server.control.limit(70, 30);
+    assert_eq!(storage.space().await, Ok(Some(Space { free: 70, total: 100 })));
 }

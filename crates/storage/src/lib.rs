@@ -13,6 +13,7 @@ mod items;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;
+mod properties;
 mod reader;
 mod sftp;
 mod smb;
@@ -34,6 +35,7 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
 pub use mark::Mark;
@@ -115,7 +117,7 @@ pub enum Guard {
 }
 
 /// Room on the server, in bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Space {
     pub free: u64,
     pub total: u64,
@@ -284,12 +286,14 @@ impl Storage {
 
     /// `None` if the server does not say it.
     pub async fn space(&self) -> Result<Option<Space>> {
-        match self.service.as_ref() {
+        self.rested()?;
+        self.remember(match self.service.as_ref() {
+            Service::Dal(service) => service.space().await,
             Service::Sftp(service) => service.space().await,
             Service::Smb(service) => service.space().await,
             Service::Vault(vault) => vault.space().await,
-            Service::Dal(_) | Service::Ftp(_) => Ok(None),
-        }
+            Service::Ftp(_) => Ok(None),
+        })
     }
 
     /// Removes unfinished files that were seen while listing and that nobody works on any more.

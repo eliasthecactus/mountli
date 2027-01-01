@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use common::{Device, device_with, on_server, quick, texts};
@@ -80,8 +80,11 @@ async fn whole_files_go_in_and_out() {
     assert_eq!(files.about(letter.id).unwrap().edition, second.edition);
 
     // Nothing stays here once the server has it, and it can still be had.
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(files.status().unwrap().here, 0);
+    let start = Instant::now();
+    while files.status().unwrap().here != 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "the copy is still here{}", device.rows());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(desk.read(files, &files.about(letter.id).unwrap()).await, "second");
     files.remove(plans.id, true).unwrap();
     device.finish().await;

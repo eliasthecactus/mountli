@@ -345,26 +345,30 @@ impl Connection {
 
     async fn list(&mut self, folder: &str) -> Result<Vec<Entry>> {
         match self.list_once(folder).await {
-            Err(error) => Err(self.sure(folder, error).await),
+            Err(error) => Err(self.sure(folder, true, error).await),
             entries => entries,
         }
     }
 
     async fn look(&mut self, path: &str, folder: bool) -> Result<Entry> {
         match self.look_once(path, folder).await {
-            Err(error) => Err(self.sure(path, error).await),
+            Err(error) => Err(self.sure(path, folder, error).await),
             entry => entry,
         }
     }
 
-    /// Finds out whether something was refused because it is not there, from the folder that it should be in.
-    async fn sure(&mut self, path: &str, error: Error) -> Error {
-        let mut path = path;
-        while let (Error::Refused(_), Some((parent, name))) = (&error, path.rsplit_once('/')) {
+    /// Finds out whether something was refused because it is not there, from the folder that it should be in. A folder
+    /// with this name is not the file that somebody asked for.
+    async fn sure(&mut self, path: &str, folder: bool, error: Error) -> Error {
+        let mut at = path;
+        while let (Error::Refused(_), Some((parent, name))) = (&error, at.rsplit_once('/')) {
             match self.list_once(if parent.is_empty() { "/" } else { parent }).await {
-                Ok(entries) if entries.iter().any(|entry| entry.name == name) => return error,
-                Ok(_) => return Error::Absent,
-                Err(Error::Refused(_)) => path = parent,
+                Ok(entries) => {
+                    let found = entries.iter().find(|entry| entry.name == name);
+                    let other = |entry: &Entry| at == path && !folder && entry.folder;
+                    return if found.is_none_or(other) { Error::Absent } else { error };
+                }
+                Err(Error::Refused(_)) => at = parent,
                 Err(other) => return other,
             }
         }

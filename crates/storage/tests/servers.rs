@@ -119,6 +119,7 @@ async fn check(server: Server) {
     assert_eq!(storage.look(&format!("{top}/nothing"), false).await, Err(Error::Absent));
     assert_eq!(storage.look(&format!("{top}/nothing"), true).await, Err(Error::Absent));
     assert!(storage.look(&top, true).await.unwrap().folder);
+    assert_eq!(storage.look(&top, false).await, Err(Error::Absent));
 
     // Names and sizes.
     let folder = format!("{top}/Names & more 100%");

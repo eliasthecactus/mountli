@@ -63,8 +63,12 @@ if [ "$1" = phone ] || [ "$1" = check ]; then
     sleep 1
   done
   grep 'mountli: ' "$report" || tail -5 "$report"
-  grep -q 'mountli: works' "$report"
-  exit
+  if grep -q 'mountli: works' "$report"; then exit; fi
+  # What the extension said, and what the system wanted from it.
+  xcrun simctl spawn "$simulator" log show --last 10m --info --style compact \
+    --predicate 'subsystem == "ch.benavo.mountli" OR (process == "fileproviderd" AND eventMessage CONTAINS "mountli")' \
+    | tail -200 || true
+  exit 1
 fi
 
 profile=release flags=(--release) tauri=()

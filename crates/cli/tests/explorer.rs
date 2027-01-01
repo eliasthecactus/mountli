@@ -670,3 +670,175 @@ fn a_removed_location_leaves_nothing_behind() {
     assert!(!windows.folder.exists(), "{:?}", windows.names(""));
     assert_eq!(windows.texts().len(), 2);
 }
+/// Invents the same things again for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % sides
+    }
+
+    fn one<'a>(&mut self, all: &[&'a str]) -> &'a str {
+        all[self.roll(all.len())]
+    }
+}
+
+/// Everything in the folder with its text.
+fn inside(folder: &Path) -> std::io::Result<BTreeMap<String, String>> {
+    let (mut texts, mut folders) = (BTreeMap::new(), vec![(folder.to_owned(), String::new())]);
+    while let Some((folder, above)) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let path = format!("{above}/{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_dir() {
+                folders.push((entry.path(), path));
+            } else {
+                texts.insert(path, fs::read_to_string(entry.path())?);
+            }
+        }
+    }
+    Ok(texts)
+}
+
+/// Two sides change the same few files at random, and Mountli crashes now and then. In the end both sides are the same,
+/// and nothing is lost that nobody has replaced or deleted.
+#[test]
+fn whatever_happens_nothing_is_lost() {
+    const FOLDERS: [&str; 3] = ["", "/One", "/Two"];
+    const NAMES: [&str; 4] = ["A.txt", "B.txt", "C.txt", "D.txt"];
+    let seed = std::env::var("SEED").ok().and_then(|seed| seed.parse().ok());
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+    let seed = seed.unwrap_or_else(now) | 1;
+    println!("    seed {seed}");
+    let mut dice = Dice(seed);
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/One");
+    server.control.create_folder("/Two");
+    let mut windows = Windows::new(server);
+    // Each text exists once, so it says where it comes from.
+    let mut alive = std::collections::BTreeSet::new();
+    let mut story = Vec::new();
+    for number in 0..90 {
+        let path = |dice: &mut Dice| format!("{}/{}", dice.one(&FOLDERS), dice.one(&NAMES));
+        let (from, to) = (path(&mut dice), path(&mut dice));
+        let (here, there) = (windows.at(&from), windows.at(&to));
+        let before = fs::read_to_string(&here);
+        let control = &windows.server.control;
+        let text = |path: &str| control.read(path).map(|text| String::from_utf8(text.to_vec()).unwrap());
+        let what = dice.roll(20);
+        let done = match what {
+            0..5 => {
+                let new = format!("here {number}");
+                let may = before.is_ok() || !here.exists();
+                let answer = if may { fs::write(&here, &new) } else { Ok(()) };
+                if may && answer.is_ok() {
+                    alive.retain(|text| Some(text) != before.as_ref().ok());
+                    alive.insert(new);
+                }
+                format!("write {from}: {may} {answer:?}")
+            }
+            5..7 => {
+                let answer = match &before {
+                    Ok(_) => File::options().append(true).open(&here).and_then(|mut file| file.write_all(b", more")),
+                    Err(_) => Ok(()),
+                };
+                if let (Ok(before), Ok(())) = (&before, &answer) {
+                    alive.remove(before);
+                    alive.insert(format!("{before}, more"));
+                }
+                format!("append {from}: {} {answer:?}", before.is_ok())
+            }
+            7..9 => {
+                // As many programs save.
+                let new = format!("saved {number}");
+                let next = windows.at(&format!("{from}.new"));
+                let may = before.is_ok();
+                let answer = if may { fs::write(&next, &new).and_then(|()| fs::rename(&next, &here)) } else { Ok(()) };
+                if may {
+                    if answer.is_ok() {
+                        alive.retain(|text| Some(text) != before.as_ref().ok());
+                    }
+                    alive.insert(new);
+                }
+                format!("save {from}: {may} {answer:?}")
+            }
+            9..11 => {
+                let target = fs::read_to_string(&there);
+                let may = before.is_ok() && from != to && (target.is_ok() || !there.exists());
+                let answer = if may { fs::rename(&here, &there) } else { Ok(()) };
+                if may && answer.is_ok() {
+                    alive.retain(|text| Some(text) != target.as_ref().ok());
+                }
+                format!("rename {from} to {to}: {may} {answer:?}")
+            }
+            11..13 => {
+                let answer = if before.is_ok() { fs::remove_file(&here) } else { Ok(()) };
+                if let (Ok(before), Ok(())) = (&before, &answer) {
+                    alive.remove(before);
+                }
+                format!("delete {from}: {} {answer:?}", before.is_ok())
+            }
+            13..16 => {
+                let new = format!("there {number}");
+                let old = text(&from);
+                alive.retain(|text| Some(text) != old.as_ref());
+                control.write(&from, new.clone());
+                alive.insert(new);
+                format!("the server writes {from}")
+            }
+            16 => {
+                let old = text(&from);
+                alive.retain(|text| Some(text) != old.as_ref());
+                control.remove(&from);
+                format!("the server deletes {from}")
+            }
+            17 => {
+                if from != to && text(&from).is_some() {
+                    let old = text(&to);
+                    alive.retain(|text| Some(text) != old.as_ref());
+                    control.rename(&from, &to);
+                }
+                format!("the server renames {from} to {to}")
+            }
+            _ => {
+                if windows.program.is_some() {
+                    windows.stop();
+                    "crash".to_owned()
+                } else {
+                    windows.start();
+                    "start".to_owned()
+                }
+            }
+        };
+        story.push(format!("{number}: {done}"));
+        // Sometimes everything at once, sometimes with a pause in which something can arrive.
+        let pause = [0, 0, 50, 300, 1_500, 3_000][dice.roll(6)];
+        thread::sleep(Duration::from_millis(pause));
+    }
+    if windows.program.is_none() {
+        windows.start();
+    }
+    // Both sides look again for a while after everything is the same for the first time.
+    let (start, mut same) = (Instant::now(), None);
+    loop {
+        let (here, there) = (inside(&windows.folder), windows.texts());
+        let lost: Vec<_> = alive.iter().filter(|text| !there.values().any(|found| found == *text)).collect();
+        if here.as_ref().is_ok_and(|here| *here == there) && lost.is_empty() {
+            let since = *same.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_secs(5) {
+                break;
+            }
+        } else {
+            same = None;
+        }
+        if start.elapsed() > Duration::from_secs(100) {
+            println!("{}", story.join("\n"));
+            panic!("seed {seed}: lost {lost:?}\nhere: {here:#?}\nthere: {there:#?}");
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    println!("    the same after {:.1} s, {} files", start.elapsed().as_secs_f64(), windows.texts().len());
+}

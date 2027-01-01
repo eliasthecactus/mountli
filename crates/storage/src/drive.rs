@@ -17,11 +17,10 @@ use url::Url;
 use crate::{
     Error, Pieces, Provider, Result, dropbox,
     http::{Extra, LATER, Transport},
-    properties::extend,
     versions::{Version, sorted},
 };
 
-const ONEDRIVE: &str = "https://graph.microsoft.com/v1.0/me/drive";
+pub const ONEDRIVE: &str = "https://graph.microsoft.com/v1.0/me/drive";
 const GOOGLE: &str = "https://www.googleapis.com/drive/v3/files";
 const FOLDER: &str = "application/vnd.google-apps.folder";
 /// Google starts with the oldest one, so the end of the list matters. It has at most 200 that stay forever, and those
@@ -92,9 +91,7 @@ impl Drive {
     }
 
     async fn onedrive_file(&self, file: &str) -> Result<String> {
-        let mut url = address(ONEDRIVE, &["root:"], &[])?;
-        extend(&mut url, &self.names(file).join("/"))?;
-        url.set_query(Some("$select=id"));
+        let url = self.onedrive_address(file, "?$select=id")?;
         let answer = self.ask(Request::get(url.as_str()), Buffer::new()).await?;
         answer["id"].as_str().map(str::to_owned).ok_or_else(nonsense)
     }
@@ -159,7 +156,10 @@ impl Drive {
     }
 
     pub async fn send(&self, request: Builder, body: Buffer) -> Result<Response<HttpBody>> {
-        let request = request.header(header::AUTHORIZATION, format!("Bearer {LATER}")).body(body);
+        self.fetch(request.header(header::AUTHORIZATION, format!("Bearer {LATER}")).body(body)).await
+    }
+
+    pub async fn fetch(&self, request: http::Result<Request<Buffer>>) -> Result<Response<HttpBody>> {
         let request = request.map_err(|error| Error::Here(error.to_string()))?;
         let answer = self.transport.fetch(request).await?;
         if answer.status().is_success() {
@@ -170,6 +170,9 @@ impl Drive {
             StatusCode::FORBIDDEN => Error::Refused("no permission".to_owned()),
             // The file is shorter than it was.
             StatusCode::RANGE_NOT_SATISFIABLE => Error::Changed,
+            StatusCode::PRECONDITION_FAILED => Error::Changed,
+            StatusCode::INSUFFICIENT_STORAGE => Error::Full,
+            StatusCode::CONFLICT if self.provider != Provider::Dropbox => Error::Changed,
             StatusCode::CONFLICT => dropbox::problem(&answer.into_body().to_buffer().await?.to_bytes()),
             status if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS => {
                 Error::Refused(format!("the server answers with {status}"))

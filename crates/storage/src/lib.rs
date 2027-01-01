@@ -15,6 +15,7 @@ mod items;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;
+mod onedrive;
 mod properties;
 mod reader;
 mod sftp;

@@ -103,17 +103,39 @@ async fn dropbox_never_replaces_what_nobody_has_seen() {
 }
 
 #[tokio::test]
-async fn a_big_file_goes_to_dropbox_in_pieces() {
-    let accounts = Accounts::start().unwrap();
-    let storage = storage(&accounts, Provider::Dropbox, "");
-    let mut big = "0123456789abcdef".repeat((70 << 20) / 16);
-    big.push_str("the end");
-    let now = Expect::Same(storage.look("/Letter.txt", false).await.unwrap().mark.unwrap());
-    let progress = Progress::default();
-    let sent = storage.replace("/Letter.txt", &now, &Source::bytes(big.clone()), &progress).await;
-    assert_eq!(sent.unwrap().size, big.len() as u64, "{:?}", accounts.asked());
-    assert!(accounts.letter().last() == Some(&big));
-    assert_eq!(progress.bytes(), big.len() as u64);
-    let steps = accounts.asked().iter().filter(|each| each.contains("upload_session")).count();
-    assert_eq!(steps, 3, "{:?}", accounts.asked());
+async fn a_big_file_arrives_in_pieces() {
+    for provider in [Provider::Dropbox, Provider::OneDrive] {
+        let accounts = Accounts::start().unwrap();
+        let storage = storage(&accounts, provider, "");
+        let mut big = "0123456789abcdef".repeat((70 << 20) / 16);
+        // The size of one step for OneDrive, one byte more, and something in between.
+        for more in ["", "1", "the end"] {
+            big.push_str(more);
+            let now = Expect::Same(storage.look("/Letter.txt", false).await.unwrap().mark.unwrap());
+            let (source, progress) = (Source::bytes(big.clone()), Progress::default());
+            let sent = storage.replace("/Letter.txt", &now, &source, &progress).await;
+            let sent = sent.unwrap_or_else(|error| panic!("{provider:?}: {error}, {:?}", accounts.asked()));
+            assert_eq!(sent.size, big.len() as u64, "{provider:?}");
+            assert!(accounts.letter().last() == Some(&big), "{provider:?}");
+            assert_eq!(progress.bytes(), big.len() as u64, "{provider:?}");
+            assert_eq!(storage.look("/Letter.txt", false).await.unwrap().mark, sent.mark, "{provider:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn somebody_saves_while_a_big_file_is_on_its_way() {
+    for provider in [Provider::Dropbox, Provider::OneDrive] {
+        let accounts = Accounts::start().unwrap();
+        let storage = storage(&accounts, provider, "");
+        let now = Expect::Same(storage.look("/Letter.txt", false).await.unwrap().mark.unwrap());
+        let big = Source::bytes("0123456789abcdef".repeat((40 << 20) / 16));
+        accounts.be_faster("Theirs");
+        let sent = storage.replace("/Letter.txt", &now, &big, &Progress::default()).await;
+        assert_eq!(sent.map(|entry| entry.size), Err(Error::Changed), "{provider:?}");
+        assert_eq!(accounts.letter().last().unwrap(), "Theirs", "{provider:?}");
+        assert!(!accounts.unfinished(), "{provider:?}");
+        let sent = storage.replace("/Letter.txt", &Expect::Absent, &big, &Progress::default()).await;
+        assert_eq!(sent.map(|entry| entry.size), Err(Error::Exists), "{provider:?}");
+    }
 }

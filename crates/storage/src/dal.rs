@@ -14,6 +14,7 @@ use crate::{
     drive::Drive,
     http::{Extra, LATER, Transport, base64},
     oauth::{Access, Tokens},
+    onedrive,
     properties::Properties,
     versions::{self, History, Version},
 };
@@ -228,6 +229,11 @@ impl Dal {
         self.drive.as_ref().filter(|drive| drive.provider == Provider::Dropbox)
     }
 
+    /// For big files, OneDrive needs more as well.
+    fn onedrive(&self) -> Option<&Drive> {
+        self.drive.as_ref().filter(|drive| drive.provider == Provider::OneDrive)
+    }
+
     pub fn guard(&self) -> Guard {
         if self.dropbox().is_some() {
             return Guard::Server;
@@ -418,6 +424,8 @@ impl Dal {
             }
             result?;
             None
+        } else if let Some(drive) = self.onedrive().filter(|_| source.size() > onedrive::AT_ONCE) {
+            drive.save_big(file, expect, source, progress).await?
         } else {
             let condition = server.then_some(expect);
             let written = match send(&operator, file, condition, self.by, source).await {

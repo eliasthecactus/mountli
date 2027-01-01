@@ -8,7 +8,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, RawQuery, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use serde_json::{Value, json};
 
@@ -28,7 +28,7 @@ pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
     Router::new()
         .route("/v1.0/me/drive/root", get(onedrive_top))
         .route("/v1.0/me/drive/root/children", get(onedrive_list))
-        .route("/v1.0/me/drive/root:/{*path}", get(onedrive_look).put(onedrive_save))
+        .route("/v1.0/me/drive/root:/{*path}", get(onedrive_look).put(onedrive_save).post(onedrive_begin))
         .route("/v1.0/me/drive/items/letter/versions", get(onedrive_versions))
         .route("/v1.0/me/drive/items/letter/versions/{version}/content", get(onedrive_version))
         .route("/2/files/list_folder", post(dropbox_list))
@@ -47,7 +47,10 @@ pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
 
 /// The addresses that carry their permission in themselves.
 pub(crate) fn open() -> Router<Arc<Mutex<Book>>> {
-    Router::new().route("/given/{version}", get(onedrive_given))
+    Router::new()
+        .route("/given/{version}", get(onedrive_given))
+        .route("/session", put(onedrive_piece).delete(onedrive_cancel))
+        .layer(DefaultBodyLimit::disable())
 }
 
 impl Book {
@@ -116,6 +119,7 @@ async fn onedrive_look(State(book): Shared, Path(path): Path<String>, RawQuery(q
     let letter = onedrive_letter(&lock(&book));
     match query.as_deref() {
         Some("$select=id") => Json(json!({ "id": letter["id"] })).into_response(),
+        Some("$select=id,eTag") => Json(json!({ "id": letter["id"], "eTag": letter["eTag"] })).into_response(),
         _ => Json(letter).into_response(),
     }
 }
@@ -131,6 +135,55 @@ async fn onedrive_save(State(book): Shared, Path(path): Path<String>, headers: H
     }
     book.save(&body);
     Json(onedrive_letter(&book)).into_response()
+}
+
+/// The version is only compared here, and not when the file is complete.
+async fn onedrive_begin(State(book): Shared, Path(path): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+    if !path.strip_suffix(":/createUploadSession").is_some_and(known) {
+        return nothing();
+    }
+    let mut book = lock(&book);
+    let wanted = headers.get(header::IF_MATCH).and_then(|value| value.to_str().ok());
+    if wanted.is_some_and(|mark| mark != format!("\"{}\"", book.now())) {
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
+    let question = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    if question["item"]["@microsoft.graph.conflictBehavior"] != "replace" {
+        return StatusCode::CONFLICT.into_response();
+    }
+    book.parts = Some(Vec::new());
+    Json(json!({ "uploadUrl": "https://somewhere.example/session", "expirationDateTime": time(59) })).into_response()
+}
+
+async fn onedrive_piece(State(book): Shared, headers: HeaderMap, body: Bytes) -> Response {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let range = headers.get(header::CONTENT_RANGE).and_then(|range| range.to_str().ok()?.strip_prefix("bytes "));
+    let Some((range, size)) = range.and_then(|range| range.split_once('/')) else { return bad("no range") };
+    let mut book = lock(&book);
+    if let Some(rival) = book.rival.take() {
+        book.letter.push(rival);
+    }
+    let Some(mut parts) = book.parts.take() else { return nothing() };
+    if range != format!("{}-{}", parts.len(), parts.len() + body.len() - 1) {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    }
+    parts.extend_from_slice(&body);
+    if size == parts.len().to_string() {
+        book.save(&parts.into());
+        return Json(onedrive_letter(&book)).into_response();
+    }
+    if !body.len().is_multiple_of(320 << 10) || body.len() >= 60 << 20 {
+        return bad("a piece has the wrong size");
+    }
+    book.parts = Some(parts);
+    (StatusCode::ACCEPTED, Json(json!({ "nextExpectedRanges": [] }))).into_response()
+}
+
+async fn onedrive_cancel(State(book): Shared) -> StatusCode {
+    lock(&book).parts = None;
+    StatusCode::NO_CONTENT
 }
 
 async fn onedrive_versions(State(book): Shared) -> Json<Value> {

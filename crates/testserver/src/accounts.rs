@@ -37,7 +37,7 @@ pub(crate) struct Book {
     /// Every version of the only file, the oldest first.
     pub(crate) letter: Vec<String>,
     pub(crate) port: u16,
-    /// What somebody else saves right before the next upload arrives.
+    /// What somebody else saves while the next upload is on its way.
     pub(crate) rival: Option<String>,
     /// A big file that is not complete yet.
     pub(crate) parts: Option<Vec<u8>>,
@@ -75,9 +75,14 @@ impl Accounts {
         lock(&self.book).letter.clone()
     }
 
-    /// Somebody else saves this, right before the next upload to Dropbox arrives.
+    /// Somebody else saves this, while the next upload to Dropbox, or of a big file to OneDrive, is on its way.
     pub fn be_faster(&self, text: &str) {
         lock(&self.book).rival = Some(text.to_owned());
+    }
+
+    /// Whether pieces of a big file are still waiting for the rest.
+    pub fn unfinished(&self) -> bool {
+        lock(&self.book).parts.is_some()
     }
 
     /// The program has to bring this secret as well.

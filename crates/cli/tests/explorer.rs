@@ -451,9 +451,18 @@ fn many_new_files_arrive() {
     thread::sleep(Duration::from_secs(1));
     let listed = windows.server.control.listed();
     fs::create_dir(windows.at("New")).unwrap();
-    for number in 0..COUNT {
-        fs::write(windows.at(&format!("New/A file with a rather long name {number}.txt")), number.to_string()).unwrap();
-    }
+    // So many at once, and with such long names, that Windows loses count and only says that something has happened.
+    let name = "A file with a long name ".repeat(6);
+    thread::scope(|scope| {
+        for first in 0..4 {
+            let (windows, name) = (&windows, &name);
+            scope.spawn(move || {
+                for number in (first..COUNT).step_by(4) {
+                    fs::write(windows.at(&format!("New/{name}{number}.txt")), number.to_string()).unwrap();
+                }
+            });
+        }
+    });
     soon("all of them are on the server", 100, || {
         let all = windows.server.control.all();
         all.iter().filter(|(path, text)| path.starts_with("/New/") && text.is_some()).count() == COUNT

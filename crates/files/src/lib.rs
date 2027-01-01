@@ -546,16 +546,24 @@ impl Files {
                     return Err(answer.err().unwrap_or(Error::Absent));
                 }
             };
-            core.start_change(&self.shared, id, Some(store))?;
-            core.ready.remove(&id);
-            core.db.change(|db| {
+            // All at once, because after a crash in the middle nobody would know whether the content is complete.
+            let taken = core.db.change(|db| {
                 if !row.changed() && (edition as i64) < row.edition && row.mark.is_some() {
                     // No server has this version, so the upload finds out that there are two.
                     db.set_mark(id, Some(&mountli_storage::Mark::from("outdated".to_owned())))?;
                 }
+                db.set_changed(id, store)?;
                 db.set_about(id, size, millis(modified))?;
                 db.set_safe(id, db.get(id)?.version)
-            })?;
+            });
+            if let Err(error) = taken {
+                core.discard(&self.shared, 0, store);
+                return Err(error);
+            }
+            core.contents.remove(&id);
+            core.discard(&self.shared, id, row.store);
+            core.ready.remove(&id);
+            core.changed_content(&self.shared, id)?;
             core.wait(id, self.shared.options.quiet);
             core.item(core.db.get(id)?)
         };
@@ -1421,6 +1429,11 @@ impl Core {
             self.contents.remove(&id);
             self.discard(shared, id, old.store);
         }
+        self.changed_content(shared, id)
+    }
+
+    /// The content that is not the one of the server any more. Nobody needs what is being sent now, if something is.
+    fn changed_content(&mut self, shared: &Shared, id: i64) -> Result<Arc<Content>> {
         if let Some(upload) = self.uploads.get(&id) {
             // As long as a part is missing, the server cannot have taken the file. Then stopping is safe, and saves time.
             if upload.progress.bytes() + (1 << 20) < upload.size {

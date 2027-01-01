@@ -143,6 +143,26 @@ async fn a_file_that_somebody_writes_into_is_not_taken() {
 }
 
 #[tokio::test]
+async fn a_file_is_taken_completely_or_not_at_all() {
+    let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
+    server.control.write("/Letter.txt", "one");
+    let device = device_with(&server, false, options());
+    let files = &device.files;
+    let letter = files.at("/Letter.txt").await.unwrap();
+    // As if Mountli was ended just before its last step.
+    let database = rusqlite::Connection::open(files.dir().join("files.db")).unwrap();
+    database
+        .execute_batch("CREATE TRIGGER crash BEFORE UPDATE OF safe ON item BEGIN SELECT RAISE(ABORT, 'crash'); END")
+        .unwrap();
+    assert!(files.take(letter.id, letter.edition, &desk.file("two"), time(5)).await.is_err());
+    assert_eq!(files.about(letter.id).unwrap(), letter);
+    database.execute_batch("DROP TRIGGER crash").unwrap();
+    files.take(letter.id, letter.edition, &desk.file("two"), time(5)).await.unwrap();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "two")]));
+}
+
+#[tokio::test]
 async fn a_part_is_handed_out_if_it_is_the_right_version() {
     let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
     server.control.write("/Letter.txt", "one two");

@@ -568,7 +568,8 @@ async fn a_folder_that_comes_back_in_the_middle_of_a_swap_has_its_name() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
-    let (id, name) = if parked.ends_with(&format!("-{one}")) { (one, "Two") } else { (two, "One") };
+    let inside = server.control.read(&format!("{parked}/Letter.txt")).unwrap();
+    let (id, name) = if inside == "One" { (one, "Two") } else { (two, "One") };
     files.remove(id, true).unwrap();
     server.control.write(&format!("{parked}/New.txt"), "new");
     server.control.fail_no_more();

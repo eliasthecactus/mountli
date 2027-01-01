@@ -68,7 +68,7 @@ fn names(mut entries: Vec<Entry>) -> Vec<String> {
 
 /// Everything once more in an encrypted folder. Nothing may be different there.
 async fn check_encrypted(server: Server) {
-    let Server { name, mut target, mut secrets, versions } = server;
+    let Server { name, mut target, mut secrets, versions, gap } = server;
     if target.provider == Provider::Sftp {
         let Err(Error::Fingerprint(found)) = Storage::new(&target, &secrets).unwrap().list("/").await else {
             panic!("the key was not compared")
@@ -76,8 +76,7 @@ async fn check_encrypted(server: Server) {
         target.options.insert("fingerprint".to_owned(), found);
     }
     let plain = Storage::new(&target, &secrets).unwrap();
-    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let folder = format!("/Vault {time}");
+    let folder = format!("/Vault {}", unique());
     plain.create_folder(&folder).await.unwrap();
     // Without a folder, SSH starts at the home of this person and not at the top.
     let inside = match target.get("folder") {
@@ -92,7 +91,7 @@ async fn check_encrypted(server: Server) {
     secrets.0.insert("vault".to_owned(), "another public password".to_owned());
     assert_eq!(Storage::new(&target, &secrets).unwrap().list("/").await, Err(Error::Password), "{name}");
     secrets.0.insert("vault".to_owned(), "a public password".to_owned());
-    check(Server { name: format!("{name}, encrypted"), target, secrets, versions }).await;
+    check(Server { name: format!("{name}, encrypted"), target, secrets, versions, gap }).await;
     assert_eq!(names(plain.list(&folder).await.unwrap()), ["d", "masterkey.cryptomator", "vault.cryptomator"]);
     plain.delete_folder(&folder).await.unwrap();
 }

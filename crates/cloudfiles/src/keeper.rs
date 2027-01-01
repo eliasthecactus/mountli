@@ -1085,8 +1085,12 @@ impl Keeper {
         let deletions = deleted.len();
         for item in deleted {
             let moved = self.seen(item.id).is_some();
+            let now = self.files.there(item.id).ok();
             if read_only {
                 self.show(&item);
+            } else if let Some(newer) = now.filter(|now| !moved && !now.folder && now.edition != item.edition) {
+                // Somebody else has changed it, and Mountli has heard of it only now. That is worth more.
+                self.show(&newer);
             } else if !moved {
                 self.files.remove(item.id, true).or_else(|error| match error {
                     Error::Absent => Ok(()),

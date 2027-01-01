@@ -202,6 +202,7 @@ async function remote(values: Values): Promise<Answer> {
   }
 }
 
+/** The same for everybody and published with rclone. It only keeps passwords from being read over a shoulder. */
 const KEY = "9c935b48730a554d6bfd7c63c886a92bd390198eb8128afbf4de162b8b95f638";
 
 /** Makes a password of rclone readable again. Empty if it is none, or if this window cannot do it. */

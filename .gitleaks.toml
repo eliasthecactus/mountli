@@ -10,3 +10,7 @@ regexes = ['''Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1S
 [[allowlists]]
 description = "The password of the servers that the tests start on the same computer."
 regexes = ['''^mountli:public-password$''']
+
+[[allowlists]]
+description = "The key with which rclone hides passwords in its settings. It is part of its source code and the same for everybody."
+regexes = ['''^9c935b48730a554d6bfd7c63c886a92bd390198eb8128afbf4de162b8b95f638$''']

@@ -14,6 +14,8 @@ enum Shared {
         var target: String
         var secrets: String
         var readOnly = false
+        /// Names that are never uploaded. Mountli 0.1 has written nothing about them.
+        var never: [String]? = nil
     }
 
     /// The name under which the app finds the extension.

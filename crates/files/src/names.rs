@@ -1,5 +1,7 @@
 //! Which names stay on this device, and how the second version of a file is called.
 
+use unicode_normalization::UnicodeNormalization;
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const START: &str = " (from this device, ";
@@ -17,6 +19,68 @@ pub fn stays_here(name: &str) -> bool {
         || ENDS[2..].iter().any(|end| name.ends_with(end))
         // Word writes the new version into one of these, and moves the old version to another one.
         || (name.starts_with("~WR") && name.ends_with(".tmp"))
+}
+
+/// Names that a person never wants on the server, such as `node_modules` or `*.tmp`. A `*` stands for any text and a `?`
+/// for one sign. Capital letters make no difference.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Never(Vec<Vec<char>>);
+
+impl Never {
+    /// Spaces around a pattern and empty ones do not count.
+    pub fn new<T: AsRef<str>>(patterns: impl IntoIterator<Item = T>) -> Self {
+        let signs = |pattern: T| plain(pattern.as_ref().trim());
+        Self(patterns.into_iter().map(signs).filter(|pattern| !pattern.is_empty()).collect())
+    }
+
+    /// Why this cannot be a pattern.
+    pub fn wrong(pattern: &str) -> Option<&'static str> {
+        let pattern = pattern.trim();
+        if pattern.contains(['/', '\\']) {
+            Some("a pattern is about a name, so it has no slash")
+        } else if !pattern.is_empty() && pattern.chars().all(|sign| sign == '*' || sign == '?') {
+            Some("this pattern fits every name, so nothing would ever be uploaded")
+        } else {
+            None
+        }
+    }
+
+    /// Whether something new with this name stays on this device.
+    pub fn stays(&self, name: &str) -> bool {
+        if stays_here(name) {
+            return true;
+        }
+        let name = if self.0.is_empty() { Vec::new() } else { plain(name) };
+        self.0.iter().any(|pattern| fits(pattern, &name))
+    }
+}
+
+/// An `ü` can be one sign or two, depending on who has written it.
+fn plain(text: &str) -> Vec<char> {
+    text.nfc().flat_map(char::to_lowercase).collect()
+}
+
+fn fits(pattern: &[char], name: &[char]) -> bool {
+    let (mut at, mut next) = (0, 0);
+    // The last `*`, and how much of the name it takes.
+    let mut star: Option<(usize, usize)> = None;
+    while next < name.len() {
+        match pattern.get(at) {
+            Some('*') => {
+                star = Some((at, next));
+                at += 1;
+            }
+            Some(sign) if *sign == '?' || *sign == name[next] => (at, next) = (at + 1, next + 1),
+            _ => match &mut star {
+                Some((before, taken)) => {
+                    *taken += 1;
+                    (at, next) = (*before + 1, *taken);
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[at..].iter().all(|sign| *sign == '*')
 }
 
 /// The name and its ending, with the dot.
@@ -67,5 +131,30 @@ mod tests {
         for name in ["Letter.txt", ".profile", "a~$b", "swp", "x.swp", ".gitignore", "x.tmp"] {
             assert!(!stays_here(name), "{name}");
         }
+    }
+    #[test]
+    fn a_person_can_name_more_that_stays_here() {
+        let never = Never::new(["node_modules", " *.TMP ", "", "draft-??.*", "*cache*", "Entwürfe"]);
+        for name in [
+            "node_modules",
+            "Node_Modules",
+            "a.tmp",
+            ".tmp",
+            "draft-01.txt",
+            "my cache 2",
+            "cache",
+            ".DS_Store",
+            "Entwu\u{308}rfe",
+        ] {
+            assert!(never.stays(name), "{name}");
+        }
+        for name in ["node_modules2", "a.tmp2", "draft-1.txt", "draft-011.txt", "cach", "Letter.txt"] {
+            assert!(!never.stays(name), "{name}");
+        }
+        assert!(!Never::default().stays("node_modules") && Never::default().stays(".DS_Store"));
+        assert!(Never::wrong("build/out").is_some() && Never::wrong(" ** ").is_some());
+        assert!(Never::wrong("*.iso").is_none() && Never::wrong("").is_none());
+        // Many stars do not make it slow.
+        assert!(!Never::new(["*a".repeat(40) + "b"]).stays(&"a".repeat(250)));
     }
 }

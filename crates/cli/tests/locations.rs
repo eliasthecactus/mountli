@@ -42,6 +42,31 @@ fn a_location_is_added_shown_and_removed() {
 }
 
 #[test]
+fn locations_move_to_another_computer() {
+    let server = TestServer::empty().unwrap();
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let added = run(first.path(), &["add", "Cloud", "webdav", &address, "--never", "node_modules", "--never", "*.iso"]);
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    let file = first.path().join("moving.json");
+    let with_password = |dir: &Path, password: &str, arguments: &[&str]| {
+        mountli(dir).env("MOUNTLI_FILE_PASSWORD", password).args(arguments).arg(&file).output().unwrap()
+    };
+    let wrote = with_password(first.path(), "correct horse", &["export", "--logins"]);
+    assert!(wrote.status.success(), "{}", String::from_utf8_lossy(&wrote.stderr));
+    // Nothing that is there already is written over.
+    assert!(!with_password(first.path(), "correct horse", &["export"]).status.success());
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("secret"));
+
+    assert!(!with_password(second.path(), "wrong password", &["import"]).status.success());
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text(with_password(second.path(), "correct horse", &["import"])), "1 locations are new here.\n");
+    assert_eq!(text(with_password(second.path(), "correct horse", &["import"])), "0 locations are new here.\n");
+    let status = text(run(second.path(), &["status", "--json"]));
+    assert!(status.contains("node_modules") && status.contains("*.iso"), "{status}");
+}
+
+#[test]
 fn an_encrypted_folder_is_created_and_opened() {
     let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
     let address = format!("address={}", server.address());

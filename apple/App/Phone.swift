@@ -63,6 +63,8 @@ private enum Desk {
         if let old, old != place {
             _ = try? await window(id) { window, done in window.renew { done(.success(Data())) } }
             if old.readOnly != place.readOnly { try? await manager.reimportItems(below: .rootContainer) }
+            // What had to stay here before may go to the server now.
+            if old.never != place.never { try? await manager.signalErrorResolved(NSFileProviderError(.excludedFromSync)) }
         }
         try? await manager.signalEnumerator(for: .workingSet)
         return (try? await manager.getUserVisibleURL(for: .rootContainer).path) ?? ""

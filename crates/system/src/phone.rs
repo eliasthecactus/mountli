@@ -87,8 +87,7 @@ impl System for Phone {
     fn hand_over(&self, order: Order<'_>) -> Option<std::result::Result<HandedOver, String>> {
         let (path, problem) = (Arc::new(OnceLock::new()), Arc::new(OnceLock::new()));
         let secrets = json!(order.secrets).to_string();
-        let place =
-            json!({ "target": json!(order.target).to_string(), "secrets": secrets, "readOnly": order.read_only });
+        let place = json!({ "target": json!(order.target).to_string(), "secrets": secrets, "readOnly": order.read_only, "never": order.never });
         let question = json!({ "what": "show", "id": order.id, "name": order.name, "place": place });
         let desk = Arc::new(Remote { id: order.id.to_owned(), state: Arc::default() });
         let (found, wrong, first) = (path.clone(), problem.clone(), desk.clone());

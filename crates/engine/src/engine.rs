@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use mountli_files::{Answer, Choice, Files, Wish};
+use mountli_files::{Answer, Choice, Files, Never, Wish};
 use mountli_storage::{Access, Provider, Secrets, Speed, Storage, Target, VAULT, oauth::Keeper};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -15,6 +15,8 @@ use crate::{
     Abilities, Error, Form, Found, Listing, Location, Overview, Result, Settings, SignIn, Step, VERSION, examples,
     locations::{self, Running, Source},
     login::{self, Logins},
+    moving::{self, Place},
+    pace::Pace,
     store::{Saved, Store},
     system::{Nothing, System},
     vault::{Safe, Vault},
@@ -29,6 +31,7 @@ pub struct Engine {
     vault: Arc<Mutex<Vault>>,
     logins: Logins,
     speed: Speed,
+    pace: Arc<Pace>,
     state: Mutex<State>,
     /// Does everything that waits for a server. Taken out at the end.
     runtime: Option<Runtime>,
@@ -64,11 +67,12 @@ impl Engine {
             .build()
             .map_err(|error| Error::System(error.to_string()))?;
         let speed = Speed::default();
-        let settings = store.settings()?;
-        speed.set(settings.upload, settings.download);
+        let pace = Pace::new(speed.clone(), store.settings()?);
+        runtime.spawn(pace.clone().follow());
         Ok(Self {
             data: data.to_owned(),
             speed,
+            pace,
             system,
             vault: Arc::new(Mutex::new(vault)),
             logins: Logins::new(),
@@ -165,8 +169,11 @@ impl Engine {
             "overview" => {}
             "settings.set" => {
                 let settings: Settings = read(call, "settings", params)?;
+                if settings.hours.is_some_and(|hours| hours.from.max(hours.to) >= 24 * 60) {
+                    return Err(Error::Invalid { call: call.to_owned(), reason: "a day has 1440 minutes".to_owned() });
+                }
                 lock(&self.state).store.set_settings(&settings)?;
-                self.speed.set(settings.upload, settings.download);
+                self.pace.set(settings);
             }
             "examples.show" => {
                 let on: bool = read(call, "on", params)?;
@@ -212,6 +219,15 @@ impl Engine {
                 let id: Option<String> = read(call, "id", params)?;
                 self.create_vault(&form, id.as_deref())?;
                 return Ok(Value::Null);
+            }
+            // The text of a file, in which the logins are encrypted with the password. Without one, they are not in it.
+            "locations.export" => {
+                let password: Option<String> = read(call, "password", params)?;
+                return Ok(json!(self.export(password.as_deref())?));
+            }
+            "locations.import" => {
+                let password: Option<String> = read(call, "password", params.clone())?;
+                self.import(&read::<String>(call, "text", params)?, password.as_deref())?;
             }
             "location.add" => self.add(&read(call, "form", params)?)?,
             "location.change" => {
@@ -402,10 +418,37 @@ impl Engine {
     }
 
     fn add(&self, form: &Form) -> Result<()> {
-        let mut number = [0_u8; 8];
-        getrandom::fill(&mut number).map_err(|error| Error::System(error.to_string()))?;
-        let id: String = number.iter().map(|byte| format!("{byte:02x}")).collect();
-        self.save(id, form, false)
+        self.save(new_id()?, form, false)
+    }
+
+    fn export(&self, password: Option<&str>) -> Result<String> {
+        let all = lock(&self.state).store.locations()?;
+        let secrets = password.map(|password| {
+            let mut vault = lock(&self.vault);
+            let found: Result<Vec<_>> = all.iter().map(|saved| vault.get(&saved.id)).collect();
+            Ok::<_, Error>((password, found?))
+        });
+        moving::write(all.iter().cloned().map(Place::from).collect(), secrets.transpose()?)
+    }
+
+    /// Adds every location that is not here yet. One without a login says itself what it needs.
+    fn import(&self, text: &str, password: Option<&str>) -> Result<()> {
+        for (place, secrets) in moving::read(text, password)? {
+            let target = Target { provider: place.provider, options: place.options };
+            let here = lock(&self.state).store.locations()?;
+            if here.iter().any(|saved| saved.target.same_files(&target) && saved.target.may_use_login_of(&target)) {
+                continue;
+            }
+            let id = new_id()?;
+            let name = self.free_name(&id, &place.name, &target)?;
+            let never = names(&place.never)?;
+            let Place { read_only, limit, .. } = place;
+            let saved = Saved { id, name, target, read_only, paused: false, limit, never };
+            lock(&self.vault).set(&saved.id, Some(secrets))?;
+            lock(&self.state).store.set_location(&saved)?;
+            self.run(&saved)?;
+        }
+        Ok(())
     }
 
     fn change(&self, id: &str, form: &Form) -> Result<()> {
@@ -415,6 +458,7 @@ impl Engine {
 
     fn save(&self, id: String, form: &Form, paused: bool) -> Result<()> {
         let (target, secrets) = self.complete(form, Some(&id))?;
+        let never = names(&form.never)?;
         // Says at once what is missing.
         {
             let _inside = self.runtime()?.enter();
@@ -422,7 +466,7 @@ impl Engine {
         }
         let name = self.free_name(&id, &form.name, &target)?;
         self.leave(&id, &target)?;
-        let saved = Saved { id, name, target, read_only: form.read_only, paused, limit: form.limit };
+        let saved = Saved { id, name, target, read_only: form.read_only, paused, limit: form.limit, never };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
         if let Some(number) = &form.login {
@@ -539,6 +583,26 @@ impl Engine {
     }
 }
 
+fn new_id() -> Result<String> {
+    let mut number = [0_u8; 8];
+    getrandom::fill(&mut number).map_err(|error| Error::System(error.to_string()))?;
+    Ok(number.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The names that a person never wants to upload, without empty lines and repetitions.
+fn names(patterns: &[String]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for pattern in patterns.iter().map(|pattern| pattern.trim()).filter(|pattern| !pattern.is_empty()) {
+        if let Some(reason) = Never::wrong(pattern) {
+            return Err(Error::Pattern { pattern: pattern.to_owned(), reason });
+        }
+        if !names.iter().any(|known| known == pattern) {
+            names.push(pattern.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// The login of a location that changes while it is used.
 struct InVault {
     vault: Arc<Mutex<Vault>>,
@@ -568,7 +632,7 @@ impl Drop for Engine {
 }
 
 /// The calls that change a location.
-const KNOWN: [&str; 15] = [
+const KNOWN: [&str; 17] = [
     "conflict.decide",
     "files.create",
     "files.free",
@@ -583,6 +647,8 @@ const KNOWN: [&str; 15] = [
     "location.remove",
     "location.retry",
     "location.test",
+    "locations.export",
+    "locations.import",
     "vault.create",
 ];
 
@@ -662,7 +728,10 @@ mod tests {
     fn each_change_returns_the_new_overview() {
         let engine = Engine::with_examples().unwrap();
         let after = engine.call("settings.set", json!({ "settings": { "theme": "dark" } })).unwrap();
-        assert_eq!(after["settings"], json!({ "theme": "dark", "upload": 0, "download": 0, "quiet": false }));
+        assert_eq!(
+            after["settings"],
+            json!({ "theme": "dark", "upload": 0, "download": 0, "hours": null, "quiet": false })
+        );
     }
 
     /// `src/lib/types.ts` counts on these names.
@@ -686,7 +755,68 @@ mod tests {
         assert_eq!(code("settings.set", json!({})), "invalid");
         assert_eq!(code("settings.set", json!({ "settings": { "theme": "pink" } })), "invalid");
         assert_eq!(code("settings.set", json!({ "settings": { "colour": 1 } })), "invalid");
+        assert_eq!(code("settings.set", json!({ "settings": { "hours": { "from": 0, "to": 1440 } } })), "invalid");
         assert_eq!(code("examples.show", json!("on")), "invalid");
+    }
+
+    #[test]
+    fn some_names_are_never_uploaded() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let with = |never: Value| {
+            let mut form = form(&server);
+            form["never"] = never;
+            form
+        };
+        let wrong =
+            |never| json!(engine.call("location.add", json!({ "form": with(never) })).unwrap_err())["code"].clone();
+        assert_eq!(wrong(json!(["a/b"])), "pattern");
+        assert_eq!(wrong(json!(["*"])), "pattern");
+        let form = with(json!([" node_modules ", "", "*.iso", "*.iso"]));
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        assert_eq!(added["locations"][0]["never"], json!(["node_modules", "*.iso"]));
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        assert!(engine.files(&id).unwrap().stays_here("Linux.ISO"));
+        drop(engine);
+        let engine = open(dir.path());
+        assert!(engine.files(&id).unwrap().stays_here("node_modules"));
+        // The form always has all of them, so this means none.
+        let changed = engine.call("location.change", json!({ "id": id, "form": with(json!([])) })).unwrap();
+        assert_eq!(changed["locations"][0]["never"], json!([]));
+        assert!(!engine.files(&id).unwrap().stays_here("node_modules"));
+    }
+
+    #[test]
+    fn all_locations_move_to_another_computer() {
+        let (server, first, second) =
+            (TestServer::empty().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        server.control.write("/Letter.txt", "hello");
+        let engine = open(first.path());
+        let mut form = form(&server);
+        (form["never"], form["readOnly"], form["limit"]) = (json!(["*.iso"]), json!(true), json!(5_000_000_000_u64));
+        engine.call("location.add", json!({ "form": form })).unwrap();
+        let text = engine.call("locations.export", json!({ "password": "correct horse" })).unwrap();
+        let plain = engine.call("locations.export", json!({})).unwrap();
+        assert!(!text.to_string().contains("secret") && !plain.to_string().contains("secret"));
+        drop(engine);
+
+        let engine = open(second.path());
+        let code = |params| json!(engine.call("locations.import", params).unwrap_err())["code"].clone();
+        assert_eq!(code(json!({ "text": text })), "file-password");
+        assert_eq!(code(json!({ "text": text, "password": "correct house" })), "file-password-wrong");
+        assert_eq!(code(json!({ "text": "{}" })), "file-unknown");
+        let params = json!({ "text": text, "password": "correct horse" });
+        for _ in 0..2 {
+            // The second time, everything is there already.
+            let after = engine.call("locations.import", params.clone()).unwrap();
+            let all = after["locations"].as_array().unwrap();
+            assert_eq!(all.len(), 1);
+            assert_eq!((&all[0]["name"], &all[0]["readOnly"]), (&json!("Cloud"), &json!(true)));
+            assert_eq!((&all[0]["never"], &all[0]["space"]["limit"]), (&json!(["*.iso"]), &json!(5_000_000_000_u64)));
+        }
+        let id = engine.overview().unwrap().locations.remove(0).id;
+        assert_eq!(engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0]["name"], "Letter.txt");
+        assert_eq!(engine.login(&id, Provider::WebDav).unwrap().0.get("password"), "secret");
     }
 
     #[test]

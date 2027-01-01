@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
-use mountli_files::{Change, Choice, Files, Link, Options, State};
+use mountli_files::{Change, Choice, Files, Link, Never, Options, State};
 use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
@@ -390,6 +390,35 @@ async fn what_programs_write_for_themselves_stays_here() {
     device.finish().await;
     assert_eq!(on_server(&server), texts(&[("/Letter.docx", "the letter")]));
     assert_eq!(device.names("/").await, [".DS_Store", ".Letter.txt.swp", "Letter.docx"]);
+}
+
+#[tokio::test]
+async fn names_that_a_person_has_excluded_stay_here() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/old.tmp", "one");
+    let never = Never::new(["node_modules", "*.tmp"]);
+    let mut device = device_with(&server, false, Options { never, ..quick() });
+    device.write("/old.tmp", "two").await.unwrap();
+    device.write("/new.tmp", "x").await.unwrap();
+    device.write("/Letter.txt", "x").await.unwrap();
+    let folder = device.files.create_folder(Files::ROOT, "node_modules").unwrap();
+    drop(device.files.create_file(folder.id, "a.js").unwrap());
+    device.files.create_folder(folder.id, "deep").unwrap();
+    device.finish().await;
+    // What the server has already goes on as before.
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "x"), ("/old.tmp", "two")]));
+    assert_eq!(device.files.about(folder.id).unwrap().state, State::Here);
+    assert_eq!(device.files.status().unwrap().waiting_changes, 0);
+    device.rename("/new.tmp", "/new.txt").await.unwrap();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "x"), ("/new.txt", "x"), ("/old.tmp", "two")]));
+
+    // Without the pattern, everything goes on its way.
+    device.options.never = Never::default();
+    let device = device.restart().await;
+    device.finish().await;
+    let all = [("/node_modules/", ""), ("/node_modules/a.js", ""), ("/node_modules/deep/", "")];
+    assert!(texts(&all).iter().all(|each| on_server(&server).contains(each)), "{:?}", on_server(&server));
 }
 
 #[tokio::test]

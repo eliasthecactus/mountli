@@ -32,7 +32,7 @@ use tokio::{
 
 use content::{Content, here};
 use db::{Db, ROOT, Row, millis, moment};
-pub use names::stays_here;
+pub use names::{Never, stays_here};
 pub use wish::{Answer, Look, Wish};
 
 #[derive(Clone, Debug)]
@@ -48,6 +48,8 @@ pub struct Options {
     pub fresh: Duration,
     /// Nothing here ever changes anything on the server.
     pub read_only: bool,
+    /// New files and folders with these names stay on this device. What the server has already is not affected.
+    pub never: Never,
     /// The system has its own copies, as Finder does. Then only changes are stored here, and folders that somebody has
     /// looked into are looked at again from time to time, because the system never asks twice.
     pub system_keeps: bool,
@@ -61,6 +63,7 @@ impl Default for Options {
             quiet: Duration::from_millis(1_500),
             fresh: Duration::from_secs(5),
             read_only: false,
+            never: Never::default(),
             system_keeps: false,
         }
     }
@@ -233,6 +236,7 @@ struct Upload {
 struct Core {
     db: Db,
     storage: Storage,
+    never: Never,
     contents: HashMap<i64, Arc<Content>>,
     /// Open files: how many read, how many write.
     open: HashMap<i64, (usize, usize)>,
@@ -302,6 +306,7 @@ impl Files {
         let mut core = Core {
             db: Db::open(dir)?,
             storage,
+            never: options.never.clone(),
             contents: HashMap::new(),
             open: HashMap::new(),
             ready: HashMap::new(),
@@ -349,6 +354,11 @@ impl Files {
     pub const ROOT: u64 = ROOT as u64;
     /// What [`Files::open`] says while somebody else has the same folder open.
     pub const IN_USE: &str = "another Mountli already works with this location";
+
+    /// Whether something new with this name never goes to the server.
+    pub fn stays_here(&self, name: &str) -> bool {
+        self.shared.options.never.stays(name)
+    }
 
     pub fn read_only(&self) -> bool {
         self.shared.options.read_only
@@ -1424,7 +1434,7 @@ impl Core {
     fn state(&self, row: &Row) -> State {
         if self.uploads.contains_key(&row.id) {
             State::Sending
-        } else if row.there.is_none() && row.id != ROOT && names::stays_here(&row.name) {
+        } else if row.there.is_none() && row.id != ROOT && self.never.stays(&row.name) {
             State::Here
         } else if row.changed() || !row.on_server() {
             State::Waiting
@@ -1507,7 +1517,7 @@ impl Core {
 
     /// Whether this or a folder around it never goes to the server, such as the trash of Linux.
     fn stays_here(&self, row: &Row) -> Result<bool> {
-        let stays = |row: &Row| row.there.is_none() && row.id != ROOT && names::stays_here(&row.name);
+        let stays = |row: &Row| row.there.is_none() && row.id != ROOT && self.never.stays(&row.name);
         let (mut found, mut above) = (stays(row), row.parent);
         while let Some(id) = above.filter(|_| !found) {
             let row = self.db.get(id)?;
@@ -1517,7 +1527,7 @@ impl Core {
     }
 
     fn unfinished(&self) -> Result<bool> {
-        let folders = self.db.new_folders()?.iter().any(|row| !names::stays_here(&row.name));
+        let folders = self.db.new_folders()?.iter().any(|row| !self.never.stays(&row.name));
         Ok(folders
             || !self.waiting()?.is_empty()
             || !self.uploads.is_empty()

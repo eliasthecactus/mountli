@@ -16,7 +16,6 @@ use crate::{
     Change, Core, Link, SOME, Shared, Upload,
     content::blocks,
     db::{ROOT, Row, moment},
-    names,
 };
 
 const UPLOADS: usize = 4;
@@ -721,7 +720,7 @@ impl Core {
         // One that has already left its place would not help anybody by leaving again.
         let can_leave = |row: &Row| row.there.as_ref().is_some_and(|(_, called)| !called.starts_with(AWAY));
         for row in self.db.new_folders()? {
-            let Some(parent) = row.parent.filter(|_| !names::stays_here(&row.name)) else { continue };
+            let Some(parent) = row.parent.filter(|_| !self.never.stays(&row.name)) else { continue };
             if let Some(more) = self.not_yet(row.id) {
                 *wait = (*wait).min(more);
             } else if let Some(old) = self.db.at_server(parent, &row.name)? {
@@ -814,7 +813,7 @@ impl Core {
     pub fn replaced(&self, row: &Row) -> Result<bool> {
         let Some((above, called)) = row.there.as_ref().filter(|_| !row.folder) else { return Ok(false) };
         let new = self.db.child(*above, called)?;
-        Ok(new.is_some_and(|new| !new.folder && new.changed() && new.there.is_none() && !names::stays_here(called)))
+        Ok(new.is_some_and(|new| !new.folder && new.changed() && new.there.is_none() && !self.never.stays(called)))
     }
 
     fn next_deletion(&mut self, shared: &Shared, wait: &mut Duration) -> Result<Option<Step>> {

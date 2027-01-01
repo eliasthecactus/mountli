@@ -11,7 +11,7 @@ use std::{
 };
 
 use mountli_apple::{Ask, Call, Desk, Item, News, Refusal, Reply, serve};
-use mountli_files::{Files, Options};
+use mountli_files::{Files, Never, Options};
 use mountli_storage::{Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     TestServer,
@@ -40,6 +40,7 @@ impl App {
             system_keeps: true,
             quiet: Duration::from_millis(40),
             fresh: Duration::ZERO,
+            never: Never::new(["node_modules", "*.iso"]),
             ..Options::default()
         };
         let files = Files::open(&dir.path().join("files"), storage, options).unwrap();
@@ -140,6 +141,12 @@ fn files_are_created_changed_moved_and_deleted() {
 
     assert_eq!(code(app.ask(Ask::About { id: letter.id })), "absent");
     assert_eq!(code(app.ask(create(".DS_Store", "x"))), "stays");
+    // The same goes for what a person has excluded, as long as the server does not have it.
+    assert_eq!(code(app.ask(create("Linux.iso", "x"))), "stays");
+    let folder = || Ask::CreateFolder { folder: root.id, name: "node_modules".to_owned() };
+    assert_eq!(code(app.ask(folder())), "stays");
+    server.control.create_folder("/node_modules");
+    assert!(app.item(folder()).uploaded);
     let nowhere = Desk { socket: app.desk.socket.clone(), location: "8".to_owned() };
     assert_eq!(code(nowhere.ask(Ask::Latest, &Call::default(), |_| {})), "unknown");
 }

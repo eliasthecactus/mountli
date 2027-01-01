@@ -3430,8 +3430,10 @@ dependencies = [
 name = "mountli-engine"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "chacha20poly1305",
  "getrandom 0.4.4",
+ "jiff 1.1.1",
  "mountli-files",
  "mountli-storage",
  "mountli-testserver",
@@ -3475,6 +3477,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]

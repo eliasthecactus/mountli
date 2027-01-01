@@ -17,6 +17,7 @@ rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 mountli-testserver = { workspace = true }

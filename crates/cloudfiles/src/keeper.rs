@@ -628,7 +628,7 @@ impl Keeper {
 
     /// Something that programs have put into the folder.
     fn newcomer(&mut self, entry: Entry) -> Result<()> {
-        if stays_here(&entry.name) || self.files.read_only() {
+        if self.files.stays_here(&entry.name) || self.files.read_only() {
             return Ok(());
         }
         let (path, found, parent) = (self.shared.at(&entry.path), &entry.found, entry.parent);

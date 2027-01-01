@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mountli_files::{Answer, Files, Item, Link, Look, Options, State, Status, Wish};
+use mountli_files::{Answer, Files, Item, Link, Look, Never, Options, State, Status, Wish};
 use mountli_storage::{Access, Secrets, Storage};
 use tokio::runtime::Handle;
 
@@ -81,8 +81,8 @@ impl Running {
         let mut running = Self { files: None, shown: None, problem: None };
         let started = login.and_then(|(secrets, access)| {
             let _inside = runtime.enter();
-            let Saved { id, name, target, read_only, .. } = saved;
-            let order = Order { id, name, read_only: *read_only, target, secrets: &secrets };
+            let Saved { id, name, target, read_only, never, .. } = saved;
+            let order = Order { id, name, read_only: *read_only, never, target, secrets: &secrets };
             if let Some(answer) = system.hand_over(order) {
                 let HandedOver { shown, desk } = answer.map_err(Error::System)?;
                 running.shown = Some(shown);
@@ -91,7 +91,8 @@ impl Running {
             }
             let system_keeps = system.keeps_files();
             let limit = if system_keeps { 0 } else { saved.limit };
-            let options = Options { limit, read_only: saved.read_only, system_keeps, ..Options::default() };
+            let never = Never::new(never);
+            let options = Options { limit, read_only: saved.read_only, never, system_keeps, ..Options::default() };
             let storage = Storage::with(&saved.target, &secrets, &access)?;
             let files = open(&dir(data, &saved.id), storage, options)?;
             running.files = Some(Source::Here(files.clone()));
@@ -223,6 +224,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         address: saved.target.address(),
         options: saved.target.options.clone(),
         read_only: saved.read_only,
+        never: saved.never.clone(),
         versions: saved.target.keeps_versions(),
         folder: None,
         paused: saved.paused,

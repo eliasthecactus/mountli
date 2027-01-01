@@ -19,6 +19,8 @@ pub struct Order<'a> {
     pub id: &'a str,
     pub name: &'a str,
     pub read_only: bool,
+    /// Names that are never uploaded.
+    pub never: &'a [String],
     pub target: &'a Target,
     pub secrets: &'a Secrets,
 }

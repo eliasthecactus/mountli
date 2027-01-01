@@ -621,6 +621,27 @@ fn an_upload_survives_a_crash() {
 }
 
 #[test]
+fn names_that_a_person_has_excluded_stay_here() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/old.iso", "one");
+    let windows = Windows::with(server, &["--never", "node_modules", "--never", "*.iso"]);
+    fs::create_dir(windows.at("node_modules")).unwrap();
+    fs::write(windows.at("node_modules/a.js"), "a").unwrap();
+    fs::write(windows.at("Linux.iso"), "new").unwrap();
+    fs::write(windows.at("old.iso"), "two").unwrap();
+    fs::write(windows.at("Letter.txt"), "letter").unwrap();
+    soon("what the server has already goes on as before", 30, || windows.there("/old.iso", "two"));
+    soon("so does everything else", 30, || windows.there("/Letter.txt", "letter"));
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(windows.texts().len(), 2, "{:?}", windows.texts());
+    windows.has("node_modules/a.js", "a");
+    windows.has("Linux.iso", "new");
+    // With another name it goes on its way.
+    fs::rename(windows.at("Linux.iso"), windows.at("Linux.txt")).unwrap();
+    soon("a file with a new name is sent", 30, || windows.there("/Linux.txt", "new"));
+}
+
+#[test]
 fn a_location_that_is_read_only_stays_as_it_is() {
     let server = TestServer::empty().unwrap();
     server.control.write("/Letter.txt", "one");

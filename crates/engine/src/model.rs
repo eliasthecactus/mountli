@@ -50,6 +50,9 @@ pub struct Form {
     /// How much of this device it may use, in bytes.
     #[serde(default = "usual_limit")]
     pub limit: u64,
+    /// Names that are never uploaded, such as `node_modules` or `*.tmp`.
+    #[serde(default)]
+    pub never: Vec<String>,
 }
 
 fn usual_limit() -> u64 {
@@ -144,6 +147,8 @@ pub struct Location {
     pub versions: bool,
     /// Where the folder is on this device, if there is one.
     pub folder: Option<String>,
+    /// Names that are never uploaded.
+    pub never: Vec<String>,
     /// A person has disconnected it.
     pub paused: bool,
     pub problem: Option<Problem>,
@@ -268,6 +273,17 @@ pub enum Theme {
     Dark,
 }
 
+/// A part of every day, in minutes since midnight. If it ends before it begins, it ends on the next day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Hours {
+    pub from: u16,
+    pub to: u16,
+    /// Only from Monday to Friday.
+    #[serde(default)]
+    pub workdays: bool,
+}
+
 /// Fields that are missing get their default, so an older file stays readable.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -276,6 +292,8 @@ pub struct Settings {
     /// What all locations together may send in a second, in bytes. Zero is no limit.
     pub upload: u64,
     pub download: u64,
+    /// When these limits count. Without it, always.
+    pub hours: Option<Hours>,
     /// No notices of the system, such as for a conflict.
     pub quiet: bool,
 }

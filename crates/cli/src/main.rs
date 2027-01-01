@@ -57,6 +57,9 @@ enum Command {
         /// from the variable MOUNTLI_VAULT_PASSWORD or is asked for
         #[arg(long, value_name = "open|create")]
         vault: Option<Vault>,
+        /// Never upload files and folders with this name, such as node_modules or '*.iso'. Can be given more than once
+        #[arg(long, value_name = "PATTERN")]
+        never: Vec<String>,
         /// Never change anything on the server
         #[arg(long)]
         read_only: bool,
@@ -72,6 +75,21 @@ enum Command {
         /// Also if changes are not on the server yet. They are lost then
         #[arg(long)]
         force: bool,
+    },
+    /// Write all locations into a file, for another computer
+    Export {
+        #[command(flatten)]
+        data: Data,
+        file: PathBuf,
+        /// Also the logins, encrypted with a password that is asked for or comes from MOUNTLI_FILE_PASSWORD
+        #[arg(long)]
+        logins: bool,
+    },
+    /// Add all locations from such a file that are not here yet
+    Import {
+        #[command(flatten)]
+        data: Data,
+        file: PathBuf,
     },
     /// Show all locations as folders until Ctrl+C, without a window
     Run {
@@ -193,11 +211,13 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, browser, vault, read_only, untested } => {
+        Command::Add { data, name, provider, options, browser, vault, never, read_only, untested } => {
             let engine = data.open()?.with_browser();
             let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_password(vault)?))).transpose()?;
-            add(&engine, &name, &provider, &options, browser, vault, read_only, untested)
+            add(&engine, &name, &provider, &options, browser, vault, &never, read_only, untested)
         }
+        Command::Export { data, file, logins } => export(&data.open()?, &file, logins),
+        Command::Import { data, file } => import(&data.open()?, &file),
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
         Command::Serve { data, port, door, no_folders } => {
@@ -287,6 +307,7 @@ fn add(
     options: &[String],
     browser: bool,
     vault: Option<(Vault, String)>,
+    never: &[String],
     read_only: bool,
     untested: bool,
 ) -> Result<(), Box<dyn Error>> {
@@ -312,6 +333,7 @@ fn add(
     secrets.extend(vault.map(|(_, password)| ("vault".to_owned(), password)));
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
+        "never": never,
     });
     if browser {
         form["login"] = sign_in(engine, &form)?;
@@ -366,6 +388,42 @@ fn remove(engine: &Engine, name: &str, force: bool) -> Result<(), Box<dyn Error>
     let location = location.ok_or_else(|| format!("There is no location named {name:?}."))?;
     engine.call("location.remove", json!({ "id": location.id, "force": force }))?;
     println!("Removed. The files on the server are still there.");
+    Ok(())
+}
+
+fn export(engine: &Engine, file: &Path, logins: bool) -> Result<(), Box<dyn Error>> {
+    let password = match std::env::var("MOUNTLI_FILE_PASSWORD") {
+        _ if !logins => None,
+        Ok(password) => Some(password),
+        Err(_) => {
+            let password = rpassword::prompt_password("Password for the file: ")?;
+            if rpassword::prompt_password("The same password once more: ")? != password {
+                return Err("The two passwords are not the same.".into());
+            }
+            Some(password)
+        }
+    };
+    let text = engine.call("locations.export", json!({ "password": password }))?;
+    // Never over something else.
+    let mut out = std::fs::File::create_new(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    out.write_all(text.as_str().unwrap_or_default().as_bytes())?;
+    println!("Done. The other computer adds them with: mountli import {}", file.display());
+    Ok(())
+}
+
+fn import(engine: &Engine, file: &Path) -> Result<(), Box<dyn Error>> {
+    let text = std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let before = engine.overview()?.locations.len();
+    let mut answer = engine.call("locations.import", json!({ "text": text }));
+    if answer.as_ref().is_err_and(|error| error.code() == "file-password") {
+        let password = match std::env::var("MOUNTLI_FILE_PASSWORD") {
+            Ok(password) => password,
+            Err(_) => rpassword::prompt_password("Password of the file: ")?,
+        };
+        answer = engine.call("locations.import", json!({ "text": text, "password": password }));
+    }
+    answer?;
+    println!("{} locations are new here.", engine.overview()?.locations.len() - before);
     Ok(())
 }
 

@@ -26,6 +26,7 @@ const STEPS: &[&str] = &[
         paused INTEGER NOT NULL DEFAULT 0,
         space INTEGER NOT NULL
     ) STRICT;",
+    "ALTER TABLE location ADD COLUMN never TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// A location as it is stored.
@@ -37,6 +38,8 @@ pub struct Saved {
     pub read_only: bool,
     pub paused: bool,
     pub limit: u64,
+    /// Names that are never uploaded.
+    pub never: Vec<String>,
 }
 
 pub struct Store {
@@ -102,9 +105,9 @@ impl Store {
     /// In the order in which they were added.
     pub fn locations(&self) -> Result<Vec<Saved>> {
         let mut query =
-            self.db.prepare("SELECT id, name, target, read_only, paused, space FROM location ORDER BY rowid")?;
+            self.db.prepare("SELECT id, name, target, read_only, paused, space, never FROM location ORDER BY rowid")?;
         let rows = query.query_map([], |row| {
-            let target: String = row.get(2)?;
+            let (target, never): (String, String) = (row.get(2)?, row.get(6)?);
             let wrong =
                 |error| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(error));
             Ok(Saved {
@@ -114,6 +117,7 @@ impl Store {
                 read_only: row.get(3)?,
                 paused: row.get(4)?,
                 limit: row.get(5)?,
+                never: serde_json::from_str(&never).map_err(wrong)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -125,11 +129,12 @@ impl Store {
 
     /// Adds a location, or changes the one with this number.
     pub fn set_location(&self, saved: &Saved) -> Result<()> {
-        let target = serde_json::json!(saved.target).to_string();
+        let (target, never) = (serde_json::json!(saved.target).to_string(), serde_json::json!(saved.never).to_string());
         self.db.execute(
-            "INSERT INTO location (id, name, target, read_only, paused, space) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (id) DO UPDATE SET name = ?2, target = ?3, read_only = ?4, paused = ?5, space = ?6",
-            params![saved.id, saved.name, target, saved.read_only, saved.paused, saved.limit],
+            "INSERT INTO location (id, name, target, read_only, paused, space, never) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (id) DO UPDATE SET name = ?2, target = ?3, read_only = ?4, paused = ?5, space = ?6,
+                 never = ?7",
+            params![saved.id, saved.name, target, saved.read_only, saved.paused, saved.limit, never],
         )?;
         Ok(())
     }

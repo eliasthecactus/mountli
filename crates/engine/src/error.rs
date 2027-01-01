@@ -42,6 +42,16 @@ pub enum Error {
     Port(u16),
     #[error("These locations are made up. Hide the examples first.")]
     Examples,
+    #[error("{pattern:?} does not work: {reason}.")]
+    Pattern { pattern: String, reason: &'static str },
+    #[error("This file is not from Mountli, or it is damaged.")]
+    NoMountliFile,
+    #[error("This file comes from a newer version of Mountli. Update this one first.")]
+    NewerFile,
+    #[error("{}", if *wrong { "This is not the password of the file, or somebody has changed the file." } else { "The file has logins in it, and needs its password." })]
+    FilePassword { wrong: bool },
+    #[error("A password for the file needs at least {} signs.", crate::moving::SHORTEST)]
+    ShortPassword,
     #[error(transparent)]
     Storage(#[from] mountli_storage::Error),
 }
@@ -75,6 +85,12 @@ impl Error {
             Self::OtherBrowser => "login-elsewhere",
             Self::Port(_) => "login-port",
             Self::Examples => "examples",
+            Self::Pattern { .. } => "pattern",
+            Self::NoMountliFile => "file-unknown",
+            Self::NewerFile => "file-newer",
+            Self::FilePassword { wrong: false } => "file-password",
+            Self::FilePassword { wrong: true } => "file-password-wrong",
+            Self::ShortPassword => "file-password-short",
             Self::Storage(error) => error.kind(),
         }
     }

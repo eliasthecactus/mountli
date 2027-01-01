@@ -384,9 +384,13 @@ fn remove(identifier: &str, name: &str) -> Result<(), String> {
     }
 }
 
-/// What failed because Mountli was not running can be tried again.
+/// What failed because Mountli was not running can be tried again, and what had to stay here may be allowed now.
 fn resolved(manager: &NSFileProviderManager) {
-    for code in [NSFileProviderErrorCode::ServerUnreachable, NSFileProviderErrorCode::NotAuthenticated] {
+    for code in [
+        NSFileProviderErrorCode::ServerUnreachable,
+        NSFileProviderErrorCode::NotAuthenticated,
+        NSFileProviderErrorCode::ExcludedFromSync,
+    ] {
         // SAFETY: the name of the domain is a constant, and no more information is necessary.
         let error = unsafe { NSError::errorWithDomain_code_userInfo(NSFileProviderErrorDomain, code.0, None) };
         // SAFETY: the error is valid, and nobody waits for the block.

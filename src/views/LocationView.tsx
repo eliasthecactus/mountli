@@ -47,7 +47,7 @@ export function LocationView({ location, can, narrow }: Props) {
             <FolderOpen aria-hidden /> {text.actions.open}
           </button>
         )}
-        {problem?.code === "login" && choice(location.options.preset ?? "")?.browser && (
+        {problem?.code === "login" && can.manage && choice(location.options.preset ?? "")?.browser && (
           <a className="main" href={toEdit(id)}>
             {text.login.again}
           </a>
@@ -62,10 +62,12 @@ export function LocationView({ location, can, narrow }: Props) {
             {paused ? text.actions.resume : text.actions.pause}
           </button>
         )}
-        <a href={toEdit(id)}>{text.actions.edit}</a>
-        <button type="button" onClick={() => setRemoving(true)}>
-          {text.actions.remove}
-        </button>
+        {can.manage && <a href={toEdit(id)}>{text.actions.edit}</a>}
+        {can.manage && (
+          <button type="button" onClick={() => setRemoving(true)}>
+            {text.actions.remove}
+          </button>
+        )}
       </div>
       {removing && <Removal location={location} onClose={() => setRemoving(false)} />}
       {location.deletions > 0 && (

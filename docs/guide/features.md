@@ -54,7 +54,8 @@ Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with 
 | [Take over](./switch) bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf` | Yes |
 | [Command line](./command-line) for servers without a screen | Yes |
 | A sign in the menu bar or tray, and a start at login | Yes |
-| The same interface in a browser | On the same computer. From others in 0.3 |
+| Searching for files and folders by their name, in the app and in a browser | Yes, in folders that were opened before |
+| [Your files in a browser](/web-client/), from any device | Yes, with a password and HTTPS. A container image to download comes with 0.3 |
 | Light and dark | Yes |
 | A limit for the speed of uploads and downloads | Yes, except on iPhone |
 | Updates that install themselves | 0.1 |

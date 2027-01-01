@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::{
-    Abilities, Error, Form, Listing, Location, Overview, Result, Settings, SignIn, Step, VERSION, examples,
+    Abilities, Error, Form, Found, Listing, Location, Overview, Result, Settings, SignIn, Step, VERSION, examples,
     locations::{self, Running, Source},
     login::{self, Logins},
     store::{Saved, Store},
@@ -145,6 +145,7 @@ impl Engine {
                 keep: self.system.can_keep(),
                 pause: self.system.can_pause(),
                 limit: !self.system.keeps_files(),
+                manage: true,
             },
             settings: state.store.settings()?,
             sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },
@@ -190,6 +191,10 @@ impl Engine {
                 return Ok(Value::Null);
             }
             "files.versions" if examples => return Ok(json!(examples::versions())),
+            "files.find" if examples => {
+                let text: String = read(call, "text", params)?;
+                return Ok(json!(examples::found(&text)));
+            }
             "files.list" if examples => return Ok(json!(examples::listing())),
             // Made-up locations can be looked at, and every button does nothing.
             name if examples && KNOWN.contains(&name) => {}
@@ -228,6 +233,19 @@ impl Engine {
                 let id: String = read(call, "id", params)?;
                 return Ok(json!(self.list(&id, folder.unwrap_or(Files::ROOT))?));
             }
+            "files.find" => {
+                let text: String = read(call, "text", params.clone())?;
+                let id: String = read(call, "id", params)?;
+                let Answer::Found(found) = self.ask(&id, Wish::Find { text })? else {
+                    return Err(locations::unexpected());
+                };
+                let found = found.into_iter().map(|(item, path)| Found {
+                    folder: item.parent,
+                    path,
+                    entry: locations::entry(item),
+                });
+                return Ok(json!(found.collect::<Vec<_>>()));
+            }
             "files.keep" => {
                 let keep: bool = read(call, "keep", params.clone())?;
                 let id: u64 = read(call, "file", params.clone())?;
@@ -236,6 +254,23 @@ impl Engine {
             "files.free" => {
                 let id: u64 = read(call, "file", params.clone())?;
                 self.ask(&read::<String>(call, "id", params)?, Wish::Free { id })?;
+            }
+            "files.create" => {
+                let folder: Option<u64> = read(call, "folder", params.clone())?;
+                let name: String = read(call, "name", params.clone())?;
+                let wish = Wish::Create { folder: folder.unwrap_or(Files::ROOT), name };
+                self.ask(&read::<String>(call, "id", params)?, wish)?;
+            }
+            "files.move" => {
+                let id: u64 = read(call, "file", params.clone())?;
+                let folder: Option<u64> = read(call, "folder", params.clone())?;
+                let name: String = read(call, "name", params.clone())?;
+                let wish = Wish::Move { id, folder: folder.unwrap_or(Files::ROOT), name };
+                self.ask(&read::<String>(call, "id", params)?, wish)?;
+            }
+            "files.remove" => {
+                let id: u64 = read(call, "file", params.clone())?;
+                self.ask(&read::<String>(call, "id", params)?, Wish::Remove { id })?;
             }
             "files.versions" => {
                 let id: u64 = read(call, "file", params.clone())?;
@@ -491,10 +526,13 @@ impl Drop for Engine {
 }
 
 /// The calls that change a location.
-const KNOWN: [&str; 11] = [
+const KNOWN: [&str; 14] = [
     "conflict.decide",
+    "files.create",
     "files.free",
     "files.keep",
+    "files.move",
+    "files.remove",
     "files.restore",
     "location.add",
     "location.change",
@@ -621,6 +659,9 @@ mod tests {
         assert_eq!(listing["entries"][0]["name"], "Letter.txt");
 
         let letter = listing["entries"][0]["id"].clone();
+        let found = engine.call("files.find", json!({ "id": id, "text": "LETTER" })).unwrap();
+        assert_eq!((&found[0]["id"], &found[0]["path"]), (&letter, &json!("/")), "{found}");
+        assert_eq!(engine.call("files.find", json!({ "id": id, "text": "nothing" })).unwrap(), json!([]));
         engine.call("files.keep", json!({ "id": id, "file": letter, "keep": true })).unwrap();
         let location = until(&engine, |location| location.space.used == 5);
         assert_eq!((location.kept[0].name.as_str(), location.place), ("Letter.txt", crate::Place::Both));

@@ -19,12 +19,17 @@ pub fn stays_here(name: &str) -> bool {
         || (name.starts_with("~WR") && name.ends_with(".tmp"))
 }
 
-/// `Floor plan.dwg` becomes `Floor plan (from this device, 31 Dec).dwg`.
-pub fn second(name: &str, (day, month): (u32, u32), number: u32) -> String {
-    let (stem, end) = match name.rfind('.') {
+/// The name and its ending, with the dot.
+pub fn split(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),
-    };
+    }
+}
+
+/// `Floor plan.dwg` becomes `Floor plan (from this device, 31 Dec).dwg`.
+pub fn second(name: &str, (day, month): (u32, u32), number: u32) -> String {
+    let (stem, end) = split(name);
     // The second version of a second version is still only that.
     let stem = match stem.rfind(START) {
         Some(at) if stem.ends_with(')') => &stem[..at],

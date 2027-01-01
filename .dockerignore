@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+target
+dist
+test-results
+playwright-report
+apple
+android
+src-tauri/gen
+docs

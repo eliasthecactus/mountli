@@ -23,15 +23,19 @@ The interface, the web client and the command line use the engine through one fu
 | `location.deletions` | `{ "id": "…", "agree": true }` | Decides about many deletions at once |
 | `conflict.decide` | `{ "id": "…", "file": 7, "choice": "both" }` | `both`, `mine` or `other` |
 | `files.list` | `{ "id": "…", "folder": 7 }` | What is in a folder. Without `folder`, the first one. |
+| `files.find` | `{ "id": "…", "text": "letter" }` | Everything that is known and has this text in its name, at most 200, the newest first. Each with the number and the path of its folder. |
 | `files.keep` | `{ "id": "…", "file": 7, "keep": true }` | Keeps a file on this device |
 | `files.free` | `{ "id": "…", "file": 7 }` | Frees the space of a file |
+| `files.create` | `{ "id": "…", "folder": 7, "name": "…" }` | A new folder. Without `folder`, in the first one. |
+| `files.move` | `{ "id": "…", "file": 7, "folder": 9, "name": "…" }` | A new place or a new name, or both. Never replaces anything. |
+| `files.remove` | `{ "id": "…", "file": 7 }` | Deletes a file, or a folder with everything in it |
 | `files.versions` | `{ "id": "…", "file": 7 }` | Earlier versions that the server has, the newest first. Each with `id`, `size` and `modified`. |
 | `files.restore` | `{ "id": "…", "file": 7, "version": "…" }` | Makes one of them the newest version. Answers when the server has it. |
 | `login.begin` | `{ "form": Form, "id": "…" }` | Starts a [login in the browser](#signing-in-with-the-browser) |
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |
 
-Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test` and `login.cancel` answer with `null`, `files.list` with the folder, and `files.versions` with a list.
+Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, and `files.versions` with a list.
 
 ## Overview
 
@@ -39,14 +43,14 @@ Every call that changes something answers with the new overview, so the interfac
 {
   "version": "0.1.0",
   "examples": true,
-  "can": { "keep": true, "pause": true, "limit": true },
+  "can": { "keep": true, "pause": true, "limit": true, "manage": true },
   "settings": { "theme": "system", "upload": 0, "download": 0 },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
 }
 ```
 
-- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies.
+- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies. `manage` is false in a browser that may not change locations and settings.
 - `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. `settings.set` replaces all settings, and what is missing gets its usual value.
 - `signIn.here` says whether the browser can lead back to Mountli. Only then do Dropbox, Google Drive and OneDrive work.
 - `signIn.known` lists the services with which this build is registered. All others need a client ID from the person.
@@ -177,7 +181,13 @@ The engine sends facts, never sentences. The words are in the interface, in one 
 
 | | |
 |---|---|
-| `POST /api/session` | Trades the secret from the address, `{ "secret": "…" }`, for a cookie |
+| `GET /api/session` | Whether this browser is signed in, and whether there is a password. The only answer without a session. |
+| `POST /api/session` | Trades `{ "secret": "…" }` from the address, or `{ "password": "…" }`, for a cookie |
+| `DELETE /api/session` | Signs out |
+| `GET /api/sessions` | Every browser that is signed in |
+| `DELETE /api/sessions/<id>` | Signs one of them out. Without `<id>`, all others. |
 | `POST /api/call/<name>` | A call, with the parameters as the body |
+| `GET /api/files/<location>/<file>` | The content of a file as a download. Takes one `Range`. With `?show=true`, in a form that the page can show, or `415`. |
+| `PUT /api/files/<location>/<folder>?name=…` | A new file with the body as its content. If there is one with this name, the answer is `409`, except with `&there=replace` or `&there=both`. `X-Modified` is its time in seconds since 1970. |
 
-A call without a session gets `401`, one from another page or to another name `403`, wrong parameters `400`, and an unknown name `404`. This is not a public interface: it can change with every version.
+A request without a session gets `401`, one from another page or to another name `403`, wrong parameters `400`, something unknown `404`, and too many wrong passwords `429`. An upload becomes a file when all of it has arrived, and goes to the server [like every other save](./saving). This is not a public interface: it can change with every version.

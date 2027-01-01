@@ -40,9 +40,11 @@ export function Locations({ overview, shown, narrow }: Props) {
           </li>
         ))}
       </ul>
-      <a className="location add" href={toAdd}>
-        <Plus aria-hidden /> {text.add.title}
-      </a>
+      {overview.can.manage && (
+        <a className="location add" href={toAdd}>
+          <Plus aria-hidden /> {text.add.title}
+        </a>
+      )}
       {overview.examples && (
         <p className="note">
           {text.examples.note}{" "}

@@ -4,7 +4,8 @@ use std::{
     collections::BTreeMap,
     error::Error,
     io::{IsTerminal, Write},
-    path::PathBuf,
+    net::SocketAddr,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
     time::Duration,
@@ -16,7 +17,7 @@ use mountli_cloudfiles as system;
 use mountli_engine::{APP_ID, Engine, Place};
 #[cfg(target_os = "linux")]
 use mountli_fuse as system;
-use mountli_web::Server;
+use mountli_web::{Options, Server};
 use serde_json::{Value, json};
 
 /// Your servers and cloud storage as ordinary folders.
@@ -78,11 +79,18 @@ enum Command {
         #[command(flatten)]
         data: Data,
         /// The port to listen on, 0 takes any free one
-        #[arg(long, default_value_t = 8717)]
+        #[arg(long, default_value_t = 8717, conflicts_with = "listen")]
         port: u16,
+        #[command(flatten)]
+        door: Door,
         /// Only the interface, for a computer where the folders are of no use
         #[arg(long)]
         no_folders: bool,
+    },
+    /// Set the password with which other devices open the interface in a browser
+    Password {
+        #[command(flatten)]
+        data: Data,
     },
     /// Show a WebDAV server as a folder
     #[cfg(any(target_os = "linux", windows))]
@@ -100,6 +108,32 @@ enum Command {
     /// Take such a folder away again
     #[cfg(any(target_os = "linux", windows))]
     Unmount { folder: PathBuf },
+}
+
+/// How other devices get in. Without any of this, only this computer does.
+#[derive(Args)]
+struct Door {
+    /// The address under which people open it, such as https://files.example.ch
+    #[arg(long, value_name = "URL", env = "MOUNTLI_ADDRESS")]
+    address: Option<String>,
+    /// Listen for other computers as well, such as 0.0.0.0:8717
+    #[arg(long, value_name = "IP:PORT", requires = "address")]
+    listen: Option<SocketAddr>,
+    /// The certificate for HTTPS, with everything that belongs to it, as a PEM file
+    #[arg(long, value_name = "FILE", requires = "key")]
+    certificate: Option<PathBuf>,
+    /// The key of the certificate, as a PEM file
+    #[arg(long, value_name = "FILE", requires = "certificate")]
+    key: Option<PathBuf>,
+    /// A proxy in front of Mountli takes care of HTTPS, and nobody gets past it
+    #[arg(long, requires = "address", conflicts_with = "certificate")]
+    proxy: bool,
+    /// Show only this location, can be given more than once
+    #[arg(long = "only", value_name = "NAME")]
+    only: Vec<String>,
+    /// Files can be seen and downloaded, and nothing can be changed
+    #[arg(long)]
+    read_only: bool,
 }
 
 #[derive(Args)]
@@ -128,9 +162,9 @@ impl Data {
         Ok(mountli_system::look(&self.dir()?)?)
     }
 
-    fn dir(self) -> Result<PathBuf, Box<dyn Error>> {
+    fn dir(&self) -> Result<PathBuf, Box<dyn Error>> {
         let usual = || dirs::data_dir().map(|dir| dir.join(APP_ID));
-        Ok(self.dir.or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?)
+        Ok(self.dir.clone().or_else(usual).ok_or("This system has no folder for data. Name one with --dir.")?)
     }
 }
 
@@ -155,7 +189,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
-        Command::Serve { data, port, no_folders } => serve(if no_folders { data.look()? } else { data.open()? }, port),
+        Command::Serve { data, port, door, no_folders } => {
+            let place = if data.examples { None } else { Some(data.dir()?) };
+            let engine = match &place {
+                None => Engine::with_examples()?,
+                Some(place) if no_folders => mountli_system::look(place)?,
+                Some(place) => mountli_system::open(place)?,
+            };
+            serve(engine, door.options(port, place))
+        }
+        Command::Password { data } => password(&data.dir()?),
         #[cfg(any(target_os = "linux", windows))]
         Command::Mount { data, address, folder, user } => mount(&data.dir()?, &address, &folder, &user),
         #[cfg(any(target_os = "linux", windows))]
@@ -315,13 +358,48 @@ async fn keep_running(engine: &Engine) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+impl Door {
+    fn options(self, port: u16, data: Option<PathBuf>) -> Options {
+        Options {
+            listen: self.listen.unwrap_or_else(|| Options::local(port).listen),
+            address: self.address,
+            certificate: self.certificate.zip(self.key),
+            data,
+            proxy: self.proxy,
+            only: self.only,
+            read_only: self.read_only,
+        }
+    }
+}
+
+fn password(data: &Path) -> Result<(), Box<dyn Error>> {
+    let given = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("New password for the browser: ")?;
+        if rpassword::prompt_password("The same again: ")? != first {
+            return Err("These are two different passwords. Nothing has changed.".into());
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    };
+    mountli_web::password::set(data, &given)?;
+    println!("Done. Everybody has to sign in again with it.");
+    Ok(())
+}
+
 #[tokio::main]
-async fn serve(engine: Engine, port: u16) -> Result<(), Box<dyn Error>> {
-    let server =
-        Server::bind(Arc::new(engine), port).await.map_err(|e| format!("Mountli cannot listen on port {port}: {e}"))?;
+async fn serve(engine: Engine, options: Options) -> Result<(), Box<dyn Error>> {
+    let (listen, public) = (options.listen, options.address.is_some());
+    let server = Server::bind(Arc::new(engine), options).await.map_err(|error| match error.kind() {
+        std::io::ErrorKind::Other => error.to_string(),
+        _ => format!("Mountli cannot listen on {listen}: {error}"),
+    })?;
     let engine = server.engine();
     std::thread::spawn(move || engine.start().inspect_err(|error| eprintln!("{error}")));
-    println!("Open this address in a browser on this computer:\n\n  {}\n\nCtrl+C stops it.", server.address());
+    let place = if public { "" } else { " on this computer" };
+    println!("Open this address in a browser{place}:\n\n  {}\n\nCtrl+C stops it.", server.address());
     Ok(server.run(stopped()).await?)
 }
 

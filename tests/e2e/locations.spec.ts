@@ -112,8 +112,9 @@ test("an earlier version of a file comes back", async ({ page, address }) => {
   await page.getByRole("button", { name: "Connect" }).click();
   await page.getByRole("button", { name: "Files" }).click();
 
-  const history = page.getByRole("button", { name: "Earlier versions: Plan.txt" });
-  await history.click();
+  const more = page.getByRole("button", { name: "More: Plan.txt" });
+  await more.click();
+  await page.getByRole("button", { name: "Earlier versions" }).click();
   const versions = page.getByRole("list", { name: "Earlier versions: Plan.txt" }).getByRole("listitem");
   await expect(versions).toHaveCount(1);
   await expect(versions).toContainText("13 bytes");
@@ -125,6 +126,6 @@ test("an earlier version of a file comes back", async ({ page, address }) => {
   await expect(versions).toHaveCount(2);
   await expect(page.getByText(/^13 bytes, /)).toBeVisible();
   expect(await (await send("GET", file)).text()).toBe("the first one");
-  await history.click();
+  await more.click();
   await expect(versions).toHaveCount(0);
 });

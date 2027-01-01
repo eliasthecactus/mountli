@@ -43,7 +43,7 @@ iPhone and iPad through TestFlight, Android as a download.
 
 ## Release 0.3: the web client
 
-Your files in a browser, served by a NAS or home server: password, HTTPS, upload and preview, with a container image. [What it will be](/web-client/)
+Your files in a browser, served by a NAS or home server: password, HTTPS, upload and preview. This is built already, see [Files in a browser](/web-client/). With the release come the container image and single programs for Linux to download.
 
 **Done when** it has passed security tests of its own, and is used from another device.
 

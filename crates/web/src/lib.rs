@@ -1,51 +1,138 @@
 //! The web client: the same interface and the same engine, in a browser.
 //!
-//! For now it only talks to the computer it runs on. Whoever wants in needs the secret from the address that
-//! `mountli serve` prints. The page trades it for a cookie, and the secret disappears from the address bar.
+//! On the computer it runs on, whoever wants in needs the secret from the address that `mountli serve` prints. The page
+//! trades it for a cookie, and the secret disappears from the address bar. For other devices there is a password, and
+//! Mountli does not start for them without one and without HTTPS.
 
+mod content;
+mod door;
 mod guard;
 mod pages;
+pub mod password;
+mod sessions;
 
-use std::{io, net::Ipv4Addr, sync::Arc};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    Extension, Json, Router,
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
-    middleware,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{delete, get, post},
 };
 use mountli_engine::{Engine, Error};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore};
+
+use door::{Door, Peer};
+use guard::Site;
+use sessions::{Sessions, Tries};
+
+/// What somebody may ask who may only look.
+const LOOKING: [&str; 5] = ["files.find", "files.list", "files.versions", "overview", "ready"];
+/// What belongs to no location and is open to everybody who is signed in.
+const OPEN: [&str; 2] = ["overview", "ready"];
+/// Checking a password takes memory and time, so there are never more at once.
+const CHECKS: usize = 2;
+/// A film that somebody watches must not keep the server from ending.
+const LAST_ANSWERS: Duration = Duration::from_secs(5);
+
+pub struct Options {
+    pub listen: SocketAddr,
+    /// The address that people type, such as `https://files.example.ch`. Without it, only this computer gets in.
+    pub address: Option<String>,
+    /// The certificate and its key. Without them, a proxy has to take care of HTTPS.
+    pub certificate: Option<(PathBuf, PathBuf)>,
+    /// The folder where the password is, see [`password::set`].
+    pub data: Option<PathBuf>,
+    /// Something in front of Mountli takes care of HTTPS, such as Caddy. Only needed where others can reach Mountli
+    /// past it, as inside a container.
+    pub proxy: bool,
+    /// Names or numbers of the locations that the browser shows. Empty for all of them.
+    pub only: Vec<String>,
+    /// Nobody changes anything through the browser.
+    pub read_only: bool,
+}
+
+impl Options {
+    /// Only for the computer it runs on. Port 0 takes any free one.
+    pub fn local(port: u16) -> Self {
+        let listen = SocketAddr::from(([127, 0, 0, 1], port));
+        let (address, certificate, data, only) = (None, None, None, Vec::new());
+        Self { listen, address, certificate, data, proxy: false, only, read_only: false }
+    }
+
+    /// Nothing that others can reach starts without protection.
+    fn site(&self) -> Result<Site, String> {
+        let Some(address) = &self.address else {
+            return match self.listen.ip().is_loopback() {
+                true if self.certificate.is_none() => Ok(Site::Local),
+                true => Err("A certificate needs the address that it belongs to. Add --address.".to_owned()),
+                false => Err(format!(
+                    "Other devices could reach {}. Mountli needs to know its address for them, and it has to begin \
+                     with https. Add --address.",
+                    self.listen
+                )),
+            };
+        };
+        let site = Site::public(address)?;
+        if self.certificate.is_none() && !self.proxy && !self.listen.ip().is_loopback() {
+            return Err(format!(
+                "Other devices could reach {} without HTTPS. Add --certificate and --key, or --proxy if a proxy in \
+                 front of Mountli takes care of it.",
+                self.listen
+            ));
+        }
+        if !self.data.as_deref().is_some_and(password::exists) {
+            return Err("Other devices need a password. Set one with: mountli password".to_owned());
+        }
+        Ok(site)
+    }
+}
 
 /// Everything a request needs to know.
 #[derive(Clone)]
 struct App {
     engine: Arc<Engine>,
-    /// Printed once for the person who started the server.
-    secret: Arc<str>,
-    /// Lives in the browser after the secret was accepted.
-    session: Arc<str>,
+    site: Site,
+    /// Printed once for the person who started the server. Only for this computer.
+    secret: Option<Arc<str>>,
+    data: Option<Arc<std::path::Path>>,
+    sessions: Arc<Sessions>,
+    tries: Arc<Tries>,
+    checks: Arc<Semaphore>,
     /// Browsers send a cookie to every port of a computer, so the name keeps two servers apart.
     cookie: Arc<str>,
+    /// A proxy is in front, and only it knows who is asking.
+    proxy: bool,
+    /// The locations that this door leads to, if not all of them.
+    only: Option<Arc<[String]>>,
+    read_only: bool,
 }
 
 pub struct Server {
-    listener: TcpListener,
+    door: Door,
     app: App,
     port: u16,
 }
 
 impl Server {
-    /// Port 0 takes any free one.
-    pub async fn bind(engine: Arc<Engine>, port: u16) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    pub async fn bind(engine: Arc<Engine>, options: Options) -> io::Result<Self> {
+        let site = options.site().map_err(io::Error::other)?;
+        let tls = options.certificate.as_ref().map(|(chain, key)| door::certificate(chain, key)).transpose()?;
+        let listener = TcpListener::bind(options.listen).await?;
         let port = listener.local_addr()?.port();
-        Ok(Self { listener, app: App::new(engine, port)?, port })
+        let app = App::new(engine, site, port, options)?;
+        Ok(Self { door: Door::new(listener, tls), app, port })
     }
 
     pub fn engine(&self) -> Arc<Engine> {
@@ -54,29 +141,149 @@ impl Server {
 
     /// The address to open. What follows the `#` never leaves the browser, so it is in no log.
     pub fn address(&self) -> String {
-        format!("http://127.0.0.1:{}/#{}", self.port, self.app.secret)
+        match (&self.app.site, &self.app.secret) {
+            (Site::Public { origin, .. }, _) => origin.to_string(),
+            (Site::Local, secret) => format!("http://127.0.0.1:{}/#{}", self.port, secret.as_deref().unwrap_or("")),
+        }
     }
 
     pub async fn run(self, stop: impl Future<Output = ()> + Send + 'static) -> io::Result<()> {
-        axum::serve(self.listener, router(self.app)).with_graceful_shutdown(stop).await
+        let (send, stopping) = tokio::sync::oneshot::channel();
+        let service = router(self.app).into_make_service_with_connect_info::<Peer>();
+        let serving = axum::serve(self.door, service).with_graceful_shutdown(async move {
+            stop.await;
+            let _ = send.send(());
+        });
+        tokio::select! {
+            ended = serving.into_future() => ended,
+            () = async { let _ = stopping.await; tokio::time::sleep(LAST_ANSWERS).await } => Ok(()),
+        }
     }
 }
 
 impl App {
-    fn new(engine: Arc<Engine>, port: u16) -> io::Result<Self> {
-        let cookie = format!("mountli-{port}").into();
-        Ok(Self { engine, secret: random()?.into(), session: random()?.into(), cookie })
+    fn new(engine: Arc<Engine>, site: Site, port: u16, options: Options) -> io::Result<Self> {
+        let public = site != Site::Local;
+        let only = if options.only.is_empty() { None } else { Some(chosen(&engine, &options.only)?) };
+        Ok(Self {
+            engine,
+            secret: if public { None } else { Some(random()?.into()) },
+            data: options.data.map(Into::into),
+            sessions: Arc::default(),
+            tries: Arc::default(),
+            checks: Arc::new(Semaphore::new(CHECKS)),
+            // A browser takes a name with this start only over HTTPS, and from nobody but this server.
+            cookie: if public { "__Host-mountli".into() } else { format!("mountli-{port}").into() },
+            site,
+            proxy: public && options.certificate.is_none(),
+            only,
+            read_only: options.read_only,
+        })
     }
 
-    fn signed_in(&self, headers: &HeaderMap) -> bool {
+    /// The number of the session.
+    fn session(&self, headers: &HeaderMap) -> Option<String> {
+        if self.site != Site::Local {
+            self.sessions.only_since(self.data.as_deref().and_then(password::since));
+        }
         headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|line| line.to_str().ok())
             .flat_map(|line| line.split(';'))
             .filter_map(|pair| pair.trim().split_once('='))
-            .any(|(name, value)| *name == *self.cookie && same(value, &self.session))
+            .filter(|(name, _)| **name == *self.cookie)
+            .find_map(|(_, value)| self.sessions.find(value))
     }
+
+    fn leads_to(&self, location: &str) -> bool {
+        self.only.as_ref().is_none_or(|only| only.iter().any(|id| id == location))
+    }
+
+    /// What somebody may not do here, in words for a person.
+    fn refuses(&self, call: &str, params: &Value) -> Option<Response> {
+        if self.read_only && !LOOKING.contains(&call) {
+            return Some(only_looking());
+        }
+        self.only.as_ref()?;
+        // Whoever sees only some of the locations does not decide about Mountli as a whole either.
+        let about_one = call.starts_with("files.") || call == "conflict.decide" || call == "location.retry";
+        let allowed = match params.get("id").and_then(Value::as_str) {
+            Some(id) => about_one && self.leads_to(id),
+            None => OPEN.contains(&call),
+        };
+        if allowed {
+            return None;
+        }
+        let message = "This is not possible here. The server shows only some of the locations.";
+        Some((StatusCode::FORBIDDEN, Json(json!({ "code": "refused", "message": message }))).into_response())
+    }
+
+    /// An overview says what a person can do and see, and through this door that can be less.
+    fn fitting(&self, mut value: Value) -> Value {
+        if value.get("locations").is_none() {
+            return value;
+        }
+        if self.site != Site::Local {
+            // The browser of another device does not find the way back.
+            value["signIn"]["here"] = json!(false);
+        }
+        if let Some(locations) = value["locations"].as_array_mut() {
+            locations.retain(|location| location["id"].as_str().is_some_and(|id| self.leads_to(id)));
+            if self.read_only {
+                locations.iter_mut().for_each(|location| location["readOnly"] = json!(true));
+            }
+        }
+        if (self.read_only || self.only.is_some())
+            && let Some(can) = value["can"].as_object_mut()
+        {
+            can.insert("manage".to_owned(), json!(false));
+            can.insert("pause".to_owned(), json!(false));
+            if self.read_only {
+                can.insert("keep".to_owned(), json!(false));
+            }
+        }
+        value
+    }
+
+    fn has_password(&self) -> bool {
+        self.data.as_deref().is_some_and(password::exists)
+    }
+
+    /// Who is asking. A proxy adds the address that it sees at the end, and everything before that could be invented.
+    fn from(&self, peer: Peer, headers: &HeaderMap) -> IpAddr {
+        let near = match peer.0.to_canonical() {
+            IpAddr::V4(four) => four.is_loopback() || four.is_private(),
+            IpAddr::V6(six) => six.is_loopback() || six.is_unique_local(),
+        };
+        let named = headers.get_all("x-forwarded-for").iter().next_back().and_then(|line| line.to_str().ok());
+        let named = named.and_then(|line| line.rsplit(',').next()?.trim().parse().ok());
+        named.filter(|_| self.proxy && near).unwrap_or(peer.0)
+    }
+
+    fn welcome(&self, headers: &HeaderMap) -> Response {
+        let Ok(token) = self.sessions.begin(device(headers)) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        (StatusCode::NO_CONTENT, [(header::SET_COOKIE, self.cookie(&token, ""))]).into_response()
+    }
+
+    fn cookie(&self, value: &str, more: &str) -> String {
+        let secure = if self.site == Site::Local { "" } else { "; Secure" };
+        format!("{}={value}; Path=/; HttpOnly; SameSite=Strict{secure}{more}", self.cookie)
+    }
+}
+
+/// The numbers of the locations with these names.
+fn chosen(engine: &Engine, names: &[String]) -> io::Result<Arc<[String]>> {
+    let locations = engine.overview().map_err(io::Error::other)?.locations;
+    let number = |name: &String| {
+        let found = locations.iter().find(|location| location.name == *name || location.id == *name);
+        found
+            .map(|location| location.id.clone())
+            .ok_or_else(|| io::Error::other(format!("There is no location named {name:?}. See: mountli status")))
+    };
+    names.iter().map(number).collect()
 }
 
 fn random() -> io::Result<String> {
@@ -90,42 +297,154 @@ fn same(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
+/// Enough to recognise the device in a list, such as "Firefox on Windows".
+fn device(headers: &HeaderMap) -> String {
+    let agent = headers.get(header::USER_AGENT).and_then(|agent| agent.to_str().ok()).unwrap_or_default();
+    let first =
+        |known: &[(&str, &'static str)]| known.iter().find(|(sign, _)| agent.contains(sign)).map(|(_, name)| *name);
+    let browser = first(&[
+        ("Edg", "Edge"),
+        ("OPR/", "Opera"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"),
+        ("Chrome/", "Chrome"),
+        ("CriOS/", "Chrome"),
+        ("Safari/", "Safari"),
+    ]);
+    let system = first(&[
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("CrOS", "ChromeOS"),
+        ("Windows", "Windows"),
+        ("Mac OS X", "Mac"),
+        ("Linux", "Linux"),
+    ]);
+    match (browser, system) {
+        (Some(browser), Some(system)) => format!("{browser} on {system}"),
+        (Some(name), None) | (None, Some(name)) => name.to_owned(),
+        (None, None) => "A browser".to_owned(),
+    }
+}
+
 fn router(app: App) -> Router {
-    Router::new()
-        .route("/api/session", post(sign_in))
+    // Nothing in here answers anybody who is not signed in, and nothing outside of it knows a file.
+    let inside = Router::new()
         .route("/api/call/{name}", post(call))
+        .route("/api/files/{location}/{id}", get(content::download).put(content::upload))
+        .route("/api/sessions", get(devices).delete(end_others))
+        .route("/api/sessions/{id}", delete(end))
+        .route_layer(middleware::from_fn_with_state(app.clone(), signed_in));
+    Router::new()
+        .route("/api/session", get(door_sign).post(sign_in).delete(sign_out))
+        .merge(inside)
         .fallback(pages::serve)
         .layer(DefaultBodyLimit::max(64 * 1024))
-        .layer(middleware::from_fn(guard::protect))
+        .layer(middleware::from_fn_with_state(app.site.clone(), guard::protect))
         .with_state(app)
 }
 
+/// The number of the session that asks.
+#[derive(Clone)]
+struct This(String);
+
+async fn signed_in(State(app): State<App>, mut request: Request, next: Next) -> Response {
+    let Some(session) = app.session(request.headers()) else { return StatusCode::UNAUTHORIZED.into_response() };
+    request.extensions_mut().insert(This(session));
+    next.run(request).await
+}
+
+/// What a browser may know before it is inside.
+async fn door_sign(State(app): State<App>, headers: HeaderMap) -> Json<Value> {
+    Json(json!({ "signedIn": app.session(&headers).is_some(), "password": app.has_password() }))
+}
+
 #[derive(Deserialize)]
-struct SignIn {
-    secret: String,
+#[serde(untagged)]
+enum SignIn {
+    Secret { secret: String },
+    Password { password: String },
 }
 
-async fn sign_in(State(app): State<App>, Json(given): Json<SignIn>) -> Response {
-    if !same(&given.secret, &app.secret) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Strict", app.cookie, app.session);
-    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
-}
-
-async fn call(
+async fn sign_in(
     State(app): State<App>,
-    Path(name): Path<String>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
-    Json(params): Json<Value>,
+    Json(given): Json<SignIn>,
 ) -> Response {
-    if !app.signed_in(&headers) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let password = match given {
+        SignIn::Secret { secret } if app.secret.as_deref().is_some_and(|known| same(&secret, known)) => {
+            return app.welcome(&headers);
+        }
+        SignIn::Secret { .. } => return StatusCode::UNAUTHORIZED.into_response(),
+        SignIn::Password { password } => password,
+    };
+    let no = |status: StatusCode, code: &str, message: String| {
+        (status, Json(json!({ "code": code, "message": message }))).into_response()
+    };
+    let Some(data) = app.data.clone().filter(|_| app.has_password()) else {
+        return no(
+            StatusCode::UNAUTHORIZED,
+            "password",
+            "There is no password. Set one with: mountli password".to_owned(),
+        );
+    };
+    let from = app.from(peer, &headers);
+    if let Err(wait) = app.tries.begin(from) {
+        let seconds = wait.as_secs() + 1;
+        let mut answer = no(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow",
+            format!("Too many wrong passwords. Try again in {seconds} seconds."),
+        );
+        answer.headers_mut().insert(header::RETRY_AFTER, seconds.into());
+        return answer;
     }
-    let work = tokio::task::spawn_blocking(move || app.engine.call(&name, params));
-    match work.await {
-        Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(error)) => (status(&error), Json(error)).into_response(),
+    let Ok(_turn) = app.checks.acquire().await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
+    match tokio::task::spawn_blocking(move || password::fits(&data, &password)).await {
+        Ok(Ok(true)) => {
+            app.tries.right(from);
+            // Forgets everybody of an older password first, so that it does not happen right after this.
+            app.session(&headers);
+            app.welcome(&headers)
+        }
+        Ok(Ok(false)) => {
+            tracing::warn!("somebody tried a wrong password");
+            no(StatusCode::UNAUTHORIZED, "password", "This is not the password.".to_owned())
+        }
+        _ => no(StatusCode::INTERNAL_SERVER_ERROR, "password", "The password cannot be read.".to_owned()),
+    }
+}
+
+async fn sign_out(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Some(session) = app.session(&headers) {
+        app.sessions.end(&session);
+    }
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, app.cookie("", "; Max-Age=0"))]).into_response()
+}
+
+async fn devices(State(app): State<App>, Extension(This(session)): Extension<This>) -> Json<Value> {
+    Json(json!(app.sessions.list(&session)))
+}
+
+async fn end(State(app): State<App>, Path(id): Path<String>) -> StatusCode {
+    app.sessions.end(&id);
+    StatusCode::NO_CONTENT
+}
+
+async fn end_others(State(app): State<App>, Extension(This(session)): Extension<This>) -> StatusCode {
+    app.sessions.end_others(&session);
+    StatusCode::NO_CONTENT
+}
+
+async fn call(State(app): State<App>, Path(name): Path<String>, Json(params): Json<Value>) -> Response {
+    if let Some(refusal) = app.refuses(&name, &params) {
+        return refusal;
+    }
+    let engine = app.engine.clone();
+    match tokio::task::spawn_blocking(move || engine.call(&name, params)).await {
+        Ok(Ok(value)) => Json(app.fitting(value)).into_response(),
+        Ok(Err(error)) => problem(&error),
         Err(error) => {
             tracing::error!("a call ended early: {error}");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -133,84 +452,21 @@ async fn call(
     }
 }
 
-fn status(error: &Error) -> StatusCode {
-    match error {
-        Error::UnknownCall(_) => StatusCode::NOT_FOUND,
+fn only_looking() -> Response {
+    let message = "Nothing can be changed here. The server was started with --read-only.";
+    (StatusCode::FORBIDDEN, Json(json!({ "code": "read-only", "message": message }))).into_response()
+}
+
+fn problem(error: &Error) -> Response {
+    let status = match error {
+        Error::UnknownCall(_) | Error::Unknown | Error::Storage(mountli_storage::Error::Absent) => {
+            StatusCode::NOT_FOUND
+        }
         Error::Invalid { .. } => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+    };
+    (status, Json(error)).into_response()
 }
 
 #[cfg(test)]
-mod tests {
-    use axum::{body::Body, http::Request};
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    use super::*;
-
-    fn app() -> App {
-        App::new(Arc::new(Engine::with_examples().unwrap()), 8717).unwrap()
-    }
-
-    fn request(path: &str, cookie: Option<String>, body: &str) -> Request<Body> {
-        let mut request =
-            Request::post(path).header(header::HOST, "127.0.0.1:8717").header(header::CONTENT_TYPE, "application/json");
-        if let Some(cookie) = cookie {
-            request = request.header(header::COOKIE, cookie);
-        }
-        request.body(Body::from(body.to_owned())).unwrap()
-    }
-
-    async fn send(app: &App, request: Request<Body>) -> Response {
-        router(app.clone()).oneshot(request).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn the_secret_opens_the_door_and_nothing_else_does() {
-        let app = app();
-        for wrong in ["", "0", &app.session.clone()] {
-            let body = serde_json::json!({ "secret": wrong }).to_string();
-            assert_eq!(send(&app, request("/api/session", None, &body)).await.status(), StatusCode::UNAUTHORIZED);
-        }
-        let body = serde_json::json!({ "secret": &*app.secret }).to_string();
-        let answer = send(&app, request("/api/session", None, &body)).await;
-        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-        let cookie = answer.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
-        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
-        assert!(!cookie.contains(&*app.secret));
-
-        let given = cookie.split(';').next().unwrap().to_owned();
-        let answer = send(&app, request("/api/call/overview", Some(given), "{}")).await;
-        assert_eq!(answer.status(), StatusCode::OK);
-        let body = answer.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["examples"], true);
-    }
-
-    #[tokio::test]
-    async fn no_call_works_without_a_session() {
-        let app = app();
-        let cookies = [
-            None,
-            Some(String::new()),
-            Some("mountli-8717=".to_owned()),
-            Some(format!("mountli-8717={}", app.secret)),
-            Some(format!("mountli-1={}", app.session)),
-        ];
-        for cookie in cookies {
-            let answer = send(&app, request("/api/call/overview", cookie, "{}")).await;
-            assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
-        }
-    }
-
-    #[tokio::test]
-    async fn problems_have_a_fitting_status() {
-        let app = app();
-        let cookie = Some(format!("theme=1; mountli-8717={}", app.session));
-        let status = async |path, body| send(&app, request(path, cookie.clone(), body)).await.status();
-        assert_eq!(status("/api/call/nothing", "{}").await, StatusCode::NOT_FOUND);
-        assert_eq!(status("/api/call/settings.set", "{}").await, StatusCode::BAD_REQUEST);
-        assert_eq!(status("/api/call/overview", "{").await, StatusCode::BAD_REQUEST);
-        assert_eq!(status("/api/call/overview", &"1".repeat(70_000)).await, StatusCode::PAYLOAD_TOO_LARGE);
-    }
-}
+mod tests;

@@ -89,6 +89,38 @@ fn an_encrypted_folder_is_created_and_opened() {
 }
 
 #[test]
+fn a_folder_in_the_format_of_rclone_is_created_and_opened() {
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let add = |name: &str, passwords: [&str; 2], how: &[&str]| {
+        let mut command = mountli(dir.path());
+        command.args(["add", name, "webdav", &address, "vault=rclone"]).args(how);
+        command.env("MOUNTLI_VAULT_PASSWORD", passwords[0]).env("MOUNTLI_VAULT_SALT", passwords[1]);
+        command.output().unwrap()
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let right = ["a public password", "a second one"];
+    // Nothing in an empty folder can tell whether the passwords are right, so somebody has to say that it is a new one.
+    let empty = add("Secret", right, &[]);
+    assert!(text(&empty.stderr).contains("no encrypted folder here"), "{}", text(&empty.stderr));
+    let added = add("Secret", right, &["--vault", "create"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert!(server.control.all().is_empty());
+
+    // From `rclone cryptdecode --reverse`, with the same two passwords.
+    server.control.create_folder("/nqb13e6sf9g6sl7rvd2ftiv5o8");
+    for (name, passwords) in [("One", ["a public password", ""]), ("Two", ["another password", "a second one"])] {
+        let wrong = add(name, passwords, &["--vault", "open"]);
+        assert!(text(&wrong.stderr).contains("password of the encrypted folder is wrong"), "{}", text(&wrong.stderr));
+    }
+    assert!(add("Again", right, &[]).status.success());
+    let again = add("Once more", right, &["--vault", "create"]);
+    assert!(again.status.success(), "what is there already is opened: {}", text(&again.stderr));
+    let status = text(&run(dir.path(), &["status", "--json"]).stdout);
+    assert!(status.contains("Again") && !status.contains("public password") && !status.contains("a second one"));
+}
+
+#[test]
 fn a_location_that_does_not_work_is_not_added() {
     let dir = tempfile::tempdir().unwrap();
     for options in [&["webdav", "address=http://127.0.0.1:9"][..], &["sftp"], &["floppy"], &["webdav", "address"]] {

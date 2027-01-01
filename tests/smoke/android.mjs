@@ -46,7 +46,15 @@ async function call(name, params) {
 }
 
 async function run() {
-  adb("root");
+  // Right after its start, the emulator closes its connection once more.
+  await eventually("a connection as root", () => {
+    try {
+      adb("root");
+      return true;
+    } catch {
+      return false;
+    }
+  });
   adb("wait-for-device");
   adb("install", "-r", process.argv[2]);
   shell(`pm clear ${app}`);

@@ -524,7 +524,15 @@ impl Keeper {
             self.compare_next(other);
         }
         let replaced = self.shared.index().at(entry.parent, &entry.name).filter(|other| *other != item.id);
-        let answer = self.files.rename(item.id, entry.parent, &entry.name, replaced.is_some());
+        // The person has replaced what was to be seen here. If the server has something else there by now, both stay.
+        let same = |seen: &Seen| {
+            let there = self.files.there(seen.note.id);
+            there.is_ok_and(|there| {
+                (there.parent, &there.name) == (entry.parent, &entry.name) && there.edition == seen.note.edition
+            })
+        };
+        let replace = replaced.and_then(|other| self.seen(other)).is_some_and(|seen| seen.folder || same(&seen));
+        let answer = self.files.rename(item.id, entry.parent, &entry.name, replace);
         let answer = match answer {
             Err(Error::Exists) => self.files.place(item.id, entry.parent, &entry.name).map(drop),
             answer => answer,
@@ -537,6 +545,10 @@ impl Keeper {
         if let Some(other) = replaced {
             self.lost.remove(&other);
             self.shared.index().remove(other);
+            if !replace {
+                // It is still on the server, and is shown again as soon as its name is free.
+                self.memory.hidden.insert(other);
+            }
         }
         tracing::debug!("something has a new place");
         Ok(self.files.there(item.id)?)

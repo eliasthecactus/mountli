@@ -1,0 +1,23 @@
+# What Mountli for the iPhone needs besides what Tauri puts into its project. `scripts/apple.sh app` adds it there.
+include: [extension.yml]
+targets:
+  mountli-app_iOS:
+    sources: [App, Shared.swift]
+    settings:
+      groups: [Mountli]
+    info:
+      properties:
+        MountliGroup: $(MOUNTLI_GROUP)
+        NSLocalNetworkUsageDescription: Mountli opens the files on servers in your network, such as a NAS.
+    entitlements:
+      properties: &phone { com.apple.security.application-groups: [$(MOUNTLI_GROUP)] }
+    dependencies:
+      - target: FilesPhone
+      - sdk: FileProvider.framework
+  FilesPhone:
+    templates: [Extension]
+    platform: iOS
+    settings:
+      base:
+        MOUNTLI_APP: ch.benavo.mountli
+    entitlements: { path: generated/FilesPhone.entitlements, properties: *phone }

@@ -6,12 +6,18 @@
 mod engine;
 mod error;
 mod examples;
+mod locations;
+mod login;
 mod model;
+mod notice;
 mod store;
+pub mod system;
+pub mod vault;
 
 pub use engine::Engine;
 pub use error::{Error, Result};
 pub use model::*;
+pub use notice::{Notice, Notices};
 
 /// The identifier of the app on every system. The folder with the database carries this name.
 pub const APP_ID: &str = "ch.benavo.mountli";

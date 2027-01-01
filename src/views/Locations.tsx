@@ -1,12 +1,15 @@
-import { Cloud, HardDrive } from "lucide-react";
-import { toLocation } from "../lib/route";
+import { Plus } from "lucide-react";
+import { forEditing, kindOf } from "../lib/providers";
+import { toAdd, toLocation } from "../lib/route";
 import { showExamples } from "../lib/store";
-import { providers, summary, text } from "../lib/text";
+import { placeOf, summary, text } from "../lib/text";
 import type { Location, Overview } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
+import { groupIcons } from "./AddView";
 
 export function LocationIcon({ location }: { location: Location }) {
-  return location.provider === "s3" ? <Cloud aria-hidden /> : <HardDrive aria-hidden />;
+  const Icon = groupIcons[forEditing(location.provider)?.group ?? "clouds"];
+  return <Icon aria-hidden />;
 }
 
 /** The column on the left of a computer, and the first screen of a phone. */
@@ -28,13 +31,20 @@ export function Locations({ overview, shown, narrow }: Props) {
               <LocationIcon location={location} />
               <span className="names">
                 <b>{location.name}</b>
-                <small>{narrow ? summary(location) : `${providers[location.provider]}, ${location.address}`}</small>
+                <small>
+                  {narrow ? summary(location) : `${kindOf(location.provider, location.options)}, ${location.address}`}
+                </small>
               </span>
-              <TwoDots place={location.place} />
+              <TwoDots place={placeOf(location)} />
             </a>
           </li>
         ))}
       </ul>
+      {overview.can.manage && (
+        <a className="location add" href={toAdd}>
+          <Plus aria-hidden /> {text.add.title}
+        </a>
+      )}
       {overview.examples && (
         <p className="note">
           {text.examples.note}{" "}

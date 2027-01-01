@@ -1,40 +1,42 @@
 # Write a provider
 
-<Status is="planned" in="0.1">
+<Status is="works">
 
-The trait below is the design. It becomes final when WebDAV, SFTP and S3 have all been built with it.
+This is how the providers in `crates/storage` work today. What each one can do is under [Your storage](/storage/).
 
 </Status>
 
-A provider connects Mountli to one kind of storage. [Apache OpenDAL](https://opendal.apache.org) does the talking for most of them. The trait above it says what Mountli needs, in particular what “save” means.
+A provider connects Mountli to one kind of storage. [Apache OpenDAL](https://opendal.apache.org) does the talking for everything that uses HTTP. SFTP and FTP have code of their own, because how a file is replaced there decides whether it can get lost.
 
-## The trait
+## What the engine asks
 
-```rust
-pub trait Storage: Send + Sync {
-    /// What this storage can do. Asked once, when a location is added, and tested, not believed.
-    async fn abilities(&self) -> Result<Abilities>;
+Everything goes through one type, `Storage`. Paths start with `/` and are written as people read them.
 
-    /// One folder, in pages. Never opens a file.
-    async fn list(&self, folder: &Path, after: Option<Page>) -> Result<Listing>;
+| | |
+|---|---|
+| `list(folder)` | Names, sizes, times and marks. Never opens a file. |
+| `look(path, folder)` | The same for one file or folder |
+| `stream(file, range, mark)` | A part of a file. With a mark, it fails if the file is another version by now. |
+| `replace(file, expect, source, progress)` | Puts a new version in the place of the old one, completely or not at all |
+| `rename(from, to, folder)` | Never replaces anything |
+| `versions(file)`, `version(file, version)` | Earlier versions, and the content of one. Only where the server keeps them. |
+| `delete_file(file, mark)`, `delete_folder(folder)` | A file only if it is still the known version |
+| `create_folder(folder)` | It is fine if the folder exists |
+| `guard()` | Whether the server itself refuses to replace a newer file, or whether Mountli can only look right before |
+| `moves_folders()` | Whether a folder moves in one step. In a bucket, every file has to move. |
 
-    /// A part of a file, as a stream.
-    async fn read(&self, file: &Path, range: Range<u64>, version: Option<&Mark>) -> Result<Stream>;
+A **mark** is whatever the storage uses to tell two versions apart: an ETag, a revision, or size and time together. The engine stores and compares it, and never looks inside.
 
-    /// Puts a new version in the place of the one with this mark, completely or not at all.
-    /// `Expect::Absent` creates a file that must not exist yet.
-    async fn replace(&self, file: &Path, expect: Expect, content: Source) -> Result<Mark>;
+`expect` is what must be on the server for a change to happen: `Absent`, or `Same(mark)`.
 
-    async fn rename(&self, from: &Path, to: &Path) -> Result<()>;
-    async fn delete(&self, path: &Path, expect: &Mark) -> Result<()>;
-    async fn create_folder(&self, folder: &Path) -> Result<()>;
+## How a file is replaced
 
-    /// What has changed since the last question, if the storage can say so.
-    async fn changes(&self, since: Option<&Cursor>) -> Result<Changes>;
-}
-```
+There are two ways, and each provider takes the safest one that it has:
 
-A **mark** is whatever the storage uses to tell two versions apart: an ETag, a revision, or size and time together. The engine stores and compares it, but never looks inside.
+1. **In one request**, with a condition such as `If-Match`. The server decides. This is how S3, Azure, Google Cloud Storage and OneDrive work.
+2. **Beside the old one.** The new version arrives under a hidden name that starts with `.mountli-`. When it is complete, it takes the place of the old one. This is how WebDAV, SFTP and FTP work.
+
+A hidden file that a broken connection left behind is removed after two days.
 
 ## What an error has to say
 
@@ -42,31 +44,38 @@ The engine reacts to the kind of an error, not to its text:
 
 | Kind | The engine then |
 |---|---|
-| `Changed` | Treats it as a conflict |
+| `Changed`, `Exists` | Keeps both versions |
 | `Absent` | Believes that the file is gone |
-| `Unreachable`, `Busy` | Tries again later |
-| `Login` | Stops, and asks for a new login |
-| `Refused` | Shows the reason, and tries again only when you say so |
-| `Full` | Says that the storage has no space |
+| `Unreachable` | Tries again later. Changes wait. |
+| `Login`, `Fingerprint`, `Address` | Stops, and asks the person |
+| `Refused`, `Full` | Shows the reason, and tries this file again after five minutes |
+| `Here` | Something is wrong on this device. This says nothing about the server. |
 
-Mapping everything unknown to `Absent` is the worst possible mistake, because the engine would delete local files. When in doubt, use `Unreachable`.
+Taking something unknown for `Absent` is the worst possible mistake, because the engine would delete local copies. When in doubt, use `Unreachable`.
 
 ## The tests
 
-`tests/storage` contains one set of tests for all providers. A provider is offered to people when it passes all of them against a real server:
+`crates/storage/tests/changes.rs` runs the same tests against every server that somebody can start: Apache and Nextcloud, OpenSSH, vsftpd and ProFTPD, RustFS and SeaweedFS for S3, Azurite, and an imitation of Google Cloud Storage. They cover:
 
-- Create, read, replace, rename, move and delete, for files and folders
-- Replace a file that somebody else has just changed. It must fail with `Changed`, or the abilities must say that there is only a look right before.
-- Interrupt a transfer at the beginning, in the middle, and before the last byte. The old file must be complete.
-- Files with 0 bytes, 1 byte, and more than 5 GB. A folder with 20,000 entries.
-- Names with spaces, accents in both Unicode forms, emoji, `#`, `%`, a leading dot, and 255 bytes
-- A name that differs only in upper and lower case
-- A wrong login, a server that is gone, a full disk
+- Creating, reading, replacing, renaming and deleting, for files and folders
+- Replacing a file that somebody else has just changed. It must fail.
+- Transfers that break in the middle. The old file must be complete.
+- Empty files, and files that are sent in several parts
+- Names with spaces, accents, `#`, `%` and other signs that need care
+- A wrong login, and a server that is gone
 
-A test that is skipped counts as failed. If a storage really cannot do something, its abilities say so, and the test checks that instead.
+```bash
+crates/storage/tests/servers.sh          # SSH, FTP and WebDAV
+crates/storage/tests/servers.sh all      # with the bigger ones, such as Nextcloud
+crates/storage/tests/servers.sh stop     # removes the containers
+```
+
+This needs Docker, starts the servers and runs the tests. Without Docker, `cargo test -p mountli-storage --test webdav` and `--test changes` still try everything against the small WebDAV server of the project.
 
 ## Adding one
 
 1. [Open an issue](https://github.com/eliasthecactus/mountli/issues) first. There may be a reason why it is missing.
-2. Add the provider to `crates/storage`, and a server for it to the test containers. Without a server that anybody can start, a provider cannot be kept working.
-3. Add a page here, under **Your storage**.
+2. If OpenDAL knows the service, add it to `Dal::new` in `crates/storage/src/dal.rs`, with its options and secrets. Say which mark can be trusted.
+3. Add a server to `servers.sh`. If there is none that anybody can start, the documentation has to say that nobody has tried this provider for real.
+4. Describe it for the form in `src/lib/providers.ts`. A service that speaks WebDAV or S3 only needs this step.
+5. Add it to the page under [Your storage](/storage/).

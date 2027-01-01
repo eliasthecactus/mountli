@@ -1,0 +1,22 @@
+[package]
+name = "mountli-cloudfiles"
+description = "Shows a location as a folder on Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cloud-filter = "0.1"
+mountli-files.workspace = true
+mountli-storage.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+# The same as in cloud-filter.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_CloudFilters", "Win32_Storage_FileSystem"] }
+
+[lints]
+workspace = true

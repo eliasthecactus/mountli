@@ -1,0 +1,51 @@
+# The extension for Mountli on the Mac (`scripts/apple.sh mac`), and the small app around it that proves that it works on
+# the iPhone (`scripts/apple.sh phone`).
+name: Mountli
+include: [extension.yml]
+options:
+  bundleIdPrefix: ch.benavo.mountli
+  deploymentTarget: { macOS: "13.0", iOS: "16.0" }
+  createIntermediateGroups: true
+settings:
+  groups: [Mountli]
+  base:
+    ENABLE_HARDENED_RUNTIME: YES
+    # An extension belongs to its app, and its name has to begin with the name of the app.
+    "MOUNTLI_APP[sdk=macosx*]": ch.benavo.mountli
+    "MOUNTLI_APP[sdk=iphone*]": ch.benavo.mountli.proof
+
+targetTemplates:
+  App:
+    type: application
+    sources: [Proof, Shared.swift]
+    settings:
+      base:
+        PRODUCT_NAME: Mountli Proof
+        PRODUCT_BUNDLE_IDENTIFIER: ch.benavo.mountli.proof
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    info:
+      path: generated/${target_name}.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        MountliGroup: $(MOUNTLI_GROUP)
+
+targets:
+  FilesMac:
+    templates: [Extension]
+    platform: macOS
+    entitlements: { path: generated/FilesMac.entitlements, properties: { com.apple.security.app-sandbox: true, com.apple.security.application-groups: [$(MOUNTLI_GROUP)] } }
+  ProofPhone:
+    templates: [App]
+    platform: iOS
+    entitlements: { path: generated/ProofPhone.entitlements, properties: &phone { com.apple.security.application-groups: [$(MOUNTLI_GROUP)] } }
+    settings:
+      base:
+        # Nobody is there to press "Turn On" in the simulator. No real device gets this.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Proof/Simulator.entitlements
+    dependencies: [{ target: FilesPhone }]
+  FilesPhone:
+    templates: [Extension]
+    platform: iOS
+    entitlements: { path: generated/FilesPhone.entitlements, properties: *phone }

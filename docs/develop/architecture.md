@@ -6,69 +6,70 @@ One engine sits in the middle and holds everything that could lose data. Thin ad
 
 ## The line that matters
 
-An adapter answers the questions of its system with five calls to the engine: **list, read, write, delete, what changed**. It decides nothing. When Explorer and Finder behave differently, it is because the systems differ, never because Mountli has two opinions.
+An adapter answers the questions of its system with a few calls to the engine: **list, read, write, rename, delete, what changed**. It decides nothing. When Explorer and Finder behave differently, it is because the systems differ, never because Mountli has two opinions.
 
-This makes the engine testable without any system. A test can stop it after every single step of a save, on every computer, in milliseconds.
+This makes the engine testable without any system. A test can stop it in the middle of a save, on every computer, in milliseconds.
 
 ## Where the engine runs
 
 | | Process | Why |
 |---|---|---|
-| Windows, Linux | A small agent that starts at login | The window can be closed or crash, and your folders stay |
-| Mac, iPhone, iPad | Inside the File Provider extension | The system starts and stops it, so there is nothing to look after |
+| Windows, Linux | The app, which stays in the tray when its window is closed | Your folders stay when the window is gone |
+| Mac | The app. The File Provider extension is small and asks it over a socket | macOS ends extensions whenever it likes, and only one process may write the database |
+| iPhone, iPad | The extension works with the files, the app with the list of locations | iOS starts the extension when somebody opens a folder, also without the app |
 | Android | The process of the app | Android starts it when an app asks for a file |
-| Web client | The agent, started with `mountli serve` | One program for everything without a window |
+| A server | `mountli run`, or `mountli serve` with the interface in a browser | One program without a window |
 
-**One writer.** Only the process that holds the engine writes the database. Everybody else asks it. A lock on the data folder enforces this.
-
-::: info Today
-The agent and the extensions do not exist yet. The app and `mountli serve` each open the engine themselves, and the lock keeps them apart.
-:::
+**One writer.** Only one process writes a database. A lock on the data folder enforces this, so the app and `mountli run` cannot use the same data at the same time.
 
 ## The folders
 
-Folders marked “planned” appear when they have content. There are no empty shells in the repository.
-
 ```
 crates/
-  engine/       files, outbox, conflicts, settings, database
+  engine/       locations, settings, logins, and the calls of the interface
+  files/        what exists, local copies, outbox, conflicts
+  storage/      the way to every server and cloud, and the format of Cryptomator over all of them
+  system/       shows the locations in the file manager of each system
+  fuse/         the folder on Linux
+  cloudfiles/   the folder on Windows
+  apple/        the bridge to the extension for Finder and the Files app
+  ffi/          the bridge to Kotlin
   web/          serves the interface to a browser
   cli/          the program `mountli`
-  storage/      planned: one trait, all providers
-  vault/        planned: logins, taken over from Postern
-  crypt/        planned: the encryption format of rclone
-  cloudfiles/   planned: Windows
-  fuse/         planned: Linux
-  ffi/          planned: the bridge to Swift and Kotlin
-apple/          planned: File Provider for Mac and iPhone, in Swift
-android/        planned: documents provider, in Kotlin
-src-tauri/      the app: window, later tray and updates
+  testserver/   a server with invented files that can disappear on request
+apple/          the extension and the Mac and iPhone part of the app, in Swift
+android/        the window and the documents provider, in Kotlin
+src-tauri/      the app: window, tray, start at login
 src/            the interface, in React
 tests/          the real interface, and the start of the app
 docs/           this site
-brand/          the icon
+brand/          the icon, `icon.svg` is the source of all others
 ```
+
+Three of them have no window, no system and no opinion about the others: `storage` knows nothing about local copies, `files` knows nothing about Finder or Explorer, and `system` cannot delete anything by itself.
 
 ## How the parts talk
 
 - **Interface and engine:** one function, `call(name, parameters)`, which answers with JSON. In the app it goes through Tauri, in a browser over HTTP. [All calls](./calls)
 - **Swift, Kotlin and engine:** [UniFFI](https://mozilla.github.io/uniffi-rs/) writes both sides from the Rust code, so they cannot drift apart.
-- **Commands and agent:** a socket that belongs to your user, a named pipe on Windows.
+- **The Mac extension and the app:** a socket in the folder that only the two of them share.
+- **The iPhone app and its extension:** the app writes the locations into the shared part of the keychain, and asks the extension how it is going.
 
-## The database
+## The databases
 
-One SQLite file per device. It holds what exists, which version is where, and the outbox. The content of files is next to it, or in the hands of the system on Mac, iPhone and Windows.
+SQLite, one small file for locations and settings, and one for each location. The second one holds what exists, which version is where, and with that the outbox. The content of files is next to it, or in the hands of the system on Mac, iPhone and Windows.
 
 - `synchronous = FULL`: what was confirmed survives a power cut.
 - Changes to the structure are numbered steps. Each one happens completely or not at all, and a published step is never edited.
 - Data from a newer version is refused, not guessed at.
+- Logins are never in a database. They are in [the vault](/security#your-logins).
 
 ## What it is made of
 
 | | |
 |---|---|
 | Engine | Rust 2024, Tokio, SQLite through rusqlite |
-| Storage | [Apache OpenDAL](https://opendal.apache.org) under a trait of our own |
+| Storage | [Apache OpenDAL](https://opendal.apache.org), russh for SFTP, suppaftp for FTP |
 | App | [Tauri 2](https://tauri.app) on all six systems |
 | Interface | React 19, TypeScript, Vite, Zustand, Lucide, and hand-written CSS |
 | Web client | axum |

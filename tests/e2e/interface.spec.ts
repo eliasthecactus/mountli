@@ -7,7 +7,7 @@ const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 700;
 test("a computer shows the list and a location, a phone one after the other", async ({ page, address }) => {
   await page.goto(address);
   const list = page.getByRole("region", { name: "Locations" });
-  await expect(list.getByRole("link")).toHaveCount(4);
+  await expect(list.getByRole("listitem")).toHaveCount(4);
   const first = page.getByRole("heading", { name: "Nextcloud" });
   if (isPhone(page)) await expect(first).toBeHidden();
   else await expect(first).toBeVisible();
@@ -15,7 +15,8 @@ test("a computer shows the list and a location, a phone one after the other", as
   await list.getByRole("link", { name: "NAS at home" }).click();
   await expect(page.getByRole("heading", { name: "NAS at home" })).toBeVisible();
   await expect(page.getByText("1 file changed in two places").last()).toBeVisible();
-  await expect(page.getByText("Floor plan.dwg")).toBeVisible();
+  await expect(page.getByText("Floor plan.dwg", { exact: true })).toBeVisible();
+  await expect(page.getByText("431 GB free")).toBeVisible();
 
   if (isPhone(page)) {
     await expect(list).toBeHidden();
@@ -56,7 +57,7 @@ for (const colorScheme of ["light", "dark"] as const) {
   test(`everybody can use it, ${colorScheme}`, async ({ page, address }) => {
     await page.emulateMedia({ colorScheme });
     await page.goto(address);
-    for (const path of ["#/", "#/location/web", "#/settings"]) {
+    for (const path of ["#/", "#/location/web", "#/location/nas", "#/add", "#/add/sftp", "#/settings"]) {
       await page.evaluate((hash) => {
         location.hash = hash;
       }, path);
@@ -68,6 +69,21 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(wider).toBeLessThanOrEqual(0);
   });
 }
+
+test("the speed has a limit, and the look stays as it was", async ({ page, address }) => {
+  await page.goto(address);
+  await page.evaluate(() => {
+    location.hash = "#/settings";
+  });
+  await page.getByLabel("Dark").click();
+  await expect(page.getByLabel("Dark")).toBeChecked();
+  await page.getByLabel("Upload").selectOption("1 MB/s");
+  await expect(page.getByLabel("Upload")).toHaveValue("1000000");
+  await page.reload();
+  await expect(page.getByLabel("Upload")).toHaveValue("1000000");
+  await expect(page.getByLabel("Download")).toHaveValue("0");
+  await expect(page.getByLabel("Dark")).toBeChecked();
+});
 
 test.describe("a new device", () => {
   test.use({ examples: false });

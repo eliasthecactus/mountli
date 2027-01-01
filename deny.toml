@@ -18,6 +18,8 @@ allow = [
   "Zlib",
 ]
 unused-allowed-license = "allow"
+# Mozilla's list of root certificates. It is data and not a program, under a licence for data without conditions for its use.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" }]
 
 [bans]
 multiple-versions = "allow"

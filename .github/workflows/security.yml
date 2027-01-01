@@ -68,4 +68,4 @@ jobs:
           curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${file}"
           echo "${SHA256}  ${file}" | sha256sum --check
           tar -xzf "$file" gitleaks
-          ./gitleaks git --redact --no-banner --config "$GITHUB_WORKSPACE/.gitleaks.toml" "$GITHUB_WORKSPACE"
+          ./gitleaks git --redact --verbose --no-banner --config "$GITHUB_WORKSPACE/.gitleaks.toml" "$GITHUB_WORKSPACE"

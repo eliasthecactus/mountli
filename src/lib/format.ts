@@ -15,6 +15,11 @@ export function bytes(count: number): string {
 
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 
+const exact = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+
+/** "1 Jan 2027, 13:30", from seconds since 1970. */
+export const moment = (at: number) => exact.format(at * 1000);
+
 /** "3 minutes ago". Both times are in seconds since 1970. */
 export function ago(at: number, now = Date.now() / 1000): string {
   const seconds = Math.max(0, now - at);

@@ -1,7 +1,6 @@
-import { links } from "../lib/links";
+import { toAdd } from "../lib/route";
 import { showExamples } from "../lib/store";
 import { text } from "../lib/text";
-import { Link } from "../ui/Link";
 import { Ridge } from "../ui/Ridge";
 
 /** What a new device shows. */
@@ -14,10 +13,12 @@ export function Welcome() {
         <h1>{text.empty.title}</h1>
         <p>{text.empty.body}</p>
         <div className="actions">
-          <button type="button" className="button" onClick={() => void showExamples(true)}>
+          <a className="button" href={toAdd}>
+            {text.empty.add}
+          </a>
+          <button type="button" className="link" onClick={() => void showExamples(true)}>
             {text.empty.examples}
           </button>
-          <Link to={links.roadmap}>{text.empty.roadmap}</Link>
         </div>
       </div>
     </article>

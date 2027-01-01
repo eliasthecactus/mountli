@@ -1,8 +1,12 @@
 import { Folders, Settings } from "lucide-react";
 import { useNarrow } from "./lib/narrow";
+import { forEditing } from "./lib/providers";
 import { toLocations, toSettings } from "./lib/route";
 import { useStore } from "./lib/store";
 import { text } from "./lib/text";
+import { AddView } from "./views/AddView";
+import { Door } from "./views/Door";
+import { FormView } from "./views/FormView";
 import { Locations } from "./views/Locations";
 import { LocationView } from "./views/LocationView";
 import { SettingsView } from "./views/SettingsView";
@@ -11,14 +15,16 @@ import { Welcome } from "./views/Welcome";
 export function App() {
   const { overview, problem, route } = useStore();
   const narrow = useNarrow();
-  if (problem?.code === "locked") return <Locked />;
+  if (problem?.code === "locked") return <Door />;
   if (!overview) return problem ? <Message title={text.problem} body={problem.message} /> : null;
 
   const { locations } = overview;
   const settings = route.page === "settings";
-  const chosen = settings ? undefined : locations.find((location) => location.id === route.id);
+  const id = route.page === "locations" || route.page === "edit" ? route.id : null;
+  const chosen = locations.find((location) => location.id === id);
   // A computer has room for the list and a location, so it shows the first one. A phone starts with the list.
-  const shown = settings || narrow ? chosen : (chosen ?? locations[0]);
+  const shown = route.page !== "locations" || narrow ? chosen : (chosen ?? locations[0]);
+  const choice = chosen && forEditing(chosen.provider);
   const list = <Locations overview={overview} shown={shown?.id ?? null} narrow={narrow} />;
 
   return (
@@ -31,12 +37,17 @@ export function App() {
           </a>
         </aside>
       )}
-      <main>
+      {/* A page of its own for each address, so that it starts at the top. */}
+      <main key={JSON.stringify(route)}>
         {problem && <p className="problem">{problem.message}</p>}
         {settings ? (
           <SettingsView overview={overview} />
+        ) : route.page === "add" && overview.can.manage ? (
+          <AddView chosen={route.choice} draft={route.draft} can={overview.can} signIn={overview.signIn} />
+        ) : route.page === "edit" && choice && overview.can.manage ? (
+          <FormView key={chosen.id} chosen={choice} location={chosen} can={overview.can} signIn={overview.signIn} />
         ) : shown ? (
-          <LocationView key={shown.id} location={shown} narrow={narrow} />
+          <LocationView key={shown.id} location={shown} can={overview.can} narrow={narrow} />
         ) : locations.length ? (
           list
         ) : (
@@ -57,14 +68,9 @@ export function App() {
   );
 }
 
-function Message({ title, body, command }: { title: string; body: string; command?: string }) {
-  return (
-    <main className="message">
-      <h1>{title}</h1>
-      <p>{body}</p>
-      {command && <code>{command}</code>}
-    </main>
-  );
-}
-
-const Locked = () => <Message title={text.locked.title} body={text.locked.body} command="mountli serve" />;
+const Message = ({ title, body }: { title: string; body: string }) => (
+  <main className="message">
+    <h1>{title}</h1>
+    <p>{body}</p>
+  </main>
+);

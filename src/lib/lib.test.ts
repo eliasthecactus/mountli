@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ago, bytes } from "./format";
-import { parse, toLocation, toSettings } from "./route";
+import { endings, lookOf } from "./preview";
+import { choice, choices, forEditing, keepsLogin, kindOf, needed, toForm } from "./providers";
+import { parse, toChoice, toEdit, toLocation, toSettings } from "./route";
 import { detail, happened, summary } from "./text";
 import type { Location } from "./types";
 
@@ -35,10 +38,81 @@ describe("addresses", () => {
   it("leads back to the same location", () => {
     expect(parse(toLocation("a/b ü"))).toEqual({ page: "locations", id: "a/b ü" });
     expect(parse(toSettings)).toEqual({ page: "settings" });
+    expect(parse(toChoice("s3"))).toEqual({ page: "add", choice: "s3", draft: null });
+    expect(parse("#/add")).toEqual({ page: "add", choice: null, draft: null });
+    expect(parse(toEdit("a/b"))).toEqual({ page: "edit", id: "a/b" });
   });
-  it.each(["", "#", "#/", "#/location", "#/location/", "#/nonsense"])("%s is the list", (hash) =>
+  it.each(["", "#", "#/", "#/location", "#/location/", "#/nonsense", "#/location/%"])("%s is the list", (hash) =>
     expect(parse(hash)).toEqual({ page: "locations", id: null }),
   );
+});
+
+describe("providers", () => {
+  const form = (id: string, typed: Record<string, string>) => toForm(choice(id)!, typed);
+  it("fills in what the service needs and keeps secrets apart", () => {
+    expect(form("nextcloud", { address: "cloud.example.ch/", user: "anna b", password: "x" })).toEqual({
+      provider: "webdav",
+      options: {
+        address: "https://cloud.example.ch/remote.php/dav/files/anna%20b",
+        user: "anna b",
+        preset: "nextcloud",
+      },
+      secrets: { password: "x" },
+    });
+    expect(form("b2", { region: "eu-central-003", bucket: "b" }).options.address).toBe(
+      "https://s3.eu-central-003.backblazeb2.com",
+    );
+    expect(form("infomaniak", { region: "pub2" }).options).toMatchObject({
+      region: "us-east-1",
+      address: "https://s3.pub2.infomaniak.cloud",
+    });
+    expect(form("r2", { account: " abc " }).options).toEqual({
+      preset: "r2",
+      region: "auto",
+      address: "https://abc.r2.cloudflarestorage.com",
+    });
+    expect(form("storagebox", { user: "u1", password: "x" }).options).toMatchObject({
+      host: "u1.your-storagebox.de",
+      port: "23",
+    });
+  });
+  it("asks only for what a login in the browser does not bring", () => {
+    const names = (id: string, byHand: boolean, known: Parameters<typeof needed>[2] = []) =>
+      needed(choice(id)!, byHand, known).map((field) => field.name);
+    // Every folder can be an encrypted one.
+    const vault = "vaultPassword";
+    expect(names("nextcloud", false)).toEqual(["address", vault]);
+    expect(names("nextcloud", true)).toEqual(["address", "user", "password", vault]);
+    expect(names("googledrive", false)).toEqual(["client", "clientSecret", "folder", vault]);
+    expect(names("dropbox", false)).toEqual(["client", "folder", vault]);
+    expect(names("dropbox", false, ["dropbox"])).toEqual(["folder", vault]);
+    // The engine has an option and a secret of the same name.
+    expect(form("googledrive", { client: "me", clientSecret: "x" })).toEqual({
+      provider: "googledrive",
+      options: { client: "me", preset: "googledrive" },
+      secrets: { client: "x" },
+    });
+  });
+  it.each(choices.map(({ id }) => id))("%s never stores the password of an encrypted folder as an option", (id) => {
+    const typed = { vault: "cryptomator", vaultPassword: "a public password" };
+    const { options, secrets } = form(id, typed);
+    expect(secrets).toEqual({ vault: "a public password" });
+    expect(options.vault).toBe("cryptomator");
+    expect(JSON.stringify(options)).not.toContain("public");
+  });
+  it("keeps a stored login only for the same server", () => {
+    const old = { address: "https://a.example", user: "anna", preset: "nextcloud" };
+    const same = (typed: Record<string, string>) => keepsLogin(old, { ...old, ...typed }, choice("webdav")!);
+    expect(same({ folder: "/photos", password: "" })).toBe(true);
+    expect(same({ vault: "cryptomator", vaultPassword: "x" })).toBe(true);
+    expect(same({ address: "https://b.example" })).toBe(false);
+    expect(same({ user: "" })).toBe(false);
+  });
+
+  it.each(choices.map((each) => [each.id, each] as const))("%s can be changed later", (id, each) => {
+    expect(forEditing(each.provider)).toBeDefined();
+    expect(kindOf(each.provider, { preset: id })).toBe(each.name);
+  });
 });
 
 describe("sentences", () => {
@@ -47,18 +121,25 @@ describe("sentences", () => {
     name: "X",
     provider: "sftp",
     address: "x.example.ch",
+    options: {},
     readOnly: false,
+    versions: false,
+    folder: null,
+    paused: false,
+    problem: null,
     place: "sending",
-    waiting: { files: 1, bytes: 5000 },
-    conflicts: 1,
+    waiting: { changes: 1, bytes: 5000 },
+    conflicts: [{ id: 1, mine: "/a (from this device, 1 Jan)", other: "/a", at: 0 }],
+    refused: [],
+    deletions: 0,
     unreachableSince: null,
     space: { used: 0, limit: 1 },
     activity: [],
     kept: [],
   };
   it("counts one and many", () => {
-    expect(summary(location)).toBe("1 file on its way");
-    expect(summary({ ...location, waiting: { files: 2, bytes: 0 } })).toBe("2 files on their way");
+    expect(summary(location)).toBe("1 change on its way");
+    expect(summary({ ...location, waiting: { changes: 2, bytes: 0 } })).toBe("2 changes on their way");
     expect(summary({ ...location, place: "conflict" })).toBe("1 file changed in two places");
   });
   it("says what waits when a server is gone", () => {
@@ -66,7 +147,7 @@ describe("sentences", () => {
     expect(detail(gone, 1000)).toBe(
       "Last seen 10 minutes ago. 1 change waits on this device. Mountli tries again by itself.",
     );
-    expect(detail({ ...gone, unreachableSince: null, waiting: { files: 0, bytes: 0 } })).toBe(
+    expect(detail({ ...gone, unreachableSince: null, waiting: { changes: 0, bytes: 0 } })).toBe(
       "Mountli tries again by itself.",
     );
   });
@@ -74,5 +155,20 @@ describe("sentences", () => {
     const saved = { name: "a", kind: "file", place: "both", event: "saved", at: 0 } as const;
     expect(happened({ ...saved, files: 1 }, 120)).toBe("Saved 2 minutes ago");
     expect(happened({ ...saved, files: 12 }, 120)).toBe("12 files saved 2 minutes ago");
+  });
+});
+
+describe("what a browser can show", () => {
+  it("is decided by the ending", () => {
+    expect(lookOf("Lake.JPG")).toBe("image");
+    expect(lookOf("a.b.html")).toBe("text");
+    for (const name of ["paper.pdf", ".png", "png", "", "a."]) expect(lookOf(name)).toBeNull();
+  });
+
+  it("is the same on the server", () => {
+    const server = readFileSync("crates/web/src/content.rs", "utf8");
+    const arms = server.slice(server.indexOf("fn kind("), server.indexOf("_ => return None"));
+    const known = [...arms.matchAll(/"([a-z0-9]+)"/g)].map(([, ending]) => ending);
+    expect(Object.values(endings).join(" ").split(" ").sort()).toEqual(known.sort());
   });
 });

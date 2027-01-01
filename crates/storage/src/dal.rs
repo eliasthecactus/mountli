@@ -1,0 +1,746 @@
+//! Every storage that speaks HTTP, through OpenDAL.
+
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
+
+use futures_util::{StreamExt, TryStreamExt, stream};
+use opendal::{Buffer, EntryMode, ErrorKind, HttpTransporter, Metadata, Operator, services};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
+    http::{Extra, LATER, Transport, base64},
+    oauth::{Access, Tokens},
+    properties::Properties,
+    versions::{self, History, Version},
+};
+
+/// Up to this size, a file is sent in one request.
+const WHOLE: u64 = 16 << 20;
+/// The parts of a bigger file, if the server takes parts.
+const PART: u64 = 8 << 20;
+/// Amazon takes at most 10,000 parts.
+const PARTS: u64 = 9_000;
+/// For bigger files it is worth asking whether they are welcome before they are sent.
+const WORTH_ASKING: u64 = 1 << 20;
+
+/// The sign for a folder that is still on its way. It is hidden like everything that is not finished.
+const MOVING: &str = ".mountli-moving";
+/// How often a folder is looked at again because somebody else works in it while it moves.
+const ROUNDS: usize = 5;
+/// Files that are copied or deleted at the same time.
+const AT_ONCE: usize = 8;
+
+/// What the sign says: where the folder comes from, and the version and size of every file when it began.
+#[derive(Serialize, Deserialize)]
+struct Moving {
+    from: String,
+    files: HashMap<String, (Option<Mark>, u64)>,
+}
+
+/// How a service tells versions apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Etag,
+    /// Google Cloud Storage counts versions, and compares only those numbers.
+    Number,
+    Time,
+}
+
+#[derive(Clone, Debug)]
+pub struct Dal {
+    operator: Operator,
+    transport: Transport,
+    by: By,
+    /// The new file is written next to the old one and then takes its place, because this service would show half a
+    /// file otherwise.
+    beside: bool,
+    /// There are only files with long names, and no real folders.
+    flat: bool,
+    /// Only for WebDAV.
+    properties: Option<Properties>,
+    /// Only for a Nextcloud.
+    history: Option<History>,
+}
+
+impl std::fmt::Debug for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Transport")
+    }
+}
+
+impl Dal {
+    pub fn new(target: &Target, secrets: &Secrets, access: &Access) -> Result<Self> {
+        // Parts of a big file are sent next to each other, on the runtime that is already there.
+        opendal::install_default();
+        let folder = target.folder();
+        let mut by = By::Time;
+        let mut beside = false;
+        let mut flat = false;
+        let (mut properties, mut history) = (None, None);
+        let operator = match target.provider {
+            Provider::WebDav => {
+                let address = target.need("address")?.trim_end_matches('/');
+                let mut service = services::Webdav::default().endpoint(address).root(&folder);
+                if !target.get("user").is_empty() {
+                    service = service.username(target.get("user")).password(secrets.get("password"));
+                }
+                by = By::Etag;
+                // Nextcloud and ownCloud never show half a file, and a file that is moved there would lose its
+                // history and everybody it is shared with.
+                beside = !address.contains("/remote.php/");
+                let (user, password) = (target.get("user"), secrets.get("password"));
+                let about = Properties::new(address, &folder, user, password)?;
+                history = History::new(address, &about, user, password)?;
+                properties = Some(about);
+                Operator::new(service)?
+            }
+            Provider::S3 => {
+                let region = match target.get("region") {
+                    "" => "us-east-1",
+                    region => region,
+                };
+                let mut service = services::S3::default()
+                    .bucket(target.need("bucket")?)
+                    .root(&folder)
+                    .region(region)
+                    .disable_config_load();
+                if !target.get("address").is_empty() {
+                    service = service.endpoint(target.get("address").trim_end_matches('/'));
+                }
+                if target.get("address").is_empty() || target.get("style") == "host" {
+                    service = service.enable_virtual_host_style();
+                }
+                service = if target.get("user").is_empty() {
+                    service.skip_signature()
+                } else {
+                    service.access_key_id(target.get("user")).secret_access_key(secrets.get("password"))
+                };
+                (by, flat) = (By::Etag, true);
+                Operator::new(service)?
+            }
+            Provider::Azure => {
+                let account = target.need("account")?;
+                let usual = format!("https://{account}.blob.core.windows.net");
+                let address = if target.get("address").is_empty() { &usual } else { target.get("address") };
+                let service = services::Azblob::default()
+                    .account_name(account)
+                    .container(target.need("container")?)
+                    .endpoint(address)
+                    .root(&folder);
+                let key = secrets.get("password").trim();
+                // A signature for shared access looks like the end of an address.
+                let service = if key.contains("sig=") {
+                    service.sas_token(key.trim_start_matches('?'))
+                } else {
+                    service.account_key(key)
+                };
+                (by, flat) = (By::Etag, true);
+                Operator::new(service)?
+            }
+            Provider::Gcs => {
+                let mut service = services::Gcs::default()
+                    .bucket(target.need("bucket")?)
+                    .root(&folder)
+                    .disable_config_load()
+                    .disable_vm_metadata();
+                if !target.get("address").is_empty() {
+                    service = service.endpoint(target.get("address"));
+                }
+                service = match secrets.get("password") {
+                    "" => service.skip_signature(),
+                    // The file that Google hands out is wanted in this form.
+                    key => service.credential(&base64(key.as_bytes())),
+                };
+                (by, flat) = (By::Number, true);
+                Operator::new(service)?
+            }
+            Provider::Swift => {
+                let or = |name, usual| if target.get(name).is_empty() { usual } else { target.get(name) };
+                let service = services::Swift::default()
+                    .auth_url(target.need("address")?)
+                    .username(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .user_domain_name(or("domain", "Default"))
+                    .project_name(target.need("project")?)
+                    .project_domain_name(or("domain", "Default"))
+                    .container(target.need("container")?)
+                    .root(&folder);
+                flat = true;
+                Operator::new(service)?
+            }
+            Provider::Seafile => Operator::new(
+                services::Seafile::default()
+                    .endpoint(target.need("address")?)
+                    .username(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .repo_name(target.need("library")?)
+                    .root(&folder),
+            )?,
+            Provider::Koofr => Operator::new(
+                services::Koofr::default()
+                    .endpoint(if target.get("address").is_empty() {
+                        "https://app.koofr.net"
+                    } else {
+                        target.get("address")
+                    })
+                    .email(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .root(&folder),
+            )?,
+            Provider::PCloud => Operator::new(
+                services::Pcloud::default()
+                    .endpoint(if target.get("region") == "us" {
+                        "https://api.pcloud.com"
+                    } else {
+                        "https://eapi.pcloud.com"
+                    })
+                    .username(target.need("user")?)
+                    .password(secrets.get("password"))
+                    .root(&folder),
+            )?,
+            // These three get their keys from `Tokens`.
+            Provider::Dropbox => Operator::new(services::Dropbox::default().access_token(LATER).root(&folder))?,
+            Provider::GoogleDrive => Operator::new(services::Gdrive::default().access_token(LATER).root(&folder))?,
+            Provider::OneDrive => {
+                by = By::Etag;
+                Operator::new(services::Onedrive::default().access_token(LATER).root(&folder))?
+            }
+            Provider::Sftp | Provider::Ftp | Provider::Smb => {
+                return Err(Error::Address("this does not speak HTTP".to_owned()));
+            }
+        };
+        let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
+        let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
+        let transport = Transport::new(tokens)?;
+        let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
+        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, properties, history })
+    }
+
+    pub fn guard(&self) -> Guard {
+        let can = self.operator.info().capability();
+        let server = match self.by {
+            By::Etag => can.write_with_if_match(),
+            By::Number => can.write_with_if_version_match(),
+            By::Time => false,
+        };
+        if server && !self.beside { Guard::Server } else { Guard::Look }
+    }
+
+    fn mark(&self, about: &Metadata) -> Mark {
+        let own = match self.by {
+            By::Etag => about.etag(),
+            By::Number => about.version(),
+            By::Time => None,
+        };
+        own.and_then(Mark::server)
+            .unwrap_or_else(|| Mark::time(about.content_length(), about.last_modified().map(Into::into)))
+    }
+
+    fn entry(&self, name: &str, about: &Metadata) -> Entry {
+        let folder = about.mode() == EntryMode::DIR;
+        Entry {
+            name: name.trim_matches('/').to_owned(),
+            folder,
+            size: if folder { 0 } else { about.content_length() },
+            modified: about.last_modified().map(Into::into),
+            mark: (!folder).then(|| self.mark(about)),
+        }
+    }
+
+    pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        let folder = as_folder(folder);
+        let mut entries = Vec::new();
+        let mut exists = false;
+        let mut found = self.operator.lister(&folder).await?;
+        while let Some(entry) = found.try_next().await? {
+            // A server lists the folder itself as well.
+            if entry.path().trim_matches('/') == folder.trim_matches('/') {
+                exists = true;
+            } else {
+                entries.push(self.entry(entry.name(), entry.metadata()));
+            }
+        }
+        // OpenDAL reports a folder that does not exist as an empty one. Believing that could look like a deletion.
+        // Only the top of a bucket may really be empty without existing.
+        if entries.is_empty() && !exists && !(self.flat && folder == "/") {
+            self.operator.stat(&folder).await?;
+        }
+        Ok(entries)
+    }
+
+    pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
+        let asked = if folder { as_folder(path) } else { path.to_owned() };
+        let about = match self.operator.stat(&asked).await.map_err(Error::from) {
+            // Other programs create no folders in such a storage, only files that have a folder in their name.
+            Err(Error::Absent) if folder && self.flat => {
+                let first = self.operator.lister_with(&asked).limit(1).await?.try_next().await?;
+                let folder = |_| Entry { name: name(path).to_owned(), folder, size: 0, modified: None, mark: None };
+                return first.map(folder).ok_or(Error::Absent);
+            }
+            about => about?,
+        };
+        if folder != about.is_dir() {
+            return Err(Error::Absent);
+        }
+        Ok(self.entry(name(path), &about))
+    }
+
+    pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        let can = self.operator.info().capability();
+        let mut options = self.operator.reader_with(file);
+        let mut compare = None;
+        match mark {
+            Some(mark) if mark.strong() && self.by == By::Etag && can.read_with_if_match() => {
+                options = options.if_match(&mark.quoted());
+            }
+            Some(mark) if mark.strong() && self.by == By::Number && can.read_with_version() => {
+                options = options.version(mark.as_str());
+            }
+            // The server cannot compare this one, so somebody has to look. That happens at the same time and costs
+            // no time.
+            Some(mark) => compare = Some(Expect::Same(mark.clone())),
+            None => {}
+        }
+        let pieces = async { Ok(options.await?.into_bytes_stream(range).await?) };
+        let same = async {
+            match &compare {
+                Some(expect) => self.check(file, expect).await,
+                None => Ok(()),
+            }
+        };
+        let (pieces, same) = futures_util::join!(pieces, same);
+        same?;
+        Ok(pieces.map_err(|error: Error| error)?.map_err(Error::from).boxed())
+    }
+
+    pub async fn space(&self) -> Result<Option<Space>> {
+        match &self.properties {
+            Some(properties) => properties.space().await,
+            None => Ok(None),
+        }
+    }
+
+    pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
+        let now = self.operator.stat(file).await?;
+        if let Some(history) = &self.history {
+            return history.list(file, now.last_modified().map(Into::into)).await;
+        }
+        if !self.operator.info().capability().list_with_versions() {
+            return Err(versions::none());
+        }
+        let mut found = self.operator.lister_with(file).versions(true).recursive(true).await?;
+        let mut versions = Vec::new();
+        // The question is for everything that starts with this name, and the file itself comes first.
+        while let Some(entry) = found.try_next().await? {
+            let about = entry.metadata();
+            if entry.path().trim_start_matches('/') != file.trim_start_matches('/') {
+                break;
+            }
+            let current = about.is_current() == Some(true) || about.version() == now.version();
+            if let Some(id) = about.version().filter(|_| !current && !about.is_deleted()) {
+                let modified = about.last_modified().map(Into::into);
+                versions.push(Version { id: id.to_owned(), size: about.content_length(), modified });
+            }
+        }
+        Ok(versions::sorted(versions))
+    }
+
+    pub async fn version(&self, file: &str, version: &Version) -> Result<Pieces> {
+        match &self.history {
+            Some(history) => history.stream(file, version).await,
+            None => versions::pieces(self.operator.reader_with(file).version(&version.id).await?, version.size).await,
+        }
+    }
+
+    /// A whole file, for somebody who does not know its size.
+    pub async fn whole(&self, file: &str) -> Result<Pieces> {
+        Ok(self.operator.reader(file).await?.into_bytes_stream(..).await?.map_err(Error::from).boxed())
+    }
+
+    /// Whether the file is still what the person saw who changed it.
+    async fn check(&self, file: &str, expect: &Expect) -> Result<()> {
+        expect.check(self.look(file, false).await)
+    }
+
+    pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        let can = self.operator.info().capability();
+        let server = !self.beside
+            && match expect {
+                Expect::Absent => can.write_with_if_not_exists(),
+                Expect::Same(mark) => mark.strong() && self.guard() == Guard::Server,
+            };
+        if !server || source.size() > WORTH_ASKING {
+            self.check(file, expect).await?;
+        }
+        let only_if = match expect {
+            Expect::Same(mark) if mark.strong() && self.by == By::Etag => Some(mark.quoted()),
+            _ => None,
+        };
+        let operator =
+            self.with(Extra { progress: progress.clone(), modified: source.modified, only_if, folder: false });
+        let written = if self.beside {
+            let new = beside(file);
+            let result = self.swap(&operator, &new, file, expect, source).await;
+            if result.is_err() {
+                // It is only in the way. If this fails as well, it is removed some other day.
+                let _ = self.operator.delete(&new).await;
+            }
+            result?;
+            None
+        } else {
+            let condition = server.then_some(expect);
+            let written = match send(&operator, file, condition, self.by, source).await {
+                Ok(written) => written,
+                Err(error) => {
+                    let error = expect.meant(error);
+                    if error == Error::Changed {
+                        // The same answer stands for "it is another one" and for "it is gone".
+                        self.look(file, false).await?;
+                    }
+                    return Err(error);
+                }
+            };
+            match self.by {
+                By::Etag => written.etag().and_then(Mark::server),
+                By::Number => written.version().and_then(Mark::server),
+                By::Time => None,
+            }
+        };
+        let mut entry = self.look(file, false).await?;
+        if entry.size != source.size() {
+            return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
+        }
+        // Somebody may already have replaced it again. Then their mark must not be taken for ours.
+        if let Some(mark) = written.filter(Mark::strong) {
+            entry.mark = Some(mark);
+        }
+        Ok(entry)
+    }
+
+    fn with(&self, extra: Extra) -> Operator {
+        let transport = HttpTransporter::new(self.transport.with(extra));
+        self.operator.clone().with_context(self.operator.context().clone().with_http_transport(transport))
+    }
+
+    async fn swap(&self, operator: &Operator, new: &str, file: &str, expect: &Expect, source: &Source) -> Result<()> {
+        send(operator, new, None, self.by, source).await?;
+        if self.look(new, false).await?.size != source.size() {
+            return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
+        }
+        self.check(file, expect).await?;
+        let absent = matches!(expect, Expect::Absent) && operator.info().capability().rename_with_if_not_exists();
+        operator.rename_with(new, file).if_not_exists(absent).await.map_err(|error| expect.meant(error))
+    }
+
+    pub fn moves_folders(&self) -> bool {
+        !self.flat && self.operator.info().capability().rename()
+    }
+
+    pub async fn rename(&self, from: &str, to: &str, folder: bool) -> Result<()> {
+        let can = self.operator.info().capability();
+        let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+        if !can.rename() {
+            return if folder { self.move_all(from, to).await } else { self.move_one(from, to).await };
+        }
+        if !can.rename_with_if_not_exists() {
+            match self.look(to, folder).await {
+                Err(Error::Absent) => {}
+                Ok(_) => return Err(Error::Exists),
+                Err(error) => return Err(error),
+            }
+        }
+        let operator = self.with(Extra { folder, ..Extra::default() });
+        let result = operator.rename_with(from, to).if_not_exists(can.rename_with_if_not_exists()).await;
+        result.map_err(|error| Expect::Absent.meant(error))
+    }
+
+    /// If somebody saves another version at this moment, there is no copy, and the answer is [`Error::Changed`].
+    async fn copy(&self, from: &str, to: &str) -> Result<()> {
+        match self.operator.copy(from, to).await {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::Conflict => Err(Error::Changed),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// A copy, and then the old one goes. Only the version that was copied, because somebody else may save another one
+    /// at that moment.
+    async fn move_one(&self, from: &str, to: &str) -> Result<()> {
+        let before = self.look(from, false).await?;
+        let mark = before.mark.as_ref();
+        match self.look(to, false).await {
+            Err(Error::Absent) => self.copy(from, to).await?,
+            // An earlier attempt has come this far. And if not, nobody can tell them apart.
+            Ok(there)
+                if self.by == By::Etag
+                    && matches!((&there.mark, mark), (Some(new), Some(old)) if new.strong() && new.same(old)) => {}
+            Ok(_) => return Err(Error::Exists),
+            Err(error) => return Err(error),
+        }
+        self.keep_folder(from).await?;
+        let answer = self.delete_exactly(from, mark).await;
+        if answer == Err(Error::Changed) {
+            self.operator.delete(to).await?;
+        }
+        answer
+    }
+
+    /// Without real folders, every file in it gets a new name. This can take minutes, and it can stop at any point. So a
+    /// sign in the new folder says that it is not complete yet. What is deleted in the old folder are only the versions
+    /// that were copied. If somebody else goes on working in there, the old folder stays, with what is new.
+    async fn move_all(&self, from: &str, to: &str) -> Result<()> {
+        let (old, new, sign) = (as_folder(from), as_folder(to), format!("{to}/{MOVING}"));
+        let begun = match self.operator.read(&sign).await.map_err(Error::from) {
+            Ok(text) => serde_json::from_slice::<Moving>(&text.to_vec()).ok().filter(|begun| begun.from == from),
+            Err(Error::Absent) => None,
+            Err(error) => return Err(error),
+        };
+        let mut inside = self.everything(&old).await?;
+        // Some storages keep the folders of files that are gone, and say nothing about them when they are asked what is
+        // in there. So an earlier attempt may have left some, and only these names still tell where.
+        let names =
+            begun.as_ref().map_or_else(|| inside.keys().collect(), |begun| begun.files.keys().collect::<Vec<_>>());
+        let known = folders(names.into_iter().map(String::as_str));
+        if inside.is_empty() {
+            if begun.is_some() {
+                for folder in known {
+                    self.operator.delete(&format!("{old}{folder}")).await?;
+                }
+                self.operator.delete(&sign).await?;
+            }
+            return Err(Error::Absent);
+        }
+        let mut copied = HashMap::new();
+        // Two versions, and nobody knows which one is wanted. Both stay where they are.
+        let mut stay = HashSet::new();
+        if let Some(begun) = begun {
+            let there = self.everything(&new).await?;
+            for (name, entry) in inside.iter().filter(|(_, entry)| !entry.folder) {
+                let (Some(copy), before) = (there.get(name), begun.files.get(name)) else { continue };
+                let same = copy.mark.as_ref().is_some_and(|mark| mark.strong() && Some(mark) == entry.mark.as_ref());
+                if same || before.is_some_and(|(mark, _)| *mark == entry.mark) {
+                    copied.insert(name.clone(), entry.mark.clone());
+                } else if copy.size != entry.size && before.is_none_or(|(_, size)| copy.size != *size) {
+                    stay.insert(name.clone());
+                }
+            }
+        } else {
+            match self.look(to, true).await {
+                Err(Error::Absent) => {}
+                Ok(_) => return Err(Error::Exists),
+                Err(error) => return Err(error),
+            }
+            let files = inside.iter().filter(|(_, entry)| !entry.folder);
+            let files = files.map(|(name, entry)| (name.clone(), (entry.mark.clone(), entry.size))).collect();
+            let text = serde_json::to_vec(&Moving { from: from.to_owned(), files });
+            self.operator.write(&sign, text.map_err(|error| Error::Here(error.to_string()))?).await?;
+        }
+        for round in 1..=ROUNDS {
+            let (folders, files): (Vec<_>, Vec<_>) = inside.into_iter().partition(|(_, entry)| entry.folder);
+            for (name, _) in folders {
+                self.operator.create_dir(&format!("{new}{name}")).await?;
+            }
+            let missing = |name: &String, entry: &Entry| copied.get(name) != Some(&entry.mark) && !stay.contains(name);
+            let copies: Vec<_> = files
+                .into_iter()
+                .filter(|(name, entry)| missing(name, entry))
+                .map(|(name, entry)| {
+                    let (this, from, to) = (self.clone(), format!("{old}{name}"), format!("{new}{name}"));
+                    async move {
+                        match this.copy(&from, &to).await {
+                            // Somebody has just deleted it.
+                            Ok(()) | Err(Error::Absent) => Ok(Some((name, entry.mark))),
+                            // The next round copies what is there then.
+                            Err(Error::Changed) => Ok(None),
+                            Err(error) => Err(error),
+                        }
+                    }
+                })
+                .collect();
+            let done = stream::iter(copies).buffer_unordered(AT_ONCE).try_collect::<Vec<_>>().await?;
+            copied.extend(done.into_iter().flatten());
+            inside = self.everything(&old).await?;
+            let missing = |name: &String, entry: &Entry| copied.get(name) != Some(&entry.mark) && !stay.contains(name);
+            if round < ROUNDS && inside.iter().any(|(name, entry)| !entry.folder && missing(name, entry)) {
+                continue;
+            }
+            self.keep_folder(from).await?;
+            self.delete_copied(&old, inside, &copied, &known).await?;
+            inside = self.everything(&old).await?;
+            if inside.keys().all(|name| stay.contains(name)) {
+                break;
+            }
+        }
+        Ok(self.operator.delete(&sign).await?)
+    }
+
+    /// The files of which there is a copy now, and the folders that have nothing else in them.
+    async fn delete_copied(
+        &self,
+        old: &str,
+        inside: HashMap<String, Entry>,
+        copied: &HashMap<String, Option<Mark>>,
+        known: &[String],
+    ) -> Result<()> {
+        let folders = folders(inside.keys().chain(known).map(String::as_str));
+        let files = inside.into_iter().filter(|(_, entry)| !entry.folder);
+        let (files, others): (Vec<_>, Vec<_>) = files.partition(|(name, entry)| copied.get(name) == Some(&entry.mark));
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|(name, entry)| {
+                let (this, path) = (self.clone(), format!("{old}{name}"));
+                async move {
+                    match this.delete_exactly(&path, entry.mark.as_ref()).await {
+                        // The next look finds out.
+                        Ok(()) | Err(Error::Absent | Error::Changed) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
+            })
+            .collect();
+        stream::iter(files).buffer_unordered(AT_ONCE).try_collect::<()>().await?;
+        for folder in folders {
+            if !others.iter().any(|(name, _)| name.starts_with(&folder)) {
+                self.operator.delete(&format!("{old}{folder}")).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Only this version. If the server cannot compare, somebody has to look right before.
+    async fn delete_exactly(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        let can = self.operator.info().capability();
+        match mark {
+            Some(mark) if mark.strong() && self.by == By::Etag && can.delete_with_if_match() => {
+                self.operator.delete_with(file).if_match(&mark.quoted()).await?;
+            }
+            Some(mark) if mark.strong() && self.by == By::Number && can.delete_with_if_version_match() => {
+                self.operator.delete_with(file).if_version_match(mark.as_str()).await?;
+            }
+            Some(mark) => {
+                self.check(file, &Expect::Same(mark.clone())).await?;
+                self.operator.delete(file).await?;
+            }
+            None => self.operator.delete(file).await?,
+        }
+        Ok(())
+    }
+
+    /// Everything in a folder and below, with the path from there. The folder itself has an empty one.
+    async fn everything(&self, folder: &str) -> Result<HashMap<String, Entry>> {
+        let found = self.operator.list_with(folder).recursive(true).await?;
+        let below = found.iter().filter_map(|entry| {
+            let path = entry.path().trim_start_matches('/').strip_prefix(folder.trim_start_matches('/'))?;
+            Some((path.to_owned(), self.entry(entry.name(), entry.metadata())))
+        });
+        Ok(below.collect())
+    }
+
+    pub async fn delete_file(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        if let Some(mark) = mark {
+            self.check(file, &Expect::Same(mark.clone())).await?;
+        }
+        if self.flat {
+            self.keep_folder(file).await?;
+        }
+        self.delete_exactly(file, mark).await
+    }
+
+    /// A folder without real folders disappears together with its last file, unless there is something in its place.
+    async fn keep_folder(&self, file: &str) -> Result<()> {
+        match file.trim_start_matches('/').rsplit_once('/') {
+            Some((folder, _)) => Ok(self.operator.create_dir(&as_folder(folder)).await?),
+            None => Ok(()),
+        }
+    }
+
+    pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        let folder = as_folder(folder);
+        if self.flat {
+            self.keep_folder(folder.trim_end_matches('/')).await?;
+        }
+        if self.operator.info().capability().delete_with_recursive() {
+            return Ok(self.operator.delete_with(&folder).recursive(true).await?);
+        }
+        let found = self.operator.list_with(&folder).recursive(true).await?;
+        for entry in found.iter().filter(|entry| !entry.metadata().is_dir()) {
+            self.operator.delete(entry.path()).await?;
+        }
+        let paths = found.iter().filter_map(|entry| entry.path().strip_prefix(folder.trim_start_matches('/')));
+        for inside in folders(paths) {
+            self.operator.delete(&format!("{folder}{inside}")).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn create_folder(&self, folder: &str) -> Result<()> {
+        Ok(self.operator.create_dir(&as_folder(folder)).await?)
+    }
+}
+
+/// Every folder that these paths go through, and the one that they start in, which is empty. What is deep inside goes
+/// first, so that whatever stops a deletion, it can be repeated. Some storages keep folders that nobody created.
+fn folders<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut folders = BTreeSet::from([String::new()]);
+    for path in paths {
+        folders.extend(path.match_indices('/').map(|(at, _)| path[..=at].to_owned()));
+    }
+    let mut folders: Vec<_> = folders.into_iter().collect();
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
+    folders
+}
+
+async fn send(
+    operator: &Operator,
+    file: &str,
+    condition: Option<&Expect>,
+    by: By,
+    source: &Source,
+) -> opendal::Result<Metadata> {
+    let content = Buffer::from(source.content().clone());
+    let in_parts = operator.info().capability().write_can_multi() && source.size() > WHOLE;
+    if in_parts {
+        let mut options = operator
+            .writer_with(file)
+            .chunk(PART.max(source.size().div_ceil(PARTS).next_multiple_of(1 << 20)) as usize)
+            .concurrent(2);
+        options = match condition {
+            None => options,
+            Some(Expect::Absent) => options.if_not_exists(true),
+            Some(Expect::Same(mark)) if by == By::Number => options.if_version_match(mark.as_str()),
+            Some(Expect::Same(mark)) => options.if_match(&mark.quoted()),
+        };
+        let mut writer = options.await?;
+        let sent = async {
+            writer.write(content).await?;
+            writer.close().await
+        };
+        match sent.await {
+            Ok(about) => Ok(about),
+            Err(error) => {
+                // Otherwise the parts stay in the bucket and cost money.
+                let _ = writer.abort().await;
+                Err(error)
+            }
+        }
+    } else {
+        let options = operator.write_with(file, content);
+        match condition {
+            None => options.await,
+            Some(Expect::Absent) => options.if_not_exists(true).await,
+            Some(Expect::Same(mark)) if by == By::Number => options.if_version_match(mark.as_str()).await,
+            Some(Expect::Same(mark)) => options.if_match(&mark.quoted()).await,
+        }
+    }
+}
+
+fn as_folder(path: &str) -> String {
+    format!("{}/", path.trim_end_matches('/'))
+}
+
+fn name(path: &str) -> &str {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}

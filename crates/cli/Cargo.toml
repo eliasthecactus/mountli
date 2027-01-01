@@ -12,13 +12,26 @@ publish.workspace = true
 [dependencies]
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 dirs = "6"
+mountli-system.workspace = true
 mountli-engine.workspace = true
+mountli-storage.workspace = true
 mountli-web.workspace = true
+rpassword = "7"
 serde_json.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+mountli-files.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mountli-fuse.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+mountli-cloudfiles.workspace = true
+
 [dev-dependencies]
+mountli-testserver.workspace = true
 tempfile = "3"
 
 [lints]

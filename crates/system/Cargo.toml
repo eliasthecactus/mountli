@@ -1,0 +1,53 @@
+[package]
+name = "mountli-system"
+description = "What Mountli needs from each system: folders, and a safe for the key"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+mountli-engine.workspace = true
+mountli-files.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "time"] }
+tracing.workspace = true
+
+# `keyring` knows no iPhone. This is the part of it that does.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+block2 = "0.6"
+keyring-core = "1"
+mountli-storage.workspace = true
+objc2 = "0.6"
+objc2-foundation = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+keyring = "4"
+mountli-apple.workspace = true
+objc2 = "0.6"
+objc2-file-provider = "0.3"
+objc2-foundation = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+dirs = "6"
+keyring = "4"
+mountli-cloudfiles.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dirs = "6"
+keyring = "4"
+mountli-fuse.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+mountli-testserver.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

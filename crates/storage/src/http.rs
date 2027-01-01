@@ -17,8 +17,11 @@ use crate::{PATIENCE, Progress, items, oauth::Tokens};
 
 /// What is sent at once.
 const PIECE: usize = 128 * 1024;
-/// A server that has received a big file may need a while to put it into its place.
+/// A server that has received a big file may need a while to put it into its place, and so does a folder with a lot in it
+/// that moves or goes.
 const DIGESTION: Duration = Duration::from_secs(180);
+/// A small server at home that is busy. Whoever gives up too early says that it is gone, and sends everything again.
+const BUSY: Duration = Duration::from_secs(60);
 /// OpenDAL signs with this where the real key changes every hour, and it is replaced right before a request leaves.
 pub const LATER: &str = "mountli";
 /// Answers that only matter for a login are short.
@@ -135,8 +138,8 @@ impl Transport {
 struct Pulse(Arc<Mutex<(Instant, Duration)>>);
 
 impl Pulse {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new((Instant::now(), PATIENCE))))
+    fn new(patience: Duration) -> Self {
+        Self(Arc::new(Mutex::new((Instant::now(), patience))))
     }
 
     /// From now on, silence is allowed for this long.
@@ -236,7 +239,12 @@ impl Transport {
         let head = parts.method == Method::HEAD;
         // A question can have content as well, but it is not part of the file.
         let counts = [Method::PUT, Method::POST, Method::PATCH].contains(&parts.method);
-        let pulse = Pulse::new();
+        let patience = match parts.method.as_str() {
+            "MOVE" | "COPY" | "DELETE" => DIGESTION,
+            "PUT" | "MKCOL" => BUSY,
+            _ => PATIENCE,
+        };
+        let pulse = Pulse::new(patience);
         let mut request = self.client.request(parts.method, url);
         if body.len() > PIECE {
             parts.headers.insert(header::CONTENT_LENGTH, body.len().into());
@@ -245,6 +253,7 @@ impl Transport {
             if let Some(extra) = self.upload.as_ref().filter(|_| counts) {
                 extra.progress.turn(body.len(), || pulse.beat(PATIENCE)).await;
                 extra.progress.add(body.len() as u64);
+                pulse.beat(patience);
             }
             request = request.body(body.to_bytes());
         }

@@ -10,7 +10,7 @@ use std::{
 
 use common::{device, device_with, on_server, quick, storage, texts};
 use mountli_files::{Change, Choice, Files, Link, Options, State};
-use mountli_storage::{Error, Provider, Secrets, Storage, Target};
+use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
     content::{self, BIG, BIG_SIZE},
@@ -633,6 +633,34 @@ async fn what_took_the_name_first_survives_when_the_folder_is_deleted_at_that_mo
     device.finish().await;
     assert!(on_server(&server).contains(&("/Work/Letter.txt".to_owned(), "other".to_owned())));
     assert_eq!(device.read("/Work/Letter.txt").await.unwrap(), "other");
+}
+
+#[tokio::test]
+async fn what_got_a_hidden_name_is_still_there_when_the_folder_around_it_moves() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["/Work", "/Work/Trip"] {
+        server.control.create_folder(folder);
+    }
+    server.control.write("/Work/Trip/a.txt", "one");
+    let device = device(&server);
+    for folder in ["/", "/Work", "/Work/Trip"] {
+        device.names(folder).await;
+    }
+    // Nobody here has seen this one. It is in the folder that gets a hidden name, and the answer to that gets lost.
+    server.control.write("/Work/Trip/b.txt", "two");
+    server.control.fail([Fault::LostAnswer].into_iter().chain(iter::repeat_n(Fault::Refused(503), 1000)));
+    device.remove("/Work/Trip").await.unwrap();
+    while !server.control.all().keys().any(|path| path.contains(AWAY)) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    server.control.rename("/Work", "/Done");
+    server.control.fail_no_more();
+    device.finish().await;
+    device.names("/").await;
+    device.finish().await;
+    assert_eq!(device.names("/").await, ["Done"]);
+    let texts: Vec<_> = server.control.all().into_values().flatten().collect();
+    assert!(texts.iter().any(|text| text == "two"), "{:?}", server.control.all().keys());
 }
 
 #[tokio::test]

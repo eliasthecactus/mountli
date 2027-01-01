@@ -17,5 +17,6 @@ A small program, the agent, starts with your login. You can close the window of 
 ## What to know
 
 - A location is a folder, not a drive letter. If an old program insists on a letter, `subst M: "%USERPROFILE%\Mountli\Nextcloud"` gives it one.
+- **Big files** are fetched completely before they open, also films. [This is the price](/develop/systems#windows-cloud-files) for copying with every program.
 - The folder must be on a disk with NTFS, which is the case on nearly every computer.
 - Without a certificate from Microsoft, SmartScreen warns at the first installation. Click **More info**, then **Run anyway**, after you have [compared the checksum](/develop/releasing#check-a-download).

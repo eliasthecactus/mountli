@@ -35,9 +35,14 @@ A replicated extension (`NSFileProviderReplicatedExtension`) in Swift, almost th
 In Rust with the `cloud-filter` crate. It will run in the agent. Until that exists, `mountli mount` holds the folder.
 
 - The folder is registered with `CfRegisterSyncRoot`. Files are placeholders until somebody opens them.
-- Windows asks for a range of a file, not for all of it. `read` works the same way.
+- **Whole files:** a program gets the first byte of a file when all of it is here (the policy `Full`). So a film starts only when it is complete: 1 GB takes 7 seconds from this computer, and about 90 seconds with 100 Mbit/s. Windows has a second policy, `Progressive`, which hands over each part at once. But then copying with `CopyFileEx` ends with error 379, “not supported by the cloud sync provider”, and with it `copy`, `robocopy`, `Copy-Item` in PowerShell and most programs. Only Explorer, `xcopy /J` and `robocopy /J` can copy. A dozen ways to answer were tried on Windows Server 2025 (build 26100), and none helps reliably. Copying is more important, so Mountli uses `Full`.
+- **Ended by force:** this is the second reason against `Progressive`. There, Windows asks for the next part before it lets go of the thread that brought the last one. If Mountli is ended in this moment, its process does not disappear, in the test for more than ten minutes, and blocks its folder and others. With `Full`, 120 of 120 processes disappeared at once.
+- **Pieces:** Windows officially takes content in multiples of 4 KiB. Pieces of less than 1 MiB often fail, each time with another error. Mountli therefore never hands over less, except when the whole file is smaller.
+- **Time:** Windows gives up when nothing arrives for a minute. Every piece starts this minute again.
+- **Space:** a file that was read stays on the disk. Mountli does not remove it yet.
 - Windows tells about changes afterwards, not before. The engine therefore looks at the file itself when it adds it to the outbox.
 - For now, Windows asks for the content of a folder once and keeps it. Changes from elsewhere come with the engine.
+- For now, a file that is copied into the folder stays on this computer. It works like any other file there, and the server never gets it.
 - Names that Windows does not allow are left out for now, with a warning in the log. They will get [a replacement character](/systems/#where-systems-differ).
 - The sign in Explorer follows the state of the entry: in sync only when the outbox is empty for this file.
 
@@ -77,17 +82,18 @@ As of 1 January 2027, with `mountli-testserver` on the same computer. The times 
 
 | | Linux | iPhone, simulator | Mac | Windows | Android |
 |---|---|---|---|---|---|
-| 1. 1,000 entries | 0.09 s | Mountli at once, iOS shows them after about 2 s | 1.6 s the first time | open | open |
-| 2. 1 GB, right checksum | 0.7 s | yes | 5 s copied, 7 s read in pieces | open | open |
-| 3. The middle of a file | one request of 1 MB | not possible on iOS | one request of 16 kB | open | open |
-| 4. The server disappears | error after 30 s | “Waiting…”, continues by itself when the server is back | error after 46 s, the folder stays usable | open | open |
-| 5. Mountli is ended | error at once, folder comes back | iOS starts it again and fetches the file completely | macOS starts it again, the program notices nothing | open | open |
+| 1. 1,000 entries | 0.09 s | Mountli at once, iOS shows them after about 2 s | 1.6 s the first time | 0.2 to 1.3 s, once 3.3 s | open |
+| 2. 1 GB, right checksum | 0.7 s | yes | 5 s copied, 7 s read in pieces | 9 to 20 s, with Explorer 9 to 30 s | open |
+| 3. The middle of a file | one request of 1 MB | not possible on iOS | one request of 16 kB | not possible, the whole file comes first: 6 to 12 s for 1 GB | open |
+| 4. The server disappears | error after 30 s | “Waiting…”, continues by itself when the server is back | error after 46 s, the folder stays usable | error after 30 s, the folder stays usable | open |
+| 5. Mountli is ended | error at once, folder comes back | iOS starts it again and fetches the file completely | macOS starts it again, the program notices nothing | error at once, folder comes back and continues where it stopped | open |
 | 6. Memory | | 8.3 MB at most | 6.1 MB at most | | |
 
 What is open, and why:
 
 - **Mac:** proven with a certificate for development. Whether it also works in a download outside the App Store needs a “Developer ID”.
-- **Windows and Android:** the code compiles or passes the type check, and has never run. The tests for both are part of the checks on GitHub.
+- **Windows:** proven on Windows Server 2025 on GitHub, again with every pull request. The test allows 2 seconds for the folder with 1,000 entries. One machine of 19 needed 3.3 seconds, so this test can fail now and then. Mountli has its answer after 10 milliseconds, the rest is Windows writing the entries on the disk. Nobody has looked at it in Explorer on an ordinary Windows 11 yet.
+- **Android:** the code passes the type check, and has never run. The test is part of the checks on GitHub.
 - **iPhone:** the simulator does not enforce the limit for memory. The number has to be confirmed on a real device.
 
 ### Try it yourself

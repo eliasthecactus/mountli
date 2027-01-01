@@ -2,6 +2,8 @@
 
 All of these are built. Which ones have been tried with a real server is in [the comparison](./).
 
+Azure, Google Cloud Storage and Swift have no real folders. What [S3 says about renaming a folder](./s3#what-to-know) is true for them as well.
+
 ## Azure Blob Storage
 
 You need the name of the storage account, the container, and one of these:

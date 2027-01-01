@@ -157,8 +157,28 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn random(out: &mut [u8]) -> Result<()> {
-    getrandom::fill(out).map_err(|error| Error::Here(error.to_string()))
+fn random<const SIZE: usize>() -> Result<Zeroizing<[u8; SIZE]>> {
+    let mut bytes = Zeroizing::new([0; SIZE]);
+    getrandom::fill(&mut *bytes).map_err(|error| Error::Here(error.to_string()))?;
+    Ok(bytes)
+}
+
+/// Passwords, keys and salts from the tests of cryptolib, which is the official library.
+#[cfg(test)]
+fn sample(name: &str) -> String {
+    let file = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cryptolib.json")).unwrap();
+    let samples: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    samples[name].as_str().unwrap().to_owned()
+}
+
+#[cfg(test)]
+fn sample_bytes(name: &str) -> Vec<u8> {
+    data_encoding::HEXLOWER.decode(sample(name).as_bytes()).unwrap()
+}
+
+#[cfg(test)]
+fn sample_key() -> Key {
+    Key::from(sample_bytes("key").try_into().unwrap())
 }
 
 /// Stands for one version of one thing in a folder.
@@ -185,8 +205,7 @@ fn split(path: &str) -> Option<(&str, &str)> {
 
 /// A new id for a folder or a vault, in the usual form for such ids.
 fn new_id() -> Result<String> {
-    let mut id = [0; 16];
-    random(&mut id)?;
+    let mut id = *random::<16>()?;
     id[6] = id[6] & 0x0f | 0x40;
     id[8] = id[8] & 0x3f | 0x80;
     let hex = data_encoding::HEXLOWER.encode(&id);

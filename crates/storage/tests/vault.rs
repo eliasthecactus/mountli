@@ -1,12 +1,12 @@
 //! Encrypted folders, as far as one can tell without Cryptomator. What the official library says is in `cryptofs.rs`.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use mountli_storage::{Entry, Error, Expect, Progress, Provider, Result, Secrets, Source, Storage, Target};
-use mountli_testserver::{Fault, TestServer};
+use mountli_testserver::{Fault, TestServer, password};
 
-const PASSWORD: &str = "a public password";
+static PASSWORD: LazyLock<String> = LazyLock::new(password);
 
 fn open(server: &TestServer, start: &str, password: &str) -> Storage {
     let address = server.address();
@@ -17,7 +17,7 @@ fn open(server: &TestServer, start: &str, password: &str) -> Storage {
 
 async fn vault() -> (TestServer, Storage) {
     let server = TestServer::empty().unwrap();
-    let storage = open(&server, "", PASSWORD);
+    let storage = open(&server, "", &PASSWORD);
     storage.create_vault().await.unwrap();
     (server, storage)
 }
@@ -69,12 +69,12 @@ async fn a_new_vault_is_used_and_the_server_learns_nothing() {
     }
     for (path, content) in server.control.all() {
         let text = String::from_utf8_lossy(content.as_deref().unwrap_or_default()).into_owned();
-        for plain in ["Notes", "Deep", "a.txt", "b.txt", "long", "xxxx", PASSWORD] {
+        for plain in ["Notes", "Deep", "a.txt", "b.txt", "long", "xxxx", &PASSWORD] {
             assert!(!path.contains(plain) && !text.contains(plain), "{path}");
         }
     }
     // Another device that has the password.
-    let other = open(&server, "", PASSWORD);
+    let other = open(&server, "", &PASSWORD);
     assert_eq!(names(&other, "/").await, ["Notes", "a.txt"]);
     assert_eq!(names(&other, "/Notes").await, ["Deep", "b.txt"]);
     assert_eq!(other.list("/Notes/Deep").await.unwrap()[0].size, 70_000);
@@ -84,15 +84,15 @@ async fn a_new_vault_is_used_and_the_server_learns_nothing() {
 #[tokio::test]
 async fn whoever_cannot_open_it_hears_why() {
     let (server, _) = vault().await;
-    let wrong = "another public password";
+    let wrong = &password();
     let answer = open(&server, "", wrong).list("/").await;
     assert_eq!(answer, Err(Error::Password));
-    assert!(!format!("{answer:?} {:?}", open(&server, "", wrong)).contains(wrong));
+    assert!(!format!("{answer:?} {:?}", open(&server, "", wrong)).contains(wrong.as_str()));
     // The password got lost. Nobody may see encrypted names instead.
     let target = Target::new(Provider::WebDav, &[("address", &server.address()), ("vault", "cryptomator")]);
     let without = Storage::new(&target, &Secrets::default()).unwrap();
     assert_eq!(without.list("/").await, Err(Error::Password));
-    assert_eq!(open(&server, "", PASSWORD).create_vault().await, Err(Error::Exists));
+    assert_eq!(open(&server, "", &PASSWORD).create_vault().await, Err(Error::Exists));
     assert_eq!(open(&server, "", wrong).create_vault().await, Err(Error::Password));
 
     let control = &server.control;
@@ -101,25 +101,25 @@ async fn whoever_cannot_open_it_hears_why() {
     let mut text = String::from_utf8(good.to_vec()).unwrap();
     text.replace_range(text.len() - 5..text.len() - 4, if text.as_bytes()[text.len() - 5] == b'A' { "B" } else { "A" });
     control.write(config, text);
-    assert!(matches!(open(&server, "", PASSWORD).list("/").await, Err(Error::Vault(_))));
+    assert!(matches!(open(&server, "", &PASSWORD).list("/").await, Err(Error::Vault(_))));
     control.write(config, good);
     control.remove(locked);
-    assert!(matches!(open(&server, "", PASSWORD).list("/").await, Err(Error::Vault(_))));
+    assert!(matches!(open(&server, "", &PASSWORD).list("/").await, Err(Error::Vault(_))));
     control.write(locked, key);
     control.remove(config);
-    assert!(matches!(open(&server, "", PASSWORD).list("/").await, Err(Error::Vault(_))));
+    assert!(matches!(open(&server, "", &PASSWORD).list("/").await, Err(Error::Vault(_))));
     control.remove(locked);
-    assert_eq!(open(&server, "", PASSWORD).list("/").await, Err(Error::NoVault { empty: false }));
-    assert_eq!(open(&server, "", PASSWORD).create_vault().await, Err(Error::NoVault { empty: false }));
+    assert_eq!(open(&server, "", &PASSWORD).list("/").await, Err(Error::NoVault { empty: false }));
+    assert_eq!(open(&server, "", &PASSWORD).create_vault().await, Err(Error::NoVault { empty: false }));
 }
 
 #[tokio::test]
 async fn a_vault_is_only_created_completely_and_where_nothing_is() {
     let server = TestServer::empty().unwrap();
-    assert!(matches!(open(&server, "", "short").create_vault().await, Err(Error::Vault(_))));
+    assert!(matches!(open(&server, "", &PASSWORD[..5]).create_vault().await, Err(Error::Vault(_))));
     for passes in 0..6 {
         let server = TestServer::empty().unwrap();
-        let here = open(&server, "/New folder", PASSWORD);
+        let here = open(&server, "/New folder", &PASSWORD);
         assert_eq!(here.list("/").await, Err(Error::NoVault { empty: true }));
         // Whatever goes wrong, nothing stays that looks like a vault, or that is in the way of another attempt.
         server.control.fail(std::iter::repeat_n(Fault::None, passes).chain([Fault::Refused(507)]));
@@ -130,7 +130,7 @@ async fn a_vault_is_only_created_completely_and_where_nothing_is() {
         here.create_vault().await.unwrap();
         assert_eq!(here.list("/").await.unwrap(), []);
         put(&here, "/a.txt", &Expect::Absent, "text").await.unwrap();
-        assert_eq!(get(&open(&server, "/New folder", PASSWORD), "/a.txt").await.unwrap(), b"text");
+        assert_eq!(get(&open(&server, "/New folder", &PASSWORD), "/a.txt").await.unwrap(), b"text");
     }
 }
 
@@ -187,7 +187,7 @@ async fn what_cannot_be_shown_is_never_deleted() {
     let link = new_folder(&server, &storage, "/Notes/Link").await;
     put(&storage, "/Notes/a.txt", &Expect::Absent, "text").await.unwrap();
     server.control.rename(&format!("{link}/dir.c9r"), &format!("{link}/symlink.c9r"));
-    let other = open(&server, "", PASSWORD);
+    let other = open(&server, "", &PASSWORD);
     assert_eq!(names(&other, "/Notes").await, ["a.txt"]);
     assert!(matches!(put(&other, "/Notes/Link", &Expect::Absent, "x").await, Err(Error::Refused(_))));
     assert!(matches!(other.create_folder("/Notes/Link").await, Err(Error::Refused(_))));
@@ -219,7 +219,7 @@ async fn a_folder_moves_without_its_content() {
     let before = server.control.changed().len();
     storage.rename("/One/Two", "/Other/New", true).await.unwrap();
     assert_eq!(server.control.changed().len(), before + 1, "{:?}", server.control.changed());
-    for storage in [&storage, &open(&server, "", PASSWORD)] {
+    for storage in [&storage, &open(&server, "", &PASSWORD)] {
         assert_eq!(storage.list("/One").await.unwrap(), []);
         assert_eq!(storage.list("/One/Two/Three").await, Err(Error::Absent));
         assert_eq!(get(storage, "/Other/New/Three/a.txt").await.unwrap(), b"deep");
@@ -252,7 +252,7 @@ async fn long_names_work_like_all_others() {
     assert_eq!(get(&storage, "/Folder/a.txt").await.unwrap(), b"inside");
     let three = long("three");
     storage.rename("/Folder", &three, true).await.unwrap();
-    let other = open(&server, "", PASSWORD);
+    let other = open(&server, "", &PASSWORD);
     assert_eq!(names(&other, "/").await, [&one[1..], &three[1..]]);
     assert_eq!(get(&other, &format!("{three}/a.txt")).await.unwrap(), b"inside");
     for path in all(&server) {
@@ -272,7 +272,7 @@ fn files(server: &TestServer) -> usize {
 #[tokio::test]
 async fn an_old_id_never_leads_to_a_place_that_nobody_sees() {
     let (server, storage) = vault().await;
-    let other = open(&server, "", PASSWORD);
+    let other = open(&server, "", &PASSWORD);
     storage.create_folder("/Notes").await.unwrap();
     put(&storage, "/Notes/a.txt", &Expect::Absent, "old").await.unwrap();
     // Somebody else replaces the folder by another one with the same name.
@@ -306,7 +306,7 @@ async fn a_move_that_stopped_halfway_is_finished_and_costs_nothing() {
     let to = new_folder(&server, &storage, "/New").await;
     // Without real folders, a storage makes a copy first. Then both names stand for the same folder.
     server.control.write(&format!("{to}/dir.c9r"), server.control.read(&format!("{from}/dir.c9r")).unwrap());
-    let other = open(&server, "", PASSWORD);
+    let other = open(&server, "", &PASSWORD);
     assert_eq!(names(&other, "/").await, ["New", "Notes"]);
     other.delete_folder("/New").await.unwrap();
     assert_eq!(get(&storage, "/Notes/a.txt").await.unwrap(), b"text");
@@ -355,7 +355,7 @@ async fn interrupted_deletion(passes: usize) {
 async fn what_comes_into_a_folder_while_it_is_deleted_brings_it_back() {
     for taken in [false, true] {
         let (server, storage) = vault().await;
-        let other = open(&server, "", PASSWORD);
+        let other = open(&server, "", &PASSWORD);
         storage.create_folder("/Notes").await.unwrap();
         put(&storage, "/Notes/a.txt", &Expect::Absent, "old").await.unwrap();
         let file = new(&server, put(&storage, "/Notes/b.txt", &Expect::Absent, "new")).await.remove(0);
@@ -410,7 +410,7 @@ async fn accents_are_written_like_in_cryptomator() {
     assert_eq!(entry.name, short[1..]);
     assert_eq!(names(&storage, "/").await, [&short[1..]]);
     assert_eq!(put(&storage, short, &Expect::Absent, "two").await, Err(Error::Exists));
-    assert_eq!(get(&open(&server, "", PASSWORD), long).await.unwrap(), b"one");
+    assert_eq!(get(&open(&server, "", &PASSWORD), long).await.unwrap(), b"one");
     storage.rename(long, short, false).await.unwrap();
     storage.delete_file(long, entry.mark.as_ref()).await.unwrap();
     storage.create_folder(long).await.unwrap();

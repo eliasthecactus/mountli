@@ -89,6 +89,8 @@ fn extend(url: &mut Url, path: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use mountli_testserver::password;
+
     use super::*;
 
     #[test]
@@ -113,7 +115,8 @@ mod tests {
 
     #[test]
     fn names_stay_names_in_an_address() {
-        let properties = Properties::new("https://example.ch/remote.php/dav/files/anna/", "/Work/", "", "").unwrap();
+        let properties =
+            Properties::new("https://example.ch/remote.php/dav/files/anna/", "/Work/", "", &password()).unwrap();
         let mut url = properties.files;
         assert!(url.path().ends_with("/anna/Work"), "{url}");
         extend(&mut url, "/A & B/100%.txt").unwrap();

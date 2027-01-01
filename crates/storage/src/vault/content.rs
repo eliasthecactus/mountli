@@ -21,6 +21,8 @@ pub const PIECE: u64 = 32 << 10;
 /// In the header in front of the key: bytes that were meant for something that never came.
 const UNUSED: [u8; 8] = [0xff; 8];
 
+const MOST_NONCE: usize = 16;
+
 /// The two ways in which a vault can be encrypted. New ones use the first, old ones were upgraded from the second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Combo {
@@ -96,11 +98,8 @@ fn proof(key: &Key) -> Result<Hmac<Sha256>> {
 impl FileKey {
     /// With the header that belongs at the start of the file.
     pub fn new(key: &Key, combo: Combo) -> Result<(Self, Vec<u8>)> {
-        let mut nonce = vec![0; combo.nonce()];
-        let mut own = Zeroizing::new([0; 32]);
-        random(&mut nonce)?;
-        random(own.as_mut())?;
-        Self::with(key, combo, nonce, &own)
+        let nonce = random::<MOST_NONCE>()?[..combo.nonce()].to_vec();
+        Self::with(key, combo, nonce, &*random()?)
     }
 
     fn with(key: &Key, combo: Combo, nonce: Vec<u8>, own: &[u8; 32]) -> Result<(Self, Vec<u8>)> {
@@ -148,10 +147,7 @@ impl FileKey {
 
     /// Adds one piece to `out`, as it is on the server.
     pub fn seal(&self, number: u64, plain: &[u8], out: &mut Vec<u8>) -> Result<()> {
-        let mut nonce = [0; 16];
-        let nonce = &mut nonce[..self.nonce.len()];
-        random(nonce)?;
-        self.seal_with(number, nonce, plain, out)
+        self.seal_with(number, &random::<MOST_NONCE>()?[..self.nonce.len()], plain, out)
     }
 
     fn seal_with(&self, number: u64, nonce: &[u8], plain: &[u8], out: &mut Vec<u8>) -> Result<()> {
@@ -228,7 +224,10 @@ pub fn seal_all(key: &Key, combo: Combo, plain: &[u8], mut write: impl FnMut(&[u
 mod tests {
     use data_encoding::BASE64;
 
-    use super::*;
+    use super::{
+        super::{sample_bytes as sample, sample_key},
+        *,
+    };
 
     const BOTH: [Combo; 2] = [Combo::Gcm, Combo::CtrMac];
 
@@ -249,13 +248,15 @@ mod tests {
     /// The values are from the tests of cryptolib for SIV_GCM.
     #[test]
     fn files_are_sealed_like_in_cryptolib() {
-        let key = Key::from([0; 64]);
-        let (_, header) = FileKey::with(&key, Combo::Gcm, vec![0; 12], &[0; 32]).unwrap();
+        let key = sample_key();
+        let own: [u8; 32] = sample("file key").try_into().unwrap();
+        let (_, header) = FileKey::with(&key, Combo::Gcm, sample("nonce"), &own).unwrap();
         let wanted = "AAAAAAAAAAAAAAAAMVi/wrKflJEHTsXTuvOdGHJgA8o3pip00aL1jnUGNY7dSrEoTUrhey+maVG6P0F2RBmZR74SjU0=";
         assert_eq!(header, base64(wanted));
 
-        let (own, mut file) = FileKey::with(&key, Combo::Gcm, vec![0x55; 12], &[0x77; 32]).unwrap();
-        own.seal_with(0, &[0x55; 12], b"hello world", &mut file).unwrap();
+        let own: [u8; 32] = sample("other file key").try_into().unwrap();
+        let (own, mut file) = FileKey::with(&key, Combo::Gcm, sample("other nonce"), &own).unwrap();
+        own.seal_with(0, &sample("other nonce"), b"hello world", &mut file).unwrap();
         let wanted = concat!(
             "VVVVVVVVVVVVVVVVC+/OFHHE8UvKYTOPlrMO5rCRLAI7/zk8Hjoisja03+yi9ugeeMz1evZhxDExrawl93vf9DKQPx5V",
             "VVVVVVVVVVVVVVVSxe6Nf7RO8orsVTzHAmXlNSy1oJpDrg9coV0="
@@ -267,15 +268,16 @@ mod tests {
     /// The same for SIV_CTRMAC.
     #[test]
     fn older_files_are_sealed_like_in_cryptolib() {
-        let key = Key::from([0; 64]);
-        let (own, header) = FileKey::with(&key, Combo::CtrMac, vec![0; 16], &[0; 32]).unwrap();
+        let key = sample_key();
+        let own: [u8; 32] = sample("file key").try_into().unwrap();
+        let (own, header) = FileKey::with(&key, Combo::CtrMac, sample("older nonce"), &own).unwrap();
         let wanted = concat!(
             "AAAAAAAAAAAAAAAAAAAAACNqP4ddv3Z2rUiiFJKEIIdTD4r7x0U2ualjtPHEy3OLzqdAPU1ga24VjC86+zlHN49BfMdz",
             "vHF3f9EE0LSnRLSsu6ps3IRcJg=="
         );
         assert_eq!(BASE64.encode(&header), wanted);
         let mut piece = Vec::new();
-        own.seal_with(0, &[0; 16], b"hello world", &mut piece).unwrap();
+        own.seal_with(0, &sample("older nonce"), b"hello world", &mut piece).unwrap();
         let wanted = "AAAAAAAAAAAAAAAAAAAAALTwrBTNYP7m3yTGKlhka9WPvX1Lpn5EYfVxlyX1ISgRXtdRnivM7r6F3Og=";
         assert_eq!(BASE64.encode(&piece), wanted);
         assert_eq!(own.read(0, piece.as_slice().into()).unwrap(), b"hello world".as_slice());

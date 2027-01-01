@@ -39,6 +39,19 @@ const PIECE: u64 = 64 * 1024;
 const PATH: &AsciiSet =
     &CONTROLS.add(b' ').add(b'"').add(b'#').add(b'%').add(b'<').add(b'>').add(b'?').add(b'`').add(b'&');
 
+/// A password for one test. It is another one every time.
+///
+/// # Panics
+/// If the system has no random numbers.
+pub fn password() -> String {
+    let mut bytes = [0; 12];
+    getrandom::fill(&mut bytes).expect("random numbers");
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
 /// What goes wrong with the next request that changes something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {

@@ -778,24 +778,24 @@ mod tests {
 
     #[test]
     fn an_encrypted_folder_is_created_and_used() {
-        const PASSWORD: &str = "mountli:public-password";
+        let (password, another) = (mountli_testserver::password(), mountli_testserver::password());
         let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
         let engine = open(dir.path());
         let ask = |call: &str, form: &Value| engine.call(call, json!({ "form": form }));
         let code = |answer: Result<Value>| json!(answer.unwrap_err())["code"].clone();
-        let form = secret_form(&server, PASSWORD);
+        let form = secret_form(&server, &password);
         // Nothing is created before a person says so.
         assert_eq!(code(ask("location.test", &form)), "vault-empty");
         assert!(server.control.all().is_empty());
-        assert_eq!(code(ask("vault.create", &secret_form(&server, "short"))), "vault-unusable");
+        assert_eq!(code(ask("vault.create", &secret_form(&server, &password[..5]))), "vault-unusable");
         assert_eq!(ask("vault.create", &form).unwrap(), Value::Null);
         ask("location.test", &form).unwrap();
-        let wrong = json!(ask("location.test", &secret_form(&server, "another password")).unwrap_err());
+        let wrong = json!(ask("location.test", &secret_form(&server, &another)).unwrap_err());
         assert_eq!(wrong["code"], "vault-password");
-        assert!(!wrong.to_string().contains("another"), "{wrong}");
+        assert!(!wrong.to_string().contains(&another), "{wrong}");
 
         let added = ask("location.add", &form).unwrap();
-        assert!(!added.to_string().contains(PASSWORD), "{added}");
+        assert!(!added.to_string().contains(&password), "{added}");
         let location = &added["locations"][0];
         assert_eq!(location["options"]["vault"], "cryptomator");
         let id = location["id"].as_str().unwrap().to_owned();
@@ -817,7 +817,7 @@ mod tests {
         engine.call("location.test", json!({ "id": id, "form": later })).unwrap();
         let changed = engine.call("location.change", json!({ "id": id, "form": later })).unwrap();
         assert_eq!(changed["locations"][0]["options"]["vault"], "cryptomator");
-        assert_eq!(engine.vault.lock().unwrap().get(&id).unwrap().get("vault"), PASSWORD);
+        assert_eq!(engine.vault.lock().unwrap().get(&id).unwrap().get("vault"), password);
         // Without the encryption, the same folder has other names.
         let mut plain = form.clone();
         plain["secrets"] = json!({ "password": "secret" });
@@ -829,13 +829,13 @@ mod tests {
             entries.iter().map(|entry| entry["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
         };
         assert!(names().contains(&"masterkey.cryptomator".to_owned()));
-        let changed = json!({ "id": plain_id, "form": secret_form(&server, PASSWORD) });
+        let changed = json!({ "id": plain_id, "form": secret_form(&server, &password) });
         engine.call("location.change", changed).unwrap();
         assert_eq!(names(), ["Taxes"]);
         // Another server hears neither the login nor anything that was written with the password.
         let other = TestServer::empty().unwrap();
         later["options"]["address"] = json!(other.address());
-        later["secrets"] = json!({ "vault": PASSWORD });
+        later["secrets"] = json!({ "vault": password });
         assert_eq!(code(engine.call("location.test", json!({ "id": id, "form": later }))), "login-again");
         assert_eq!(other.control.listed(), 0);
     }

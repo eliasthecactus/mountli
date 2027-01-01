@@ -96,13 +96,15 @@ pub(crate) fn none() -> Error {
 
 #[cfg(test)]
 mod tests {
+    use mountli_testserver::password;
+
     use super::*;
 
     #[test]
     fn the_account_is_a_part_of_the_address() {
         let history = |address| {
-            let files = Properties::new(address, "/", "anna", "").unwrap();
-            History::new(address, &files, "anna", "").unwrap()
+            let files = Properties::new(address, "/", "anna", &password()).unwrap();
+            History::new(address, &files, "anna", &password()).unwrap()
         };
         let found = history("https://example.ch/cloud/remote.php/dav/files/Anna%20M%C3%BCller/Work").unwrap();
         assert_eq!(found.account, "Anna Müller");

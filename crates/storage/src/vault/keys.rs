@@ -81,9 +81,7 @@ fn stretch(password: &str, salt: &[u8], cost: u8, block: u32) -> Result<Zeroizin
 
 impl Key {
     pub fn random() -> Result<Self> {
-        let mut key = Zeroizing::new([0; 64]);
-        random(key.as_mut())?;
-        Ok(Self(key))
+        Ok(Self(random()?))
     }
 
     #[cfg(test)]
@@ -126,9 +124,7 @@ impl Key {
 
     /// The content of a new `masterkey.cryptomator`.
     pub fn lock(&self, password: &str) -> Result<Vec<u8>> {
-        let mut salt = [0; 8];
-        random(&mut salt)?;
-        self.lock_with(password, &salt, COST, BLOCK, 999)
+        self.lock_with(password, &*random::<8>()?, COST, BLOCK, 999)
     }
 
     fn lock_with(&self, password: &str, salt: &[u8], cost: u8, block: u32, version: u32) -> Result<Vec<u8>> {
@@ -234,7 +230,10 @@ fn proven<M: Mac + hmac::KeyInit>(key: &[u8], text: &[u8], signature: &[u8]) -> 
 mod tests {
     use data_encoding::HEXLOWER_PERMISSIVE as HEX;
 
-    use super::*;
+    use super::{
+        super::{sample, sample_bytes, sample_key},
+        *,
+    };
 
     fn hex(text: &str) -> Vec<u8> {
         HEX.decode(text.replace([' ', '\n'], "").as_bytes()).unwrap()
@@ -274,7 +273,7 @@ mod tests {
     /// The values are from `MasterkeyFileAccessTest` of cryptolib.
     #[test]
     fn the_master_key_file_is_the_one_of_cryptolib() {
-        let file = Key::from([0; 64]).lock_with("asd", &[0; 8], 1, 8, 3).unwrap();
+        let file = sample_key().lock_with(&sample("password"), &sample_bytes("salt"), 1, 8, 3).unwrap();
         let read: serde_json::Value = serde_json::from_slice(&file).unwrap();
         let wrapped = "mM+qoQ+o0qvPTiDAZYt+flaC3WbpNAx1sTXaUzxwpy0M9Ctj6Tih/Q==";
         let wanted = json!({
@@ -287,22 +286,22 @@ mod tests {
             "versionMac": "iUmRRHITuyJsJbVNqGNw+82YQ4A3Rma7j/y1v0DCVLA=",
         });
         assert_eq!(read, wanted);
-        assert_eq!(Key::unlock(&file, "asd").unwrap().0.as_ref(), &[0; 64]);
-        assert_eq!(Key::unlock(&file, "asf").err(), Some(Error::Password));
+        assert!(*Key::unlock(&file, &sample("password")).unwrap().0 == *sample_key().0);
+        assert_eq!(Key::unlock(&file, &sample("wrong password")).err(), Some(Error::Password));
     }
 
     #[test]
     fn a_password_opens_what_it_locked() {
         let key = Key::random().unwrap();
-        let file = key.lock("Gr\u{fc}sse").unwrap();
-        assert!(*key.0 == *Key::unlock(&file, "Gru\u{308}sse").unwrap().0);
-        assert_eq!(Key::unlock(&file, "Grusse").err(), Some(Error::Password));
-        assert_eq!(Key::unlock(&file, "").err(), Some(Error::Password));
+        let file = key.lock(&sample("composed")).unwrap();
+        assert!(*key.0 == *Key::unlock(&file, &sample("decomposed")).unwrap().0);
+        assert_eq!(Key::unlock(&file, &sample("without accent")).err(), Some(Error::Password));
+        assert_eq!(Key::unlock(&file, &sample("password")[..0]).err(), Some(Error::Password));
     }
 
     #[test]
     fn a_master_key_file_cannot_ask_for_all_memory() {
-        let file = Key::from([0; 64]).lock_with("asd", &[0; 8], 1, 8, 3).unwrap();
+        let file = sample_key().lock_with(&sample("password"), &sample_bytes("salt"), 1, 8, 3).unwrap();
         let mut file: serde_json::Value = serde_json::from_slice(&file).unwrap();
         // The last ones are so big that not even their product can be calculated.
         let bad: [(u32, u32); 8] =
@@ -310,10 +309,10 @@ mod tests {
         for (cost, block) in bad {
             file["scryptCostParam"] = cost.into();
             file["scryptBlockSize"] = block.into();
-            let answer = Key::unlock(file.to_string().as_bytes(), "asd");
+            let answer = Key::unlock(file.to_string().as_bytes(), &sample("password"));
             assert!(matches!(answer.err(), Some(Error::Vault(_))), "{cost} {block}");
         }
-        assert!(matches!(Key::unlock(b"{}", "asd").err(), Some(Error::Vault(_))));
+        assert!(matches!(Key::unlock(b"{}", &sample("password")).err(), Some(Error::Vault(_))));
     }
 
     /// Changes one part of a token and signs it again with the same key.

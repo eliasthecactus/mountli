@@ -144,7 +144,12 @@ async fn onedrive_save(State(book): Shared, Path(path): Path<String>, headers: H
 }
 
 /// The version is only compared here, and not when the file is complete.
-async fn onedrive_begin(State(book): Shared, Path(path): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+async fn onedrive_begin(
+    State(book): Shared,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+    Json(question): Json<Value>,
+) -> Response {
     if !path.strip_suffix(":/createUploadSession").is_some_and(known) {
         return nothing();
     }
@@ -153,7 +158,6 @@ async fn onedrive_begin(State(book): Shared, Path(path): Path<String>, headers: 
     if wanted.is_some_and(|mark| mark != format!("\"{}\"", book.now())) {
         return StatusCode::PRECONDITION_FAILED.into_response();
     }
-    let question = serde_json::from_slice::<Value>(&body).unwrap_or_default();
     if question["item"]["@microsoft.graph.conflictBehavior"] != "replace" {
         return StatusCode::CONFLICT.into_response();
     }
@@ -240,8 +244,8 @@ fn dropbox_absent() -> Response {
     dropbox_problem("path/not_found/..")
 }
 
-fn asked_for(body: &Bytes) -> bool {
-    serde_json::from_slice::<Value>(body).is_ok_and(|question| question["path"].as_str().is_some_and(known))
+fn asked_for(question: &Value) -> bool {
+    question["path"].as_str().is_some_and(known)
 }
 
 async fn dropbox_list(State(book): Shared) -> Json<Value> {
@@ -254,16 +258,16 @@ async fn dropbox_list(State(book): Shared) -> Json<Value> {
     Json(json!({ "entries": [paper, letter], "cursor": "", "has_more": false }))
 }
 
-async fn dropbox_look(State(book): Shared, body: Bytes) -> Response {
-    if !asked_for(&body) {
+async fn dropbox_look(State(book): Shared, Json(question): Json<Value>) -> Response {
+    if !asked_for(&question) {
         return dropbox_absent();
     }
     let book = lock(&book);
     Json(dropbox_letter(&book, book.now())).into_response()
 }
 
-async fn dropbox_versions(State(book): Shared, body: Bytes) -> Response {
-    if !asked_for(&body) {
+async fn dropbox_versions(State(book): Shared, Json(question): Json<Value>) -> Response {
+    if !asked_for(&question) {
         return dropbox_absent();
     }
     let book = lock(&book);

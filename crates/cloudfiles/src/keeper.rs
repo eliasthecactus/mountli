@@ -268,6 +268,8 @@ impl Keeper {
         *tries += 1;
         match trouble {
             Trouble::Busy | Trouble::Ending => tracing::debug!("a file is in use, try {tries}"),
+            // It went away together with the folder around it. The next look finds out.
+            Trouble::Disk(error) if error.kind() == io::ErrorKind::NotFound => {}
             trouble if *tries <= 3 => tracing::warn!("a file cannot be brought over: {trouble}"),
             _ => {}
         }

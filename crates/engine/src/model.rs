@@ -173,7 +173,8 @@ pub struct Kept {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
-    pub files: u32,
+    /// Files and folders that are new, changed, moved or deleted here.
+    pub changes: u32,
     pub bytes: u64,
 }
 

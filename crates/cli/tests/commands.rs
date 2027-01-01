@@ -27,10 +27,10 @@ fn a_new_device_has_nothing_to_show() {
 fn status_lists_every_location() {
     let output = mountli().args(["status", "--examples"]).output().unwrap();
     let expected = "\
-Nextcloud       2 files on the way to the server
+Nextcloud       2 changes on the way to the server
 NAS at home     1 file changed in two places
 Backups         everything is on the server
-Old web server  not reachable, 1 file waiting
+Old web server  not reachable, 1 change waiting
 ";
     assert_eq!(text(&output), expected);
 }

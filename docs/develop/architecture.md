@@ -38,7 +38,7 @@ crates/
   cli/          the program `mountli`
   testserver/   a server with invented files that can disappear on request
 apple/          the extension and the Mac and iPhone part of the app, in Swift
-android/        the documents provider, in Kotlin
+android/        the window and the documents provider, in Kotlin
 src-tauri/      the app: window, tray, start at login
 src/            the interface, in React
 tests/          the real interface, and the start of the app

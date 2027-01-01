@@ -403,6 +403,18 @@ impl Files {
         Ok(core.db.children(folder as i64)?.into_iter().map(|row| core.item(row)).collect())
     }
 
+    /// Everything that is known and has this text in its name, without asking anybody.
+    pub fn named(&self, text: &str, count: usize) -> Result<Vec<Item>> {
+        let core = self.shared.core();
+        Ok(core.db.named(text, count)?.into_iter().map(|row| core.item(row)).collect())
+    }
+
+    /// The files that programs have opened last.
+    pub fn opened(&self, count: usize) -> Result<Vec<Item>> {
+        let core = self.shared.core();
+        Ok(core.db.opened(count)?.into_iter().map(|(row, _)| core.item(row)).collect())
+    }
+
     pub fn path(&self, id: u64) -> Result<String> {
         self.shared.core().db.path(id as i64)
     }

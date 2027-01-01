@@ -137,6 +137,27 @@ async fn work_goes_on_without_a_network() {
     assert_eq!(on_server(&server), texts(&wanted));
 }
 
+/// With nothing to send and nobody who looks, somebody still has to find out that the server is back.
+#[tokio::test]
+async fn the_server_is_back_although_nobody_asks() {
+    let server = TestServer::empty().unwrap();
+    let device = device(&server);
+    let link = || device.files.status().unwrap().link;
+    server.control.fail(iter::repeat_n(Fault::Refused(503), 1000));
+    let new = device.files.create_folder(Files::ROOT, "New").unwrap().id;
+    while !matches!(link(), Link::Offline(_)) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    device.files.remove(new, true).unwrap();
+    assert_eq!(device.files.status().unwrap().waiting_changes, 0);
+    server.control.fail_no_more();
+    let start = Instant::now();
+    while link() != Link::Online {
+        assert!(start.elapsed() < Duration::from_secs(15), "{:?}", link());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn saving_as_programs_do_is_one_new_version() {
     let server = TestServer::empty().unwrap();

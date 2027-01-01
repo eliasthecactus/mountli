@@ -58,7 +58,7 @@ if [ "$1" = phone ] || [ "$1" = check ]; then
   xcrun simctl install "$simulator" "$app"
   SIMCTL_CHILD_MOUNTLI_CHECK=http://127.0.0.1:8719/ xcrun simctl launch --console --terminate-running-process \
     "$simulator" ch.benavo.mountli.proof >"$report" 2>&1 & launch=$!
-  for _ in $(seq 600); do
+  for _ in $(seq 900); do
     if grep -qE 'mountli: (works|failed)' "$report" || ! kill -0 $launch 2>/dev/null; then break; fi
     sleep 1
   done

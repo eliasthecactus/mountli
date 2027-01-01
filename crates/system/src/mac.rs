@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
@@ -15,12 +15,12 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use block2::{DynBlock, RcBlock};
 use mountli_engine::system::{Setup, Shown, System};
-use mountli_files::{Change, Files};
+use mountli_files::{Change, Files, Item};
 use objc2::{AnyThread, ClassType, msg_send, rc::Retained};
 use objc2_file_provider::{
     NSFileProviderDomain, NSFileProviderDomainRemovalMode, NSFileProviderErrorCode, NSFileProviderErrorDomain,
@@ -31,7 +31,11 @@ use objc2_foundation::{NSArray, NSBundle, NSError, NSFileManager, NSString, NSUR
 use tokio::{
     net::UnixListener,
     runtime::Handle,
-    sync::{broadcast::error::RecvError, oneshot},
+    sync::{
+        broadcast::error::RecvError,
+        mpsc::{UnboundedReceiver, unbounded_channel},
+        oneshot,
+    },
     task::{AbortHandle, JoinSet},
 };
 
@@ -198,15 +202,20 @@ impl Shown for Folder {
 /// Tells the system that something is new. It then asks what.
 async fn watch(identifier: &str, name: &str, files: &Files) {
     let (mut changes, mut told) = (files.changes(), None);
+    let (want, wanted) = unbounded_channel();
     // Ends together with this.
     let mut fetching = JoinSet::new();
+    fetching.spawn(fetch(identifier.to_owned(), name.to_owned(), files.clone(), wanted));
+    // Something may have changed while Mountli was not running.
+    let mut kept = files.latest().unwrap_or_default();
+    for (id, ..) in files.kept().unwrap_or_default() {
+        let _ = want.send(id);
+    }
     loop {
-        let change = changes.recv().await;
-        while fetching.try_join_next().is_some() {}
-        match change {
+        match changes.recv().await {
             Ok(Change::Free { id }) => evict(identifier, name, id),
             Ok(Change::Keep { id }) => {
-                fetching.spawn(fetch(identifier.to_owned(), name.to_owned(), files.clone(), id));
+                let _ = want.send(id);
             }
             Ok(_) | Err(RecvError::Lagged(_)) => {
                 let now = files.latest().ok();
@@ -216,6 +225,12 @@ async fn watch(identifier: &str, name: &str, files: &Files) {
                 told = now;
                 if let Ok(manager) = manager(&domain(identifier, name)) {
                     signal(&manager);
+                }
+                if let Ok((new, until)) = files.news_to_keep(kept) {
+                    kept = until;
+                    for id in new {
+                        let _ = want.send(id);
+                    }
                 }
                 tokio::time::sleep(TOGETHER).await;
             }
@@ -391,48 +406,60 @@ fn signal(manager: &NSFileProviderManager) {
 
 /// Fetches what somebody wants to keep, and everything in it. macOS knows that from the files themselves, but waits for
 /// a quiet moment. Who is about to leave cannot wait for that.
-async fn fetch(identifier: String, name: String, files: Files, wanted: u64) {
-    let (mut waiting, mut asked) = (vec![wanted], 0);
-    while let Some(id) = waiting.pop() {
-        if !files.about(wanted).is_ok_and(|item| item.kept) {
-            return;
-        }
-        let Ok(item) = files.about(id) else { continue };
-        // macOS hears about a new file a moment after Mountli, and until then it does not know what is meant.
-        for _ in 0..40 {
-            match download(&identifier, &name, id).await {
-                Some(problem) if problem.code == NSFileProviderErrorCode::NoSuchItem.0 => {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+async fn fetch(identifier: String, name: String, files: Files, mut wanted: UnboundedReceiver<u64>) {
+    while let Some(first) = wanted.recv().await {
+        let (mut waiting, mut tries) = (vec![first], 0);
+        loop {
+            while let Ok(next) = wanted.try_recv() {
+                waiting.push(next);
+            }
+            let mut later = Vec::new();
+            while let Some(id) = waiting.pop() {
+                if !files.stays(id).unwrap_or_default() {
+                    continue;
                 }
-                Some(problem) => {
-                    tracing::info!("Finder does not fetch a file that is kept: {}", problem.code);
-                    break;
-                }
-                None => {
-                    asked += 1;
-                    break;
+                let Ok(item) = files.about(id) else { continue };
+                match download(&identifier, &name, &item).await {
+                    Ok(true) if item.folder => match files.list(id).await {
+                        Ok(inside) => waiting.extend(inside.into_iter().map(|item| item.id)),
+                        Err(error) => tracing::info!("a folder that is kept cannot be read: {error}"),
+                    },
+                    Ok(true) => {}
+                    Ok(false) => later.push(id),
+                    // macOS hears about something new a moment after Mountli.
+                    Err(problem) if problem.code == NSFileProviderErrorCode::NoSuchItem.0 => later.push(id),
+                    Err(problem) => tracing::info!("Finder does not fetch a file that is kept: {}", problem.code),
                 }
             }
-        }
-        if item.folder {
-            match files.list(id).await {
-                Ok(inside) => waiting.extend(inside.into_iter().map(|item| item.id)),
-                Err(error) => tracing::info!("a folder that is kept cannot be read: {error}"),
+            // As long as macOS has not heard about a new version, it thinks that it has the file already. So this asks
+            // again, until the file is here or on its way for a while.
+            if later.is_empty() || tries == 8 {
+                break;
             }
+            waiting = later;
+            waiting.dedup();
+            if let Ok(next) = tokio::time::timeout(AGAIN / 4 * (1 << tries), wanted.recv()).await {
+                let Some(next) = next else { return };
+                waiting.push(next);
+                tries = 0;
+            }
+            tries += 1;
         }
     }
-    tracing::debug!("Finder fetches {asked} files and folders that are kept");
 }
 
-/// Fetches this now. The call of the File Provider for it, `requestDownloadForItem`, only puts it into the same queue
-/// for quiet moments, so this is the one that Finder uses as well. For a folder, it fetches the list.
-async fn download(identifier: &str, name: &str, id: u64) -> Option<Problem> {
+/// Fetches this now, and says whether it is here already. The call of the File Provider for it,
+/// `requestDownloadForItem`, only puts it into the same queue for quiet moments, so this is the one that Finder uses as
+/// well. For a folder, it fetches the list.
+async fn download(identifier: &str, name: &str, item: &Item) -> Result<bool, Problem> {
     let (tell, told) = oneshot::channel();
+    let nobody = || Problem { code: 0, message: "macOS does not answer".to_owned() };
     {
-        let manager = manager(&domain(identifier, name)).ok()?;
-        let number = NSString::from_str(&id.to_string());
+        let manager = manager(&domain(identifier, name)).map_err(|message| Problem { code: 0, message })?;
+        let number = NSString::from_str(&item.id.to_string());
         // SAFETY: the name is a constant.
-        let item = if id == Files::ROOT { unsafe { NSFileProviderRootContainerItemIdentifier } } else { &number };
+        let wanted =
+            if item.id == Files::ROOT { unsafe { NSFileProviderRootContainerItemIdentifier } } else { &number };
         let tell = Mutex::new(Some(tell));
         let block = RcBlock::new(move |url: *mut NSURL, error: *mut NSError| {
             // SAFETY: nothing, or an address that is valid as long as the block runs.
@@ -442,18 +469,35 @@ async fn download(identifier: &str, name: &str, id: u64) -> Option<Problem> {
             }
         });
         // SAFETY: the name is valid, and the block belongs to the system until it was called.
-        unsafe { manager.getUserVisibleURLForItemIdentifier_completionHandler(item, &block) };
+        unsafe { manager.getUserVisibleURLForItemIdentifier_completionHandler(wanted, &block) };
     }
-    let path = match tokio::time::timeout(PATIENCE, told).await.ok()?.ok()? {
-        Ok(path) => path,
-        Err(problem) => return problem,
+    let path = match tokio::time::timeout(PATIENCE, told).await {
+        Ok(Ok(Ok(path))) => path,
+        Ok(Ok(Err(problem))) => return Err(problem.unwrap_or_else(nobody)),
+        _ => return Err(nobody()),
     };
+    let (folder, size, modified) = (item.folder, item.size, item.modified);
     let start = move || {
+        if !folder && is_here(Path::new(&path), size, modified) {
+            return Ok(true);
+        }
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
-        let error = NSFileManager::defaultManager().startDownloadingUbiquitousItemAtURL_error(&url).err()?;
-        Some(Problem { code: error.code(), message: error.localizedDescription().to_string() })
+        match NSFileManager::defaultManager().startDownloadingUbiquitousItemAtURL_error(&url) {
+            Ok(()) => Ok(folder),
+            Err(error) => Err(Problem { code: error.code(), message: error.localizedDescription().to_string() }),
+        }
     };
-    tokio::task::spawn_blocking(start).await.ok()?
+    tokio::task::spawn_blocking(start).await.map_err(|_| nobody())?
+}
+
+/// Whether the Mac has the whole content of this version. Looking at that does not fetch anything.
+fn is_here(path: &Path, size: u64, modified: SystemTime) -> bool {
+    const CLOSE: Duration = Duration::from_secs(2);
+    path.metadata().is_ok_and(|here| {
+        let time = here.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let apart = time.duration_since(modified).unwrap_or_else(|error| error.duration());
+        here.len() == size && apart < CLOSE && here.blocks() * 512 >= size
+    })
 }
 
 /// Finder keeps the name and removes the content. Files that are open stay.
@@ -537,5 +581,20 @@ mod tests {
         // Something else does not get better by itself, and neither does this after a while.
         assert_eq!((ask(3, -2014), asked.get()), (Err(problem(-2014)), 1));
         assert_eq!((ask(100, 4099), asked.get()), (Err(problem(4099)), 9));
+    }
+
+    #[test]
+    fn a_file_is_here_with_the_whole_content_of_the_version() {
+        let path = std::env::temp_dir().join(format!("mountli-here-{}", std::process::id()));
+        fs::write(&path, vec![1; 100_000]).unwrap();
+        let time = path.metadata().unwrap().modified().unwrap();
+        assert!(is_here(&path, 100_000, time + Duration::from_secs(1)));
+        assert!(!is_here(&path, 100_001, time) && !is_here(&path, 100_000, time + Duration::from_secs(5)));
+        // Only the name and the size, as macOS shows a file that nobody has opened yet.
+        fs::File::create(&path).unwrap().set_len(1 << 20).unwrap();
+        let time = path.metadata().unwrap().modified().unwrap();
+        assert!(!is_here(&path, 1 << 20, time));
+        fs::remove_file(&path).unwrap();
+        assert!(!is_here(&path, 1 << 20, time));
     }
 }

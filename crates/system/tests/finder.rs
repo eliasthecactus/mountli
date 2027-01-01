@@ -271,9 +271,19 @@ fn big_files_come_in_parts_and_can_stay() {
     soon("a kept file is here", 30, || blocks(&mac.at(ODD)) > 0);
     mac.files().keep(mac.known("Notes").id, true).unwrap();
     soon("so is what is in a kept folder", 30, || blocks(&mac.at("Notes/Deep.txt")) > 0);
+    // What others do there later comes as well, without anybody looking at it.
+    mac.server.control.write("/Notes/New.txt", vec![1; 50_000]);
+    mac.server.control.write("/Notes/Deep.txt", vec![2; 150_000]);
+    mac.server.control.create_folder("/Notes/More");
+    mac.server.control.write("/Notes/More/Inside.txt", vec![3; 50_000]);
+    let here = |path: &str, size: u64| mac.at(path).metadata().is_ok_and(|now| now.len() == size && now.blocks() > 0);
+    soon("so is a new file in it", 60, || here("Notes/New.txt", 50_000));
+    soon("and a new version", 60, || here("Notes/Deep.txt", 150_000));
+    soon("and a new folder with a file", 60, || here("Notes/More/Inside.txt", 50_000));
     mac.server.control.fall_silent();
     assert!(!fs::read(mac.at(ODD)).unwrap().is_empty());
-    assert_eq!(fs::read(mac.at("Notes/Deep.txt")).unwrap().len(), 100_000);
+    assert!(fs::read(mac.at("Notes/Deep.txt")).unwrap() == vec![2; 150_000]);
+    assert!(fs::read(mac.at("Notes/More/Inside.txt")).unwrap() == vec![3; 50_000]);
     let start = Instant::now();
     let answer = File::open(&film).and_then(|file| file.read_exact_at(&mut piece, 0));
     println!("    without the server: {answer:?} after {:.1} s", start.elapsed().as_secs_f64());

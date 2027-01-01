@@ -233,8 +233,8 @@ fn saving_as_programs_do_is_one_new_version() {
     soon("a file takes the place of another", 20, || windows.there("/Renamed.txt", "two"));
 
     // Word and Notepad++ use ReplaceFile, some with a copy of the old version.
-    fs::write(windows.at("Replaced.tmp"), "two").unwrap();
-    let script = "[IO.File]::Replace($env:NEW, $env:OLD, [NullString]::Value)";
+    let script =
+        "[IO.File]::WriteAllText($env:NEW, 'two'); [IO.File]::Replace($env:NEW, $env:OLD, [NullString]::Value)";
     let output = Command::new("powershell")
         .args(["-NoProfile", "-Command", script])
         .env("NEW", windows.at("Replaced.tmp"))

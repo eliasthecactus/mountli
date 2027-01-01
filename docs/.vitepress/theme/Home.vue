@@ -48,8 +48,9 @@ const promises = [
     </header>
     <main class="in">
       <p class="state">
-        <strong>Mountli is being rebuilt from scratch.</strong> The interface can be tried with made-up locations. Real
-        storage comes next.
+        <strong>Mountli is young, and there is no finished download yet.</strong> Most of it works and is tested, and
+        <a :href="withBase('/guide/features')">this list</a> says what does not. To try it,
+        <a :href="withBase('/guide/try-it')">build it yourself</a>, and use files that you also have somewhere else.
       </p>
       <section class="promises">
         <div v-for="[place, title, text] in promises" :key="title">
@@ -140,6 +141,11 @@ main {
   border-radius: 12px;
   background: var(--vp-c-bg-soft);
   line-height: 1.55;
+}
+.state a {
+  color: var(--vp-c-brand-1);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .promises,
 .doors {

@@ -2,7 +2,7 @@
 
 <Status is="partly">
 
-It is built, and a program can use the folder. The last tests in Finder are still open.
+Works, tested in Finder on macOS 27: open, save, move, delete, keep, and changes without a network. Nobody has used it every day yet, and you have to [build it yourself](/develop/start#on-a-mac).
 
 </Status>
 
@@ -15,7 +15,7 @@ Mountli brings a [File Provider](https://developer.apple.com/documentation/filep
 - **Files are fetched** when a program opens them. If it only needs a part, only that part is fetched.
 - **A save** goes from Finder to Mountli, and from there to the server. Until the server has confirmed it, the file has the sign for an upload.
 - **Space comes back by itself.** macOS removes local copies that are saved and have not been used for a while. **Remove Download** in the menu of a file does it at once.
-- **Keep Downloaded** in the same menu keeps a file or folder on the Mac.
+- **Keep on this device** in Mountli fetches a file or a whole folder at once and keeps it on the Mac. What is new in a kept folder later comes when macOS has a quiet moment, and that can take hours.
 
 ## The first time
 

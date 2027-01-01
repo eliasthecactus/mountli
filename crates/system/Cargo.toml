@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 mountli-engine.workspace = true
+mountli-files.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

@@ -6,6 +6,9 @@
 // UniFFI writes the functions that Swift and Kotlin call, and those are always unsafe. Nothing by hand is.
 #![allow(unsafe_code)]
 
+#[cfg(feature = "device")]
+pub mod device;
+
 use std::{
     fs::OpenOptions,
     io::{Seek, SeekFrom, Write},

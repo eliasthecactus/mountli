@@ -1,5 +1,6 @@
 //! What the engine needs from each system: a way to show folders, and a safe for the key of the vault.
 
+pub mod documents;
 #[cfg(target_os = "linux")]
 mod linux;
 
@@ -57,7 +58,9 @@ pub fn look(data: &Path) -> Result<Engine> {
 fn system() -> Box<dyn System> {
     #[cfg(target_os = "linux")]
     return Box::new(linux::Folders::new());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    return Box::new(documents::DOCUMENTS.clone());
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     Box::new(Nothing)
 }
 

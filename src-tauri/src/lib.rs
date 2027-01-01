@@ -6,6 +6,9 @@ mod desktop;
 use std::{error::Error, path::PathBuf, sync::Arc};
 
 use mountli_engine::Engine;
+// This is how the functions for the documents provider get into the library of the app.
+#[cfg(target_os = "android")]
+use mountli_ffi as _;
 use serde_json::{Value, json};
 use tauri::{App, AppHandle, Manager, RunEvent};
 use tauri_plugin_opener::OpenerExt;

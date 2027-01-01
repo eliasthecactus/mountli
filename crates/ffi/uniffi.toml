@@ -1,0 +1,5 @@
+[bindings.kotlin]
+# On Android, these functions are a part of the library of the app.
+cdylib_name = "mountli_app"
+# Otherwise each call needs something that Android 8 does not have yet, and the process ends.
+java_8_compatible = true

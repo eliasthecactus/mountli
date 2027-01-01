@@ -3306,6 +3306,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "getrandom 0.4.4",
  "http",
  "memmap2",
  "mountli-testserver",
@@ -3316,12 +3317,15 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "suppaftp",
  "tempfile",
  "thiserror 2.0.28",
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3352,11 +3356,13 @@ name = "mountli-testserver"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "httpdate",
  "percent-encoding",
  "serde",
+ "serde_json",
  "sha2",
  "tokio",
 ]

@@ -1,6 +1,8 @@
 //! A WebDAV server for tests. It invents its files, remembers which parts were asked for, and can fall silent, lose an
 //! answer or break off in the middle of a transfer, which is what a real server never does on request.
 
+pub mod accounts;
+mod cloud;
 pub mod content;
 mod files;
 
@@ -51,6 +53,7 @@ pub enum Fault {
 
 pub struct Control {
     files: Mutex<Files>,
+    cloud: Mutex<cloud::Cloud>,
     silent: watch::Sender<bool>,
     faults: Mutex<VecDeque<Fault>>,
     asked: Mutex<Vec<(String, Range<u64>)>>,
@@ -160,6 +163,7 @@ impl TestServer {
     fn with(listen: SocketAddr, files: Files) -> io::Result<Self> {
         let control = Arc::new(Control {
             files: Mutex::new(files),
+            cloud: Mutex::default(),
             silent: watch::Sender::new(false),
             faults: Mutex::default(),
             asked: Mutex::default(),
@@ -168,24 +172,15 @@ impl TestServer {
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
         });
-        let listener = std::net::TcpListener::bind(listen)?;
-        listener.set_nonblocking(true)?;
-        let address = listener.local_addr()?;
         let router = Router::new()
             .route("/control/silent", post(|State(c): State<Arc<Control>>| async move { c.fall_silent() }))
             .route("/control/back", post(|State(c): State<Arc<Control>>| async move { c.come_back() }))
             .route("/control/asked", get(asked))
             .route("/control/sha256", get(sha256))
+            .merge(cloud::router())
             .fallback(serve)
             .with_state(control.clone());
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        std::thread::spawn(move || {
-            runtime.block_on(async {
-                let listener = TcpListener::from_std(listener).expect("a listener of this process");
-                axum::serve(listener, router).await
-            })
-        });
-        Ok(Self { control, address })
+        Ok(Self { control, address: run(listen, router)? })
     }
 
     /// On a free port that only this computer reaches.
@@ -201,6 +196,34 @@ impl TestServer {
     pub fn address(&self) -> String {
         format!("http://{}", self.address)
     }
+}
+
+/// Serves until the process ends.
+fn run(listen: SocketAddr, router: Router) -> io::Result<SocketAddr> {
+    let listener = std::net::TcpListener::bind(listen)?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            let listener = TcpListener::from_std(listener).expect("a listener of this process");
+            axum::serve(listener, router).await
+        })
+    });
+    Ok(address)
+}
+
+/// Different each time. Nobody has to guess it here.
+fn invented() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("invented-{:x}-{}", now.as_nanos(), COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// One value of a form, or of what follows the `?` in an address.
+fn word(form: &str, name: &str) -> String {
+    let value = form.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='));
+    percent_decode_str(&value.unwrap_or_default().replace('+', " ")).decode_utf8_lossy().into_owned()
 }
 
 /// One line for each part of the file that was asked for, for tests outside of this process.
@@ -242,6 +265,9 @@ fn plain(address: &str) -> String {
 async fn serve(State(control): State<Arc<Control>>, request: Request) -> Response {
     control.wait_while_silent().await;
     let path = plain(request.uri().path());
+    if path.starts_with(cloud::FILES) && !control.signed_in(request.headers()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let method = request.method().as_str().to_owned();
     if matches!(method.as_str(), "PUT" | "DELETE" | "MKCOL" | "MOVE" | "COPY") {
         let to = request.headers().get("destination").and_then(|to| to.to_str().ok()).map(plain).unwrap_or_default();

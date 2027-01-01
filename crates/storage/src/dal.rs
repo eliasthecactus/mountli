@@ -1,9 +1,13 @@
 //! Every storage that speaks HTTP, through OpenDAL.
 
-use std::{collections::HashMap, ops::Range, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use opendal::{Buffer, EntryMode, HttpTransporter, Metadata, Operator, services};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Target, beside,
@@ -21,14 +25,19 @@ const PARTS: u64 = 9_000;
 /// For bigger files it is worth asking whether they are welcome before they are sent.
 const WORTH_ASKING: u64 = 1 << 20;
 
-/// The sign for a folder that is still on its way. What it says is where from. It is hidden like everything that is not
-/// finished.
+/// The sign for a folder that is still on its way. It is hidden like everything that is not finished.
 const MOVING: &str = ".mountli-moving";
 /// How often a folder is looked at again because somebody else works in it while it moves.
-const ROUNDS: usize = 20;
+const ROUNDS: usize = 5;
 /// Files that are copied or deleted at the same time.
 const AT_ONCE: usize = 8;
-const SECOND: Duration = Duration::from_secs(1);
+
+/// What the sign says: where the folder comes from, and the version and size of every file when it began.
+#[derive(Serialize, Deserialize)]
+struct Moving {
+    from: String,
+    files: HashMap<String, (Option<Mark>, u64)>,
+}
 
 /// How a service tells versions apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +264,16 @@ impl Dal {
     }
 
     pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
-        let about = if folder { self.operator.stat(&as_folder(path)).await? } else { self.operator.stat(path).await? };
+        let asked = if folder { as_folder(path) } else { path.to_owned() };
+        let about = match self.operator.stat(&asked).await.map_err(Error::from) {
+            // Other programs create no folders in such a storage, only files that have a folder in their name.
+            Err(Error::Absent) if folder && self.flat => {
+                let first = self.operator.lister_with(&asked).limit(1).await?.try_next().await?;
+                let folder = |_| Entry { name: name(path).to_owned(), folder, size: 0, modified: None, mark: None };
+                return first.map(folder).ok_or(Error::Absent);
+            }
+            about => about?,
+        };
         if folder != about.is_dir() {
             return Err(Error::Absent);
         }
@@ -438,53 +456,57 @@ impl Dal {
     }
 
     /// Without real folders, every file in it gets a new name. This can take minutes, and it can stop at any point. So a
-    /// sign in the new folder says that it is not complete yet, and only what was copied exactly like this is deleted.
+    /// sign in the new folder says that it is not complete yet. What is deleted in the old folder are only the versions
+    /// that were copied. If somebody else goes on working in there, the old folder stays, with what is new.
     async fn move_all(&self, from: &str, to: &str) -> Result<()> {
         let (old, new, sign) = (as_folder(from), as_folder(to), format!("{to}/{MOVING}"));
-        let begun = match self.operator.read(&sign).await {
-            Ok(text) => text.to_vec() == from.as_bytes(),
-            Err(error) => match Error::from(error) {
-                Error::Absent => false,
-                error => return Err(error),
-            },
+        let begun = match self.operator.read(&sign).await.map_err(Error::from) {
+            Ok(text) => serde_json::from_slice::<Moving>(&text.to_vec()).ok().filter(|begun| begun.from == from),
+            Err(Error::Absent) => None,
+            Err(error) => return Err(error),
         };
         let mut inside = self.everything(&old).await?;
         if inside.is_empty() {
             // Only the last answer was missing.
-            if begun {
+            if begun.is_some() {
                 self.operator.delete(&sign).await?;
             }
             return Err(Error::Absent);
         }
         let mut copied = HashMap::new();
-        if begun {
+        // Two versions, and nobody knows which one is wanted. Both stay where they are.
+        let mut stay = HashSet::new();
+        if let Some(begun) = begun {
             let there = self.everything(&new).await?;
             for (name, entry) in inside.iter().filter(|(_, entry)| !entry.folder) {
-                let Some(copy) = there.get(name) else { continue };
-                // The times may be rounded.
-                let later =
-                    matches!((copy.modified, entry.modified), (Some(copy), Some(entry)) if copy > entry + SECOND);
-                let same =
-                    matches!((&copy.mark, &entry.mark), (Some(copy), Some(entry)) if copy.strong() && copy.same(entry));
-                if !same && (copy.size != entry.size || !later) {
-                    return Err(Error::Exists);
+                let (Some(copy), before) = (there.get(name), begun.files.get(name)) else { continue };
+                let same = copy.mark.as_ref().is_some_and(|mark| mark.strong() && Some(mark) == entry.mark.as_ref());
+                if same || before.is_some_and(|(mark, _)| *mark == entry.mark) {
+                    copied.insert(name.clone(), entry.mark.clone());
+                } else if copy.size != entry.size && before.is_none_or(|(_, size)| copy.size != *size) {
+                    stay.insert(name.clone());
                 }
-                copied.insert(name.clone(), entry.mark.clone());
             }
         } else {
             match self.look(to, true).await {
-                Err(Error::Absent) => drop(self.operator.write(&sign, from.to_owned()).await?),
+                Err(Error::Absent) => {}
                 Ok(_) => return Err(Error::Exists),
                 Err(error) => return Err(error),
             }
+            let files = inside.iter().filter(|(_, entry)| !entry.folder);
+            let files = files.map(|(name, entry)| (name.clone(), (entry.mark.clone(), entry.size))).collect();
+            let text = serde_json::to_vec(&Moving { from: from.to_owned(), files });
+            self.operator.write(&sign, text.map_err(|error| Error::Here(error.to_string()))?).await?;
         }
-        for _ in 0..ROUNDS {
+        for round in 1..=ROUNDS {
             let (folders, files): (Vec<_>, Vec<_>) = inside.into_iter().partition(|(_, entry)| entry.folder);
             for (name, _) in folders {
                 self.operator.create_dir(&format!("{new}{name}")).await?;
             }
-            let missing = files.into_iter().filter(|(name, entry)| copied.get(name) != Some(&entry.mark));
-            let copies: Vec<_> = missing
+            let missing = |name: &String, entry: &Entry| copied.get(name) != Some(&entry.mark) && !stay.contains(name);
+            let copies: Vec<_> = files
+                .into_iter()
+                .filter(|(name, entry)| missing(name, entry))
                 .map(|(name, entry)| {
                     let (operator, from, to) = (self.operator.clone(), format!("{old}{name}"), format!("{new}{name}"));
                     async move {
@@ -498,13 +520,33 @@ impl Dal {
                 .collect();
             copied.extend(stream::iter(copies).buffer_unordered(AT_ONCE).try_collect::<Vec<_>>().await?);
             inside = self.everything(&old).await?;
-            if inside.iter().any(|(name, entry)| !entry.folder && copied.get(name) != Some(&entry.mark)) {
-                // Somebody else works in there.
+            let missing = |name: &String, entry: &Entry| copied.get(name) != Some(&entry.mark) && !stay.contains(name);
+            if round < ROUNDS && inside.iter().any(|(name, entry)| !entry.folder && missing(name, entry)) {
                 continue;
             }
             self.keep_folder(from).await?;
-            let (mut folders, files): (Vec<_>, Vec<_>) = inside.into_iter().partition(|(_, entry)| entry.folder);
-            let files = files.into_iter().map(|(name, entry)| {
+            self.delete_copied(&old, inside, &copied).await?;
+            inside = self.everything(&old).await?;
+            if inside.keys().all(|name| stay.contains(name)) {
+                break;
+            }
+        }
+        Ok(self.operator.delete(&sign).await?)
+    }
+
+    /// The files of which there is a copy now, and the folders that have nothing else in them.
+    async fn delete_copied(
+        &self,
+        old: &str,
+        inside: HashMap<String, Entry>,
+        copied: &HashMap<String, Option<Mark>>,
+    ) -> Result<()> {
+        let folders = folders(inside.keys().map(String::as_str));
+        let files = inside.into_iter().filter(|(_, entry)| !entry.folder);
+        let (files, others): (Vec<_>, Vec<_>) = files.partition(|(name, entry)| copied.get(name) == Some(&entry.mark));
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|(name, entry)| {
                 let (this, path) = (self.clone(), format!("{old}{name}"));
                 async move {
                     match this.delete_exactly(&path, entry.mark.as_ref()).await {
@@ -513,19 +555,15 @@ impl Dal {
                         Err(error) => Err(error),
                     }
                 }
-            });
-            stream::iter(files.collect::<Vec<_>>()).buffer_unordered(AT_ONCE).try_collect::<()>().await?;
-            // What is deep inside goes first, so that whatever stops this, it can be repeated.
-            folders.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-            for (name, _) in folders {
-                self.operator.delete(&format!("{old}{name}")).await?;
-            }
-            inside = self.everything(&old).await?;
-            if inside.is_empty() {
-                return Ok(self.operator.delete(&sign).await?);
+            })
+            .collect();
+        stream::iter(files).buffer_unordered(AT_ONCE).try_collect::<()>().await?;
+        for folder in folders {
+            if !others.iter().any(|(name, _)| name.starts_with(&folder)) {
+                self.operator.delete(&format!("{old}{folder}")).await?;
             }
         }
-        Err(Error::Changed)
+        Ok(())
     }
 
     /// Only this version. If the server cannot compare, somebody has to look right before.
@@ -583,18 +621,32 @@ impl Dal {
         if self.operator.info().capability().delete_with_recursive() {
             return Ok(self.operator.delete_with(&folder).recursive(true).await?);
         }
-        // The folder itself goes last, so that whatever stops this, it can be repeated.
-        let mut found: Vec<_> = self.operator.list_with(&folder).recursive(true).await?;
-        found.sort_by_key(|entry| std::cmp::Reverse(entry.path().len()));
-        for entry in found {
+        let found = self.operator.list_with(&folder).recursive(true).await?;
+        for entry in found.iter().filter(|entry| !entry.metadata().is_dir()) {
             self.operator.delete(entry.path()).await?;
         }
-        Ok(self.operator.delete(&folder).await?)
+        let paths = found.iter().filter_map(|entry| entry.path().strip_prefix(folder.trim_start_matches('/')));
+        for inside in folders(paths) {
+            self.operator.delete(&format!("{folder}{inside}")).await?;
+        }
+        Ok(())
     }
 
     pub async fn create_folder(&self, folder: &str) -> Result<()> {
         Ok(self.operator.create_dir(&as_folder(folder)).await?)
     }
+}
+
+/// Every folder that these paths go through, and the one that they start in, which is empty. What is deep inside goes
+/// first, so that whatever stops a deletion, it can be repeated. Some storages keep folders that nobody created.
+fn folders<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut folders = BTreeSet::from([String::new()]);
+    for path in paths {
+        folders.extend(path.match_indices('/').map(|(at, _)| path[..=at].to_owned()));
+    }
+    let mut folders: Vec<_> = folders.into_iter().collect();
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
+    folders
 }
 
 async fn send(

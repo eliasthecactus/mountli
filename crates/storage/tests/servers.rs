@@ -248,12 +248,7 @@ async fn folders_move_completely(storage: &Storage, top: &str) {
         }
         saved
     };
-    let (mut moved, saved) = tokio::join!(storage.rename(&from, &to, true), others);
-    for _ in 0..3 {
-        if moved == Err(Error::Changed) {
-            moved = storage.rename(&from, &to, true).await;
-        }
-    }
+    let (moved, saved) = tokio::join!(storage.rename(&from, &to, true), others);
     assert_eq!(moved, Ok(()));
     for name in saved {
         let mut sizes = Vec::new();
@@ -272,17 +267,27 @@ async fn folders_move_completely(storage: &Storage, top: &str) {
         return;
     }
 
-    // The connection broke when one of three files was copied. The next attempt finishes the work.
+    // Other programs create only files there. It is a folder all the same.
     let half = format!("{top}/Half");
-    for name in ["a.txt", "b.txt", "Deep/c.txt"] {
-        put(storage, &format!("{other}/{name}"), Expect::Absent, content(1, 7)).await.unwrap();
-    }
-    put(storage, &format!("{half}/.mountli-moving"), Expect::Absent, other.clone().into()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(2_100)).await;
     put(storage, &format!("{half}/a.txt"), Expect::Absent, content(1, 7)).await.unwrap();
+    assert_eq!(storage.look(&half, true).await.map(|entry| (entry.name, entry.folder)), Ok(("Half".to_owned(), true)));
+    assert_eq!(storage.rename(&other, &half, true).await, Err(Error::Exists));
+
+    // The connection broke when two of four files were copied, and then somebody saved one of them again.
+    let mut files = BTreeMap::new();
+    for (name, size) in [("a.txt", 7), ("b.txt", 7), ("Deep/c.txt", 7), ("d.txt", 7)] {
+        let entry = put(storage, &format!("{other}/{name}"), Expect::Absent, content(1, size)).await.unwrap();
+        files.insert(name, (entry.mark, entry.size));
+    }
+    put(storage, &format!("{half}/d.txt"), Expect::Absent, content(1, 7)).await.unwrap();
+    let old = files["d.txt"].0.clone().unwrap();
+    put(storage, &format!("{other}/d.txt"), Expect::Same(old), content(2, 8)).await.unwrap();
+    let sign = serde_json::json!({ "from": other, "files": files }).to_string();
+    put(storage, &format!("{half}/.mountli-moving"), Expect::Absent, sign.into()).await.unwrap();
     assert_eq!(storage.rename(&other, &half, true).await, Ok(()));
-    assert_eq!(names(storage.list(&half).await.unwrap()), ["Deep", "a.txt", "b.txt"]);
+    assert_eq!(names(storage.list(&half).await.unwrap()), ["Deep", "a.txt", "b.txt", "d.txt"]);
     assert_eq!(names(storage.list(&format!("{half}/Deep")).await.unwrap()), ["c.txt"]);
+    assert_eq!(storage.look(&format!("{half}/d.txt"), false).await.unwrap().size, 8);
     assert_eq!(storage.look(&format!("{half}/.mountli-moving"), false).await, Err(Error::Absent));
     assert_eq!(storage.rename(&other, &half, true).await, Err(Error::Absent));
 }

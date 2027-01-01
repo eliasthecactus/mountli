@@ -556,6 +556,7 @@ impl Shared {
         let mut guard = self.core();
         let core = &mut *guard;
         core.uploads.remove(&id);
+        core.untidy = true;
         core.end(std::slice::from_ref(place));
         let row = match core.db.get(id) {
             Ok(row) => row,
@@ -971,10 +972,13 @@ pub async fn tidy(shared: Arc<Shared>) {
 
 impl Shared {
     async fn tidy_up(&self) -> Result<()> {
-        let contents: Vec<_> = self.core().contents.values().cloned().collect();
-        if contents.is_empty() {
-            return Ok(());
-        }
+        let contents: Vec<_> = {
+            let mut core = self.core();
+            if !std::mem::take(&mut core.untidy) && core.contents.is_empty() {
+                return Ok(());
+            }
+            core.contents.values().cloned().collect()
+        };
         for content in &contents {
             self.write_news(content).await?;
         }

@@ -262,6 +262,8 @@ struct Core {
     agreed: usize,
     asked: usize,
     space: Option<(Instant, Option<Space>)>,
+    /// Something has happened that may allow local copies to go, although nobody has a file open.
+    untidy: bool,
 }
 
 /// An open file. Closes itself.
@@ -319,6 +321,7 @@ impl Files {
             agreed: 0,
             asked: 0,
             space: None,
+            untidy: true,
         };
         core.recover(dir)?;
         let shared = Arc::new(Shared {
@@ -773,7 +776,11 @@ impl Files {
 
     /// Keeps a file, or everything in a folder, on this device.
     pub fn keep(&self, id: u64, keep: bool) -> Result<()> {
-        self.shared.core().db.set_kept(id as i64, keep)?;
+        {
+            let mut core = self.shared.core();
+            core.db.set_kept(id as i64, keep)?;
+            core.untidy |= !keep;
+        }
         self.shared.keep.notify_one();
         self.shared.announce(Change::Status);
         Ok(())

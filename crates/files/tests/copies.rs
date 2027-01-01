@@ -14,7 +14,7 @@ use common::{Device, device_with, on_server, quick, texts};
 use mountli_files::{Files, Item, Options, State};
 use mountli_storage::Error;
 use mountli_testserver::{
-    TestServer,
+    Fault, TestServer,
     content::{self, BIG, BIG_SIZE},
 };
 use tempfile::TempDir;
@@ -89,6 +89,22 @@ async fn whole_files_go_in_and_out() {
     files.remove(plans.id, true).unwrap();
     device.finish().await;
     assert_eq!(on_server(&server), []);
+}
+
+/// Tidying up happens every two seconds, and nothing can go while it is on its way.
+#[tokio::test]
+async fn a_copy_goes_although_its_upload_took_long() {
+    let (server, desk) = (TestServer::empty().unwrap(), Desk::new());
+    let device = device_with(&server, false, options());
+    server.control.fail([Fault::Busy(Duration::from_secs(5))]);
+    let letter = device.files.add(Files::ROOT, "Letter.txt", &desk.file("one"), time(0)).await.unwrap();
+    assert_eq!(desk.read(&device.files, &letter).await, "one");
+    device.finish().await;
+    let start = Instant::now();
+    while device.files.status().unwrap().here != 0 {
+        assert!(start.elapsed() < Duration::from_secs(8), "the copy is still here{}", device.rows());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]

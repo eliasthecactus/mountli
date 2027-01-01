@@ -47,7 +47,6 @@ mountli-fuse.workspace = true
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 mountli-testserver.workspace = true
 serde_json.workspace = true
-tempfile = "3"
 
 [lints]
 workspace = true

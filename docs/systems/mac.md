@@ -21,8 +21,11 @@ Mountli brings a [File Provider](https://developer.apple.com/documentation/filep
 
 macOS shows the files of a location only after you have allowed it. Until then the folder exists, but nothing in it can be opened. Mountli cannot do this for you:
 
-1. Open **System Settings**, then **General**, then **Login Items & Extensions**.
-2. Press the **ⓘ** next to **File Providers**, and switch **Mountli** on.
+1. Add your first location in Mountli. Before that, macOS says “0 extensions installed” and has no switch for it.
+2. Open **System Settings**, then **General**, then **Login Items & Extensions**.
+3. Press the **ⓘ** next to **Mountli**, and switch **File Provider** on.
+
+If System Settings was open already, quit it first. Otherwise, it can show an old list.
 
 A program that looks into the folder for the first time, such as Terminal, needs your permission as well. macOS asks by itself.
 

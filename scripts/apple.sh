@@ -107,8 +107,8 @@ if [ "$1" = test ]; then
   # Otherwise, macOS only knows an app that somebody has opened in Finder.
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted "$app"
   # The tests do not touch the keychain of the person who runs them.
-  MOUNTLI_KEY_FILE=$(mktemp -d)/key
-  export MOUNTLI_KEY_FILE
+  export MOUNTLI_KEY_FILE="${TMPDIR:-/tmp}/mountli-finder-test/key"
+  mkdir -p "$(dirname "$MOUNTLI_KEY_FILE")"
   exec "$app/Contents/MacOS/finder-test" --ignored --nocapture --test-threads=1 "${@:2}"
 fi
 echo "$app"

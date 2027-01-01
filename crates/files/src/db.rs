@@ -80,13 +80,18 @@ const STEPS: &[&str] = &[
     "
     CREATE INDEX item_elsewhere ON item (id) WHERE parent IS NOT above OR (parent IS NOT NULL AND called IS NOT name);
 ",
+    "
+    -- The last edition that did not come from the copy that the system keeps itself. All later ones did.
+    ALTER TABLE item ADD COLUMN outside INTEGER NOT NULL DEFAULT 0;
+    UPDATE item SET outside = edition;
+",
 ];
 
 /// New, moved or deleted here, and the server does not know it yet. In the words of the index, so that it is used.
 const ELSEWHERE: &str = "(parent IS NOT above OR (parent IS NOT NULL AND called IS NOT name))";
 
 const COLUMNS: &str = "id, parent, name, above, called, folder, size, modified, mark, version, sent, store, blocks, \
-                       here, kept, listed, problem, safe, edition, leaves";
+                       here, kept, listed, problem, safe, edition, leaves, outside";
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -110,6 +115,7 @@ pub struct Row {
     pub problem: Option<String>,
     pub safe: i64,
     pub edition: i64,
+    pub outside: i64,
 }
 
 impl Row {
@@ -134,6 +140,7 @@ impl Row {
             problem: row.get(16)?,
             safe: row.get(17)?,
             edition: row.get(18)?,
+            outside: row.get(20)?,
             leaves: row.get(19)?,
         })
     }
@@ -373,7 +380,7 @@ impl Db {
     pub fn adopt(&self, id: i64, entry: &Entry) -> Result<()> {
         self.run(
             "UPDATE item SET size = :size, modified = :modified, mark = :mark, sent = version, edition = edition + 1,
-                store = 0, blocks = NULL, here = 0, problem = NULL WHERE id = :id",
+                outside = edition + 1, store = 0, blocks = NULL, here = 0, problem = NULL WHERE id = :id",
             named_params! {
                 ":id": id,
                 ":size": entry.size,
@@ -384,12 +391,12 @@ impl Db {
         Ok(())
     }
 
-    /// A program is about to change the content.
-    pub fn set_changed(&self, id: i64, store: i64) -> Result<()> {
+    /// A program is about to change the content. `outside` says that the copy of the system does not have it.
+    pub fn set_changed(&self, id: i64, store: i64, outside: bool) -> Result<()> {
         self.run(
-            "UPDATE item SET version = version + 1, edition = edition + 1, store = ?2, blocks = x'', problem = NULL
-                WHERE id = ?1",
-            params![id, store],
+            "UPDATE item SET version = version + 1, edition = edition + 1, store = ?2, blocks = x'', problem = NULL,
+                outside = iif(?3, edition + 1, outside) WHERE id = ?1",
+            params![id, store, outside],
         )?;
         Ok(())
     }

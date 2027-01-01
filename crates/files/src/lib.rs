@@ -118,6 +118,8 @@ pub enum Change {
     Content { id: u64 },
     /// Nobody needs this file or folder on this device any more. For systems with copies of their own.
     Free { id: u64 },
+    /// Somebody wants to have this file or folder on this device, now. For systems with copies of their own.
+    Keep { id: u64 },
     /// Worth asking for the status again.
     Status,
 }
@@ -564,10 +566,12 @@ impl Files {
     /// Replaces the whole content with that of another file on this device. `edition` is the one that was changed. If
     /// there is a newer one by now, both are kept.
     pub async fn take(&self, id: u64, edition: u64, from: &Path, modified: SystemTime) -> Result<Item> {
-        self.take_if(id, edition, from, modified, || true).await
+        self.replace(id, edition, from, modified, || true, true).await
     }
 
-    /// The same for a file that somebody may still write into, see [`Files::add_if`].
+    /// The same for the copy that the system keeps itself, and that somebody may still write into, see
+    /// [`Files::add_if`]. If Mountli was ended before it could tell the system about a new edition, the system still
+    /// names an old one. That is no conflict, as long as everything since then came from the same copy.
     pub async fn take_if(
         &self,
         id: u64,
@@ -575,6 +579,18 @@ impl Files {
         from: &Path,
         modified: SystemTime,
         same: impl FnOnce() -> bool,
+    ) -> Result<Item> {
+        self.replace(id, edition, from, modified, same, false).await
+    }
+
+    async fn replace(
+        &self,
+        id: u64,
+        edition: u64,
+        from: &Path,
+        modified: SystemTime,
+        same: impl FnOnce() -> bool,
+        outside: bool,
     ) -> Result<Item> {
         self.shared.may_change()?;
         let id = id as i64;
@@ -591,11 +607,12 @@ impl Files {
             };
             // All at once, because after a crash in the middle nobody would know whether the content is complete.
             let taken = core.db.change(|db| {
-                if !row.changed() && (edition as i64) < row.edition && row.mark.is_some() {
+                let known = if outside { row.edition } else { row.outside };
+                if !row.changed() && (edition as i64) < known && row.mark.is_some() {
                     // No server has this version, so the upload finds out that there are two.
                     db.set_mark(id, Some(&mountli_storage::Mark::from("outdated".to_owned())))?;
                 }
-                db.set_changed(id, store)?;
+                db.set_changed(id, store, outside)?;
                 db.set_about(id, size, millis(modified))?;
                 db.set_safe(id, db.get(id)?.version)
             });
@@ -783,6 +800,9 @@ impl Files {
         }
         self.shared.keep.notify_one();
         self.shared.announce(Change::Status);
+        if keep {
+            self.shared.announce(Change::Keep { id });
+        }
         Ok(())
     }
 
@@ -1515,7 +1535,7 @@ impl Core {
     /// Writes down that the content here is not the one of the server any more, before that is so.
     fn start_change(&mut self, shared: &Shared, id: i64, store: Option<i64>) -> Result<Arc<Content>> {
         let old = self.db.get(id)?;
-        self.db.set_changed(id, store.unwrap_or(old.store))?;
+        self.db.set_changed(id, store.unwrap_or(old.store), true)?;
         if let Some(store) = store {
             let size = fs::metadata(shared.content_path(store)).map_err(here)?.len();
             self.db.set_about(id, size, old.modified)?;

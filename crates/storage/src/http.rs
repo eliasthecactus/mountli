@@ -31,7 +31,7 @@ pub struct Transport {
     tokens: Option<Arc<Tokens>>,
 }
 
-/// What belongs to one single upload.
+/// What belongs to one single upload or move.
 #[derive(Default)]
 pub struct Extra {
     pub progress: Progress,
@@ -39,6 +39,8 @@ pub struct Extra {
     pub modified: Option<SystemTime>,
     /// For WebDAV: the new file may only take the place of a file with this mark.
     pub only_if: Option<String>,
+    /// For WebDAV: a folder moves, and some servers only know one by the slash at the end of its address.
+    pub folder: bool,
 }
 
 fn client() -> reqwest::ClientBuilder {
@@ -112,6 +114,13 @@ impl Transport {
             request.headers.insert(HeaderName::from_static("x-oc-mtime"), time.as_secs().into());
         }
         if request.method.as_str() == "MOVE"
+            && extra.folder
+            && let Some(target) = request.headers.get("destination").and_then(|target| target.to_str().ok())
+            && let Ok(value) = HeaderValue::from_str(&format!("{}/", target.trim_end_matches('/')))
+        {
+            request.headers.insert(HeaderName::from_static("destination"), value);
+        }
+        if request.method.as_str() == "MOVE"
             && let Some(mark) = &extra.only_if
             && let Some(target) = request.headers.get("destination").and_then(|target| target.to_str().ok())
             && let Ok(value) = HeaderValue::from_str(&format!("<{target}> ([{mark}])"))
@@ -167,8 +176,11 @@ impl HttpTransport for Transport {
     async fn fetch(&self, request: Request<Buffer>) -> Result<Response<HttpBody>> {
         let (mut parts, body) = request.into_parts();
         self.headers(&mut parts);
-        let url = reqwest::Url::parse(&parts.uri.to_string())
+        let mut url = reqwest::Url::parse(&parts.uri.to_string())
             .map_err(|_| Error::new(ErrorKind::ConfigInvalid, "this is not an address"))?;
+        if parts.method.as_str() == "MOVE" && self.upload.as_ref().is_some_and(|extra| extra.folder) {
+            url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
+        }
         let Some(tokens) = &self.tokens else { return self.send(parts, url, body).await };
         let url = tokens.aim(url);
         // Some addresses carry their permission in themselves, and a key would be wrong there.

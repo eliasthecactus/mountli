@@ -119,6 +119,16 @@ impl Target {
         }
     }
 
+    /// Whether what was deleted there can come back. In an encrypted folder, the server only knows names that say nothing.
+    pub fn has_trash(&self) -> bool {
+        let keeps = match self.provider {
+            Provider::Dropbox | Provider::GoogleDrive => true,
+            Provider::WebDav => self.get("address").contains(crate::versions::FILES),
+            _ => false,
+        };
+        keeps && self.get(VAULT).is_empty()
+    }
+
     /// What a person recognises the location by. Never contains a login.
     pub fn address(&self) -> String {
         let plain = |address: &str| {

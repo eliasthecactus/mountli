@@ -26,6 +26,7 @@ mod sftp;
 mod smb;
 mod speed;
 mod target;
+mod trash;
 mod upload;
 mod vault;
 mod versions;
@@ -53,6 +54,7 @@ pub use oauth::Access;
 pub use reader::Reader;
 pub use speed::Speed;
 pub use target::{Provider, Secrets, Target};
+pub use trash::{Trash, Trashed};
 pub use upload::{Progress, Source};
 pub use versions::Version;
 pub use watch::{Heard, Watch};
@@ -70,6 +72,8 @@ const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 /// The start of a name for something that left its place for a moment, for example while two files swap their names.
 /// Unlike an unfinished file, it is the only copy, so nobody ever cleans it up.
 pub const AWAY: &str = ".mountli-away-";
+/// Most servers take names of up to 255 bytes, and a Nextcloud adds the time of the deletion.
+const LONG: usize = 240;
 /// Whoever moved it away does not come back. After this time everybody sees it again.
 const LOST: Duration = Duration::from_secs(60 * 60);
 
@@ -435,6 +439,36 @@ impl Storage {
         Ok(self.slowed(pieces?))
     }
 
+    /// What was deleted in this location and can come back, the newest first.
+    pub async fn trash(&self) -> Result<Trash> {
+        self.rested()?;
+        let answer = match self.service.as_ref() {
+            Service::Dal(service) => service.trash().await,
+            _ => Err(Error::NoTrash),
+        };
+        self.remember(answer)
+    }
+
+    /// Puts something from the trash back to where it was, and answers with the path that it has now. Never replaces
+    /// anything.
+    pub async fn recover(&self, id: &str) -> Result<String> {
+        self.rested()?;
+        let answer = match self.service.as_ref() {
+            Service::Dal(service) => service.recover(id).await,
+            _ => Err(Error::NoTrash),
+        };
+        self.remember(answer)
+    }
+
+    /// A name for something that has to leave its place for a moment. A folder that is deleted ends up in the trash of
+    /// the server with this name, so there it says what people know it by.
+    pub fn away(&self, name: &str) -> String {
+        match self.service.as_ref() {
+            Service::Dal(service) if service.throws_away() => away_from(name),
+            _ => away(),
+        }
+    }
+
     /// The same for somebody who knows the size of the file.
     async fn part(&self, file: &str, range: Range<u64>, mark: Option<&Mark>, size: Option<u64>) -> Result<Pieces> {
         let pieces = match self.service.as_ref() {
@@ -503,10 +537,46 @@ pub fn away() -> String {
     format!("{AWAY}{}", unique())
 }
 
+/// The same with the old name at the end, if there is room for it.
+fn away_from(name: &str) -> String {
+    let away = away();
+    if away.len() + name.len() < LONG { format!("{away}-{name}") } else { away }
+}
+
 /// How long ago Mountli chose this name. The time of the file itself says something else: when a person changed it.
 fn age(name: &str) -> Option<Duration> {
-    let name = name.strip_prefix(AWAY).or_else(|| name.strip_prefix(UNFINISHED))?;
-    let [time, _, _] = name.split('-').collect::<Vec<_>>().try_into().ok()?;
+    // Only the one that left its place may have its old name at the end.
+    let (name, most) = match name.strip_prefix(AWAY) {
+        Some(name) => (name, 4),
+        None => (name.strip_prefix(UNFINISHED)?, 3),
+    };
+    let parts: Vec<_> = name.splitn(4, '-').collect();
+    let time = parts.first().filter(|_| (3..=most).contains(&parts.len()))?;
     let time = u64::from_str_radix(time, 16).ok()?;
     (UNIX_EPOCH + Duration::from_nanos(time)).elapsed().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_for_a_moment_says_how_old_it_is() {
+        let young = |name: &str| age(name).is_some_and(|age| age < LOST);
+        for name in [away(), away_from("Trip"), away_from("Trip - 1 - 2"), beside("/Letter.txt")[1..].to_owned()] {
+            assert!(young(&name), "{name}");
+        }
+        // Nobody may take the file of a person for one that is not complete.
+        for other in ["Letter.txt", ".mountli-1-2", ".mountli-1-2-3-4", ".mountli-away-1"] {
+            assert_eq!(age(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_long_name_does_not_get_longer_than_a_server_allows() {
+        let long = "ä".repeat(110);
+        assert!(!away_from(&long).contains('ä'));
+        assert!(away_from(&long[..180]).ends_with("ää"));
+        assert!(away_from(&long[..200]).len() < LONG);
+    }
 }

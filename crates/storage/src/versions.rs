@@ -33,6 +33,16 @@ pub(crate) async fn pieces(reader: opendal::Reader, size: u64) -> Result<Pieces>
     Ok(reader.into_bytes_stream(0..size).await?.map_err(Error::from).boxed())
 }
 
+/// The server, the name of the account, and the rest of the address, if it is the one of a Nextcloud.
+pub(crate) fn account(address: &str) -> Option<(&str, String, &str)> {
+    let (top, rest) = address.split_once(FILES)?;
+    let (account, rest) = rest.split_once('/').unwrap_or((rest, ""));
+    let account = percent_decode_str(account).decode_utf8_lossy().into_owned();
+    // It becomes a part of a path, and has to stay one.
+    let fits = !account.is_empty() && !account.contains('/') && !matches!(account.as_str(), "." | "..");
+    fits.then_some((top, account, rest))
+}
+
 /// A Nextcloud keeps them in a second tree next to the files, below the number of the file.
 #[derive(Clone)]
 pub struct History {
@@ -50,13 +60,7 @@ impl fmt::Debug for History {
 impl History {
     /// Nothing if this is not the address of a Nextcloud.
     pub fn new(address: &str, files: &Properties, user: &str, password: &str) -> Result<Option<Self>> {
-        let Some((top, rest)) = address.split_once(FILES) else { return Ok(None) };
-        let account = rest.split('/').next().unwrap_or_default();
-        let account = percent_decode_str(account).decode_utf8_lossy().into_owned();
-        // It becomes a part of a path, and has to stay one.
-        if account.is_empty() || account.contains('/') || matches!(account.as_str(), "." | "..") {
-            return Ok(None);
-        }
+        let Some((top, account, _)) = account(address) else { return Ok(None) };
         let endpoint = format!("{top}/remote.php/dav");
         let tree = Operator::new(services::Webdav::default().endpoint(&endpoint).username(user).password(password))?;
         let context = tree.base_context().with_http_transport(HttpTransporter::new(way::Transport::new(None)?));

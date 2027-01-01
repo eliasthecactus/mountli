@@ -6,6 +6,7 @@ mod cloud;
 pub mod content;
 pub mod drives;
 mod files;
+mod things;
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -67,6 +68,8 @@ pub enum Fault {
     Refused(u16),
     /// A small server with a lot to do. It takes this long until the change happens.
     Busy(Duration),
+    /// The server says that everything went well, but has done nothing. Only for what should come back from the trash.
+    Nothing,
     /// Nothing unusual. To let some requests pass before the one that fails.
     None,
 }
@@ -85,6 +88,7 @@ pub struct Control {
     locks: Mutex<Option<BTreeMap<String, (String, String)>>>,
     /// What is free and what is used, if the server says it.
     room: Mutex<Option<(u64, u64)>>,
+    instead: Mutex<Option<String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -148,7 +152,17 @@ impl Control {
 
     /// Somebody else deletes a file, or a folder with everything in it.
     pub fn remove(&self, path: &str) {
-        lock(&self.files).remove(path);
+        lock(&self.files).throw_away(path);
+    }
+
+    /// From now on, nothing that is deleted can come back.
+    pub fn turn_trash_off(&self) {
+        lock(&self.files).no_trash = true;
+    }
+
+    /// The next list is another one, whatever it is about.
+    pub fn list_once(&self, answer: &str) {
+        *lock(&self.instead) = Some(answer.to_owned());
     }
 
     pub fn rename(&self, from: &str, to: &str) {
@@ -241,6 +255,7 @@ impl TestServer {
             listed: AtomicUsize::new(0),
             locks: Mutex::default(),
             room: Mutex::default(),
+            instead: Mutex::default(),
         });
         let router = Router::new()
             .route("/control/silent", post(|State(c): State<Arc<Control>>| async move { c.fall_silent() }))
@@ -335,7 +350,7 @@ fn plain(address: &str) -> String {
 async fn serve(State(control): State<Arc<Control>>, request: Request) -> Response {
     control.wait_while_silent().await;
     let path = plain(request.uri().path());
-    if path.starts_with(cloud::FILES) && !control.signed_in(request.headers()) {
+    if (path.starts_with(cloud::FILES) || path.starts_with(cloud::TRASH)) && !control.signed_in(request.headers()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let method = request.method().as_str().to_owned();
@@ -343,7 +358,8 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
         let to = request.headers().get("destination").and_then(|to| to.to_str().ok()).unwrap_or_default();
         // Apache knows a folder only by the slash at the end, in both addresses.
         let slashes = request.uri().path().ends_with('/') && to.ends_with('/');
-        if method == "MOVE" && !slashes && matches!(lock(&control.files).get(&path), Some(None)) {
+        let old = path.starts_with(files::TRASH);
+        if method == "MOVE" && !slashes && !old && matches!(lock(&control.files).get(&path), Some(None)) {
             return StatusCode::MOVED_PERMANENTLY.into_response();
         }
         let to = plain(to);
@@ -391,12 +407,13 @@ async fn hold(control: &Control, method: &str, path: String, request: Request) -
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
     let wish = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap_or_default();
     let wish = String::from_utf8_lossy(&wish).into_owned();
-    let mut locks = lock(&control.locks);
-    let Some(locks) = locks.as_mut() else { return StatusCode::METHOD_NOT_ALLOWED.into_response() };
+    let mut guard = lock(&control.locks);
+    let Some(locks) = guard.as_mut() else { return StatusCode::METHOD_NOT_ALLOWED.into_response() };
     let known = locks.get(&path).map(|(_, secret)| secret.clone());
     match (method, known) {
         ("UNLOCK", Some(secret)) if text("lock-token").contains(&secret) => {
             locks.remove(&path);
+            drop(guard);
             lock(&control.files).touch(&path);
             StatusCode::NO_CONTENT.into_response()
         }
@@ -404,8 +421,9 @@ async fn hold(control: &Control, method: &str, path: String, request: Request) -
         ("LOCK", None) if !wish.is_empty() => {
             let who = wish.split_once("owner>").and_then(|(_, rest)| rest.split_once('<')).map_or("", |(who, _)| who);
             let secret = format!("opaquelocktoken:{}", password());
+            locks.insert(path.clone(), (who.to_owned(), secret.clone()));
+            drop(guard);
             lock(&control.files).touch(&path);
-            locks.insert(path, (who.to_owned(), secret.clone()));
             [("lock-token", format!("<{secret}>"))].into_response()
         }
         ("LOCK", Some(_)) => StatusCode::LOCKED.into_response(),
@@ -477,8 +495,15 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
             if !exists {
                 return StatusCode::NOT_FOUND.into_response();
             }
-            files.remove(&path);
+            files.throw_away(&path);
             StatusCode::NO_CONTENT
+        }
+        "MOVE" if files.old(&path).is_some() => {
+            // A real one says the same, whether it has worked or not.
+            if fault != Fault::Nothing {
+                files.restore(&path);
+            }
+            StatusCode::CREATED
         }
         _ => {
             let Some(target) = text("destination") else { return StatusCode::BAD_REQUEST.into_response() };
@@ -522,23 +547,36 @@ fn list(control: &Control, path: &str, node: &Node, deep: bool) -> Response {
         r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">"#,
     );
     let locks = lock(&control.locks).clone().unwrap_or_default();
+    let files = lock(&control.files);
     // Like in a Nextcloud, something new inside a folder changes the mark of the folder.
-    let mark = (!deep && node.is_none()).then(|| lock(&control.files).changes());
-    describe(&mut xml, path, node, (mark, *lock(&control.room)), locks.get(path));
+    let mark = (!deep && node.is_none()).then(|| files.changes());
+    describe(&mut xml, &files, (path, node), (mark, *lock(&control.room)), locks.get(path));
     if deep && node.is_none() {
         control.listed.fetch_add(1, Ordering::Relaxed);
-        for (path, node) in lock(&control.files).children(path) {
-            describe(&mut xml, path, node, (None, None), locks.get(path));
+        for (path, node) in files.children(path) {
+            describe(&mut xml, &files, (path, node), (None, None), locks.get(path));
         }
     }
     xml.push_str("</D:multistatus>");
+    let xml = lock(&control.instead).take().unwrap_or(xml);
     (StatusCode::MULTI_STATUS, [(header::CONTENT_TYPE, "application/xml; charset=utf-8")], xml).into_response()
+}
+
+/// A Nextcloud writes every letter that is not a plain one as a number.
+fn spelled(text: &str) -> String {
+    let letter = |letter: char| match letter {
+        '&' => "&amp;".to_owned(),
+        '<' => "&lt;".to_owned(),
+        letter if letter.is_ascii() => letter.to_string(),
+        letter => format!("&#x{:X};", u32::from(letter)),
+    };
+    text.chars().map(letter).collect()
 }
 
 fn describe(
     xml: &mut String,
-    path: &str,
-    node: &Node,
+    files: &Files,
+    (path, node): (&str, &Node),
     (mark, room): (Option<u64>, Option<(u64, u64)>),
     lock: Option<&(String, String)>,
 ) {
@@ -551,13 +589,24 @@ fn describe(
         }
         Some(file) => format!(
             "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength><D:getetag>{}</D:getetag>\
-             <oc:fileid>{}</oc:fileid><nc:upload_time>{}</nc:upload_time>",
+             <nc:upload_time>{}</nc:upload_time>",
             file.size,
             file.mark(),
-            file.number,
             file.uploaded
         ),
     };
+    let number = files.number(path).map_or_else(String::new, |number| format!("<oc:fileid>{number}</oc:fileid>"));
+    let old = files.old(path).map_or_else(String::new, |old| {
+        format!(
+            "<oc:size>{}</oc:size><nc:trashbin-filename>{}</nc:trashbin-filename>\
+             <nc:trashbin-original-location>{}</nc:trashbin-original-location>\
+             <nc:trashbin-deletion-time>{}</nc:trashbin-deletion-time>",
+            files.size(path),
+            spelled(&old.name),
+            spelled(&old.location),
+            old.deleted
+        )
+    });
     let room = room.map_or_else(String::new, |(free, used)| {
         format!(
             "<D:quota-available-bytes>{free}</D:quota-available-bytes><D:quota-used-bytes>{used}</D:quota-used-bytes>"
@@ -572,7 +621,7 @@ fn describe(
     let time = date(node.as_ref().map_or(1_798_718_400, |file| file.modified));
     let _ = write!(
         xml,
-        "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}{room}{lock}\
+        "<D:response><D:href>{address}{end}</D:href><D:propstat><D:prop>{kind}{number}{old}{room}{lock}\
          <D:getlastmodified>{time}</D:getlastmodified></D:prop>\
          <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
     );

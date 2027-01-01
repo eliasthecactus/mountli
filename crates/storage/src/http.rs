@@ -19,9 +19,9 @@ use crate::{PATIENCE, Progress, items, oauth::Tokens};
 const PIECE: usize = 128 * 1024;
 /// A server that has received a big file may need a while to put it into its place, and so does a folder with a lot in it
 /// that moves or goes.
-const DIGESTION: Duration = Duration::from_secs(180);
+pub const DIGESTION: Duration = Duration::from_secs(180);
 /// A small server at home that is busy. Whoever gives up too early says that it is gone, and sends everything again.
-const BUSY: Duration = Duration::from_secs(60);
+pub const BUSY: Duration = Duration::from_secs(60);
 /// Half a minute, and up to one and a half more, because Dropbox spreads its answers.
 const LISTENING: Duration = Duration::from_secs(150);
 /// OpenDAL signs with this where the real key changes every hour, and it is replaced right before a request leaves.

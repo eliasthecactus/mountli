@@ -45,15 +45,20 @@ impl Properties {
         Some(url)
     }
 
-    /// A question or a wish about a file, with the login.
-    pub fn request(&self, method: Method, file: &str) -> Result<reqwest::RequestBuilder> {
+    /// A `/` at the end stands for a folder.
+    pub fn address(&self, file: &str) -> Result<Url> {
         let mut url = self.files.clone();
         extend(&mut url, file)?;
         if file.is_empty() || file.ends_with('/') {
             // Without the slash at the end of a folder, some servers only answer with the address that has it.
             url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
         }
-        Ok(self.to(method, url))
+        Ok(url)
+    }
+
+    /// A question or a wish about a file, with the login.
+    pub fn request(&self, method: Method, file: &str) -> Result<reqwest::RequestBuilder> {
+        Ok(self.to(method, self.address(file)?))
     }
 
     /// Only for addresses of this server.
@@ -71,8 +76,7 @@ impl Properties {
         let question = format!(
             r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns"><d:prop>{wanted}</d:prop></d:propfind>"#
         );
-        let method = Method::from_bytes(b"PROPFIND").map_err(|error| Error::Here(error.to_string()))?;
-        let request = self.request(method, file)?.timeout(PATIENCE).header("Depth", depth);
+        let request = self.request(method("PROPFIND")?, file)?.timeout(PATIENCE).header("Depth", depth);
         Ok(request.header(header::CONTENT_TYPE, "application/xml").body(question))
     }
 
@@ -102,6 +106,11 @@ impl Properties {
     pub async fn space(&self) -> Result<Option<Space>> {
         Ok(space(&self.ask("", "<d:quota-available-bytes/><d:quota-used-bytes/>").await?))
     }
+}
+
+/// One that only WebDAV knows.
+pub fn method(name: &str) -> Result<Method> {
+    Method::from_bytes(name.as_bytes()).map_err(|error| Error::Here(error.to_string()))
 }
 
 /// Without a limit, a Nextcloud answers with a negative number.

@@ -259,6 +259,12 @@ async fn check(server: Server) {
     storage.delete_file(&other, mark.as_ref()).await.unwrap();
     assert_eq!(storage.look(&other, false).await, Err(Error::Absent));
 
+    if name == "Nextcloud" {
+        the_trash_gives_everything_back(&storage, &format!("{top}/Trash & more")).await;
+    } else {
+        assert!(target.has_trash() || storage.trash().await == Err(Error::NoTrash), "{name}");
+    }
+
     // More files than fit into one answer.
     let many = format!("{top}/Many");
     storage.create_folder(&many).await.unwrap();
@@ -342,6 +348,60 @@ async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, n
     }
     storage.delete_file(path, Some(&mark)).await.unwrap();
     assert!(storage.taken(folder).await.unwrap().is_empty(), "{name}");
+}
+
+/// Only a real server shows that the names, the places and the numbers are what Mountli takes them for.
+async fn the_trash_gives_everything_back(storage: &Storage, top: &str) {
+    let (folder, file) = (format!("{top}/Grüsse 100% <1>"), format!("{top}/Plan & {{2}}.txt"));
+    let inside = format!("{folder}/日本語 #1.txt");
+    storage.create_folder(top).await.unwrap();
+    storage.create_folder(&folder).await.unwrap();
+    put(storage, &file, Expect::Absent, content(1, 11)).await.unwrap();
+    put(storage, &inside, Expect::Absent, content(2, 12)).await.unwrap();
+    // Somebody else has a file with the same name somewhere else.
+    storage.create_folder(&format!("{top}/Other")).await.unwrap();
+    put(storage, &format!("{top}/Other/Plan & {{2}}.txt"), Expect::Absent, content(3, 13)).await.unwrap();
+
+    storage.delete_file(&inside, None).await.unwrap();
+    let away = format!("{top}/{}", storage.away("Grüsse 100% <1>"));
+    storage.rename(&folder, &away, true).await.unwrap();
+    storage.delete_folder(&away).await.unwrap();
+    storage.delete_file(&file, None).await.unwrap();
+    let here = async || {
+        let trash = storage.trash().await.unwrap();
+        trash.items.into_iter().filter(|item| item.place.starts_with(top)).collect::<Vec<_>>()
+    };
+    let found = here().await;
+    let mut about: Vec<_> = found.iter().map(|item| (&*item.name, &*item.place, item.folder, item.size)).collect();
+    about.sort();
+    // Before its name changed, this folder had the file that was deleted first.
+    let wanted = [
+        ("Grüsse 100% <1>", top, true, Some(0)),
+        ("Plan & {2}.txt", top, false, Some(11)),
+        ("日本語 #1.txt", folder.as_str(), false, Some(12)),
+    ];
+    assert_eq!(about, wanted);
+    assert!(found.iter().all(|item| item.deleted.unwrap().elapsed().unwrap_or_default() < Duration::from_secs(600)));
+    let id = |name: &str| found.iter().find(|item| item.name == name).unwrap().id.clone();
+
+    // Without its folder it would end up at the top of the account.
+    assert_eq!(storage.recover(&id("日本語 #1.txt")).await, Err(Error::NoFolder));
+    assert_eq!(here().await, found);
+    assert_eq!(storage.recover(&id("Grüsse 100% <1>")).await, Ok(folder.clone()));
+    assert_eq!(storage.recover(&id("日本語 #1.txt")).await, Ok(inside.clone()));
+    put(storage, &file, Expect::Absent, content(4, 14)).await.unwrap();
+    let beside = format!("{top}/Plan & {{2}} (restored).txt");
+    assert_eq!(storage.recover(&id("Plan & {2}.txt")).await, Ok(beside.clone()));
+    for (path, number, size) in [(&inside, 2, 12), (&file, 4, 14), (&beside, 1, 11)] {
+        assert_eq!(
+            storage.open(path, size, None).read(0..size).await.unwrap(),
+            content(number, size as usize),
+            "{path}"
+        );
+    }
+    assert_eq!(here().await, []);
+    assert_eq!(storage.recover(&id("Plan & {2}.txt")).await, Err(Error::Absent));
+    storage.delete_folder(top).await.unwrap();
 }
 
 /// Some storages have no real folders. Then every file moves by itself, which takes a while and can stop halfway.

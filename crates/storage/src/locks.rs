@@ -13,7 +13,7 @@ use std::{
 use http::{HeaderMap, Method, StatusCode, header};
 use quick_xml::{Reader, events::Event};
 
-use crate::{Error, PATIENCE, Result, http as way, properties::Properties};
+use crate::{Error, PATIENCE, Result, http as way, properties::{Properties, method};
 
 /// A lock has to be renewed before this time is over.
 pub const LASTS: Duration = Duration::from_secs(300);
@@ -180,10 +180,6 @@ impl Locks {
             status => Err(Error::Refused(format!("the server answers with {status}"))),
         }
     }
-}
-
-fn method(name: &str) -> Result<Method> {
-    Method::from_bytes(name.as_bytes()).map_err(|error| Error::Here(error.to_string()))
 }
 
 /// Class 2 stands for locks.

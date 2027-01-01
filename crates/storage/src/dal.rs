@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     sync::Arc,
+    time::Duration,
 };
 
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -11,14 +12,15 @@ use opendal::{Buffer, EntryMode, ErrorKind, HttpTransporter, Metadata, Operator,
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
-    cloud,
+    AWAY, Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target,
+    beside, cloud,
     drive::Drive,
     http::{Extra, LATER, Transport, base64},
     locks::Locks,
     oauth::{Access, Tokens},
     onedrive,
     properties::Properties,
+    trash::{self, Bin, Trash},
     versions::{self, History, Version},
     watch::Watch,
 };
@@ -38,6 +40,11 @@ const MOVING: &str = ".mountli-moving";
 const ROUNDS: usize = 5;
 /// Files that are copied or deleted at the same time.
 const AT_ONCE: usize = 8;
+
+/// How many names are tried for a folder that comes back and finds its own one taken.
+const SECOND_NAMES: usize = 20;
+/// How many seconds somebody waits until something that came back can be seen.
+const HIDDEN: usize = 20;
 
 /// What the sign says: where the folder comes from, and the version and size of every file when it began.
 #[derive(Serialize, Deserialize)]
@@ -71,6 +78,7 @@ pub struct Dal {
     locks: Option<Arc<Locks>>,
     /// Only for a Nextcloud.
     history: Option<History>,
+    bin: Option<Bin>,
     /// Only for the three services with a page for the login.
     drive: Option<Drive>,
 }
@@ -89,7 +97,7 @@ impl Dal {
         let mut by = By::Time;
         let mut beside = false;
         let mut flat = false;
-        let (mut properties, mut history, mut locks) = (None, None, None);
+        let (mut properties, mut history, mut locks, mut bin) = (None, None, None, None);
         let operator = match target.provider {
             Provider::WebDav => {
                 let address = target.need("address")?.trim_end_matches('/');
@@ -105,6 +113,7 @@ impl Dal {
                 let about = Properties::new(address, &folder, user, password)?;
                 history = History::new(address, &about, user, password)?;
                 locks = Some(Arc::new(Locks::new(about.clone())));
+                bin = Bin::new(address, &folder, &about)?;
                 properties = Some(about);
                 Operator::new(service)?
             }
@@ -237,6 +246,7 @@ impl Dal {
             properties,
             locks,
             history,
+            bin,
             drive,
         })
     }
@@ -474,6 +484,53 @@ impl Dal {
             (_, Some(drive)) => drive.stream(file, version).await,
             _ => versions::pieces(self.operator.reader_with(file).version(&version.id).await?, version.size).await,
         }
+    }
+
+    /// Whether the server keeps what is deleted. That of OneDrive can only be seen on its website.
+    pub fn throws_away(&self) -> bool {
+        self.bin.is_some() || self.drive.is_some()
+    }
+
+    pub async fn trash(&self) -> Result<Trash> {
+        match (&self.bin, self.dropbox(), self.google()) {
+            (Some(bin), ..) => bin.list().await,
+            (_, Some(dropbox), _) => dropbox.dropbox_trash().await,
+            (.., Some(google)) => google.google_trash().await,
+            _ => Err(Error::NoTrash),
+        }
+    }
+
+    pub async fn recover(&self, id: &str) -> Result<String> {
+        let back = match (&self.bin, self.dropbox(), self.google()) {
+            (Some(bin), ..) => bin.recover(id).await?,
+            (_, Some(dropbox), _) => dropbox.recover_dropbox(id).await?,
+            (.., Some(google)) => google.recover_google(id).await?,
+            _ => return Err(Error::NoTrash),
+        };
+        let path = |name: &str| format!("{}/{name}", back.place.trim_end_matches('/'));
+        if back.name.starts_with(AWAY) {
+            // Nobody sees such a name. If this fails, everybody does after an hour.
+            for count in 0..SECOND_NAMES {
+                let name = if count == 0 { &back.wanted } else { &trash::beside(&back.wanted, back.folder, count) };
+                match self.rename(&path(&back.name), &path(name), back.folder).await {
+                    Ok(()) => return Ok(path(name)),
+                    Err(Error::Exists) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(Error::Exists);
+        }
+        let path = path(&back.name);
+        if self.google().is_some() {
+            // For a quarter of a minute, OpenDAL hides what it has deleted itself.
+            for _ in 0..HIDDEN {
+                if self.look(&path, back.folder).await != Err(Error::Absent) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        Ok(path)
     }
 
     /// A whole file, for somebody who does not know its size.

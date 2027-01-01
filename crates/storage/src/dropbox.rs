@@ -172,7 +172,7 @@ pub fn problem(answer: &[u8]) -> Error {
     let why = answer["error_summary"].as_str().unwrap_or_default();
     let is = |name: &str| why.split('/').any(|part| part.trim_matches('.').ends_with(name));
     // Everything about the pieces of a big file has another beginning.
-    if is("not_found") && why.starts_with("path") {
+    if (is("not_found") || is("not_file")) && why.starts_with("path") {
         Error::Absent
     } else if ["not_found", "incorrect_offset", "closed"].into_iter().any(is) {
         interrupted()
@@ -182,7 +182,7 @@ pub fn problem(answer: &[u8]) -> Error {
         Error::Full
     } else if is("disallowed_name") || is("malformed_path") {
         Error::Refused("this name is not allowed there".to_owned())
-    } else if is("too_many_write_operations") {
+    } else if is("too_many_write_operations") || is("in_progress") {
         Error::Unreachable("the service is busy".to_owned())
     } else {
         Error::Refused("the service does not allow this".to_owned())
@@ -204,12 +204,18 @@ mod tests {
     #[test]
     fn what_dropbox_says_is_understood() {
         let problem = |why: &str| problem(json!({ "error_summary": why }).to_string().as_bytes());
-        assert_eq!(problem("path/not_found/.."), Error::Absent);
+        for absent in ["path/not_found/..", "path/not_file/", "path_lookup/not_found/."] {
+            assert_eq!(problem(absent), Error::Absent, "{absent}");
+        }
         assert_eq!(problem("path/conflict/file/..."), Error::Changed);
         assert_eq!(problem("path/team_folder_insufficient_space/"), Error::Full);
-        for later in
-            ["path/too_many_write_operations/.", "not_found/..", "lookup_failed/not_found/", "lookup_failed/closed/"]
-        {
+        for later in [
+            "path/too_many_write_operations/.",
+            "in_progress/",
+            "not_found/..",
+            "lookup_failed/not_found/",
+            "lookup_failed/closed/",
+        ] {
             assert!(matches!(problem(later), Error::Unreachable(_)), "{later}");
         }
         for other in ["path/disallowed_name/", "path/no_write_permission/", ""] {

@@ -40,6 +40,12 @@ pub enum Error {
     /// Somebody changed the encrypted content without the key, or a part of it is missing.
     #[error("The encrypted content is damaged.")]
     Damaged,
+    /// The server keeps nothing that was deleted, or does not show it.
+    #[error("There is no trash.")]
+    NoTrash,
+    /// What should come back from the trash has no place to go to.
+    #[error("The folder that it was in does not exist any more.")]
+    NoFolder,
     #[error("This device has a problem: {0}")]
     Here(String),
 }
@@ -63,6 +69,8 @@ impl Error {
             Self::NoVault { empty: false } => "vault-missing",
             Self::Vault(_) => "vault-unusable",
             Self::Damaged => "damaged",
+            Self::NoTrash => "no-trash",
+            Self::NoFolder => "no-folder",
             Self::Here(_) => "here",
         }
     }

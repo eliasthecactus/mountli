@@ -22,12 +22,14 @@ use crate::{
 };
 
 pub const ONEDRIVE: &str = "https://graph.microsoft.com/v1.0/me/drive";
-const GOOGLE: &str = "https://www.googleapis.com/drive/v3/files";
+pub const GOOGLE: &str = "https://www.googleapis.com/drive/v3/files";
 const GOOGLE_NEWS: &str = "https://www.googleapis.com/drive/v3/changes";
-const FOLDER: &str = "application/vnd.google-apps.folder";
+pub const FOLDER: &str = "application/vnd.google-apps.folder";
 /// Google starts with the oldest one, so the end of the list matters. It has at most 200 that stay forever, and those
 /// of the last 30 days.
-const PAGES: usize = 20;
+pub const PAGES: usize = 20;
+/// Questions that are asked at the same time.
+pub const AT_ONCE: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct Drive {
@@ -121,14 +123,15 @@ impl Drive {
     /// Google knows files by a number, and a name can be there twice. The one that changed last counts, as everywhere
     /// else.
     pub async fn google_file(&self, file: &str) -> Result<Value> {
-        let names = self.names(file);
+        self.google_item(&self.names(file), false).await
+    }
+
+    pub async fn google_item(&self, names: &[&str], folder: bool) -> Result<Value> {
         let mut found = json!({ "id": "root" });
         for (place, name) in names.iter().enumerate() {
             let id = found["id"].as_str().ok_or_else(nonsense)?;
-            let name = name.replace('\\', r"\\").replace('\'', r"\'");
-            let is = if place + 1 == names.len() { "!=" } else { "=" };
-            let query =
-                format!("name = '{name}' and '{id}' in parents and trashed = false and mimeType {is} '{FOLDER}'");
+            let is = if folder || place + 1 < names.len() { "=" } else { "!=" };
+            let query = format!("{} and mimeType {is} '{FOLDER}'", called(name, id));
             let query = [
                 ("q", query.as_str()),
                 ("orderBy", "modifiedTime desc,createdTime desc"),
@@ -288,7 +291,13 @@ pub fn address(top: &str, names: &[&str], query: &[(&str, &str)]) -> Result<Url>
     Ok(url)
 }
 
-fn list<'a>(answer: &'a Value, name: &str) -> Result<&'a Vec<Value>> {
+/// The question for everything with this name in a folder of Google.
+pub fn called(name: &str, folder: &str) -> String {
+    let name = name.replace('\\', r"\\").replace('\'', r"\'");
+    format!("name = '{name}' and '{folder}' in parents and trashed = false")
+}
+
+pub fn list<'a>(answer: &'a Value, name: &str) -> Result<&'a Vec<Value>> {
     answer[name].as_array().ok_or_else(nonsense)
 }
 

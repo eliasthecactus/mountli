@@ -19,6 +19,7 @@ use crate::{Control, invented, lock, word};
 const USER: &str = "anna@example.ch";
 const ID: &str = "anna";
 pub const FILES: &str = "/remote.php/dav/files/anna";
+pub const TRASH: &str = "/remote.php/dav/trashbin/anna";
 
 #[derive(Default)]
 pub struct Cloud {

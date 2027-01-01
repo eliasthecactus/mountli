@@ -492,6 +492,7 @@ impl Shared {
             // It was changed or deleted in the meantime. The old content was only kept for this upload.
             core.discard(self, id, store);
         }
+        let alive = core.db.alive(id)?;
         match answer {
             Some(Ok(Sent::Done(entry))) => {
                 core.saved.retain(|(known, _)| *known != id);
@@ -507,7 +508,7 @@ impl Shared {
                     db.set_sent(id, version, entry.mark.as_ref())
                 })
             }
-            Some(Ok(Sent::Conflict(entry))) if row.parent.is_some() => {
+            Some(Ok(Sent::Conflict(entry))) if alive => {
                 tracing::info!("a file was changed in two places, both versions are kept");
                 core.db.change(|db| {
                     db.set_there(id, None)?;
@@ -521,7 +522,7 @@ impl Shared {
                 }
                 Ok(())
             }
-            Some(Ok(Sent::Gone)) if row.parent.is_some() => {
+            Some(Ok(Sent::Gone)) if alive => {
                 // Deleted on the server, changed here: the change is worth more. If the folder is gone as well, a look
                 // into it finds out.
                 core.db.change(|db| {
@@ -665,7 +666,8 @@ impl Core {
                 }
                 match self.make_room(&old)? {
                     Some(step) => return Ok(Some(step)),
-                    None => stuck = stuck.or(Some(row).filter(can_leave)),
+                    // If it is already away, it may be inside the one that has its name. Then that one leaves.
+                    None => stuck = stuck.or(Some(row).filter(can_leave)).or(Some(old).filter(can_leave)),
                 }
                 continue;
             }

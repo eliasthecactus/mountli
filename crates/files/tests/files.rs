@@ -619,3 +619,57 @@ async fn a_restart_does_not_forget_what_was_moved_aside() {
     device.finish().await;
     assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Letter.txt", "another letter")]));
 }
+
+#[tokio::test]
+async fn something_moved_aside_can_take_the_name_of_the_folder_it_is_in() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    for name in ["One", "Two"] {
+        server.control.create_folder(&format!("/Work/{name}"));
+        server.control.write(&format!("/Work/{name}/Letter.txt"), name);
+    }
+    let device = device(&server);
+    let files = &device.files;
+    let work = files.at("/Work").await.unwrap().id;
+    let (one, two) = (files.at("/Work/One").await.unwrap().id, files.at("/Work/Two").await.unwrap().id);
+    assert_eq!((files.list(one).await.unwrap().len(), files.list(two).await.unwrap().len()), (1, 1));
+    // They swap their names. One of them gets a hidden one, and the server refuses the next steps.
+    server.control.fail(iter::once(Fault::None).chain(iter::repeat_n(Fault::Refused(503), 1000)));
+    files.rename(one, work, "Three", false).unwrap();
+    files.rename(two, work, "One", false).unwrap();
+    files.rename(one, work, "Two", false).unwrap();
+    while !server.control.history().iter().any(|request| request.ends_with(" 503")) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let all = server.control.all();
+    let parked = if all.contains_key("/Work/One") { two } else { one };
+    files.rename(parked, Files::ROOT, "Out", false).unwrap();
+    files.remove(work, true).unwrap();
+    files.rename(parked, Files::ROOT, "Work", false).unwrap();
+    server.control.fail_no_more();
+    device.finish().await;
+    let name = if parked == one { "One" } else { "Two" };
+    assert_eq!(on_server(&server), texts(&[("/Work/", ""), ("/Work/Letter.txt", name)]));
+}
+
+#[tokio::test]
+async fn a_folder_disappears_on_both_sides_while_a_file_in_it_is_open() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.create_folder("/Work/Deep");
+    server.control.write("/Work/Deep/Letter.txt", "letter");
+    let device = device(&server);
+    assert_eq!(device.read("/Work/Deep/Letter.txt").await.unwrap(), "letter");
+    let letter = device.files.at("/Work/Deep/Letter.txt").await.unwrap().id;
+    let handle = device.files.open_file(letter, true).unwrap();
+    server.control.fail(iter::repeat_n(Fault::Refused(503), 1000));
+    device.remove("/Work").await.unwrap();
+    server.control.remove("/Work");
+    assert!(device.names("/").await.is_empty());
+    device.check();
+    drop(handle);
+    server.control.fail_no_more();
+    device.finish().await;
+    assert_eq!(on_server(&server), []);
+    assert!(device.names("/").await.is_empty());
+}

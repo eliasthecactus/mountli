@@ -103,15 +103,17 @@ impl Device {
     pub fn rows(&self) -> String {
         let db = rusqlite::Connection::open(self.dir.path().join("files.db")).unwrap();
         let mut query = db
-            .prepare("SELECT id, folder, parent, name, above, called, version, sent, mark, size, problem FROM item")
+            .prepare(
+                "SELECT id, folder, parent, name, above, called, version, sent, mark, size, problem, leaves FROM item",
+            )
             .unwrap();
         let rows = query.query_map([], |row| {
             let value = |at| row.get::<_, rusqlite::types::Value>(at).map(|value| format!("{value:?}"));
-            (0..11).map(value).collect::<rusqlite::Result<Vec<_>>>().map(|values| values.join(" "))
+            (0..12).map(value).collect::<rusqlite::Result<Vec<_>>>().map(|values| values.join(" "))
         });
         let rows: Vec<String> =
             rows.unwrap().map(|row| row.unwrap().replace("Text", "").replace("Integer", "")).collect();
-        format!("\nid folder parent name above called version sent mark size problem\n{}", rows.join("\n"))
+        format!("\nid folder parent name above called version sent mark size problem leaves\n{}", rows.join("\n"))
     }
 
     /// Everything is in a folder that exists, here and on the server.

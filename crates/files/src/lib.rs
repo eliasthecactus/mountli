@@ -385,7 +385,7 @@ impl Files {
     pub fn there(&self, id: u64) -> Result<Item> {
         let core = self.shared.core();
         let row = core.db.get(id as i64)?;
-        if row.parent.is_none() && row.id != ROOT { Err(Error::Absent) } else { Ok(core.item(row)) }
+        if core.db.alive(row.id)? { Ok(core.item(row)) } else { Err(Error::Absent) }
     }
 
     /// What is known about a folder, without asking anybody.
@@ -510,7 +510,7 @@ impl Files {
         let item = {
             let mut core = self.shared.core();
             let row = match core.db.get(id) {
-                Ok(row) if !row.folder && row.parent.is_some() => row,
+                Ok(row) if !row.folder && core.db.alive(id)? => row,
                 answer => {
                     core.discard(&self.shared, 0, store);
                     return Err(answer.err().unwrap_or(Error::Absent));
@@ -990,6 +990,9 @@ impl Shared {
         let mut guard = self.core();
         let core = &mut *guard;
         let row = core.db.get(id)?;
+        if !core.db.alive(id)? {
+            return Err(Error::Absent);
+        }
         let old = (row.parent.ok_or(Error::Absent)?, row.name.clone());
         if old == (folder, name.to_owned()) {
             return Ok(());
@@ -1255,6 +1258,7 @@ impl Core {
     fn waiting(&self) -> Result<Vec<Row>> {
         let mut rows = self.db.waiting()?;
         rows.retain(|row| row.there.is_some() || !names::stays_here(&row.name));
+        rows.retain(|row| self.db.alive(row.id).unwrap_or(false));
         Ok(rows)
     }
 
@@ -1281,7 +1285,7 @@ impl Core {
     fn free(&mut self, folder: i64, name: &str) -> Result<()> {
         check(name)?;
         let row = self.db.get(folder)?;
-        if !row.folder || (row.parent.is_none() && row.id != ROOT) {
+        if !row.folder || !self.db.alive(folder)? {
             return Err(Error::Absent);
         }
         if self.db.child(folder, name)?.is_some() { Err(Error::Exists) } else { Ok(()) }

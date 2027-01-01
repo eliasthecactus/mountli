@@ -33,8 +33,8 @@ impl App {
         // A socket needs a short path.
         let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let _inside = runtime.enter();
-        let target = Target::new(Provider::WebDav, &[("address", &server.address()), ("user", "")]);
-        let storage = Storage::new(&target, &Secrets::password("")).unwrap();
+        let target = Target::new(Provider::WebDav, &[("address", &server.address())]);
+        let storage = Storage::new(&target, &Secrets::default()).unwrap();
         let options = Options {
             limit: 0,
             system_keeps: true,

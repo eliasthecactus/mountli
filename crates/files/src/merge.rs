@@ -27,7 +27,7 @@ impl Shared {
         let listed = {
             let core = self.core();
             let row = core.db.get(folder)?;
-            if !row.folder || (row.parent.is_none() && row.id != ROOT) {
+            if !row.folder || !core.db.alive(folder)? {
                 return Err(Error::Absent);
             }
             if !row.on_server() || core.seen.get(&folder).is_some_and(|seen| seen.elapsed() < fresh) {
@@ -146,9 +146,8 @@ impl Core {
 
     fn merge(&mut self, shared: &Shared, folder: i64, entries: &[Entry], clock: u64) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
-        let row = self.db.get(folder)?;
         // Deleted here, but the server still has it. What is new in there stays unknown, so that it is not deleted.
-        let gone = row.parent.is_none() && folder != ROOT;
+        let gone = !self.db.alive(folder)?;
         let known = self.db.children_on_server(folder)?;
         let mut known: HashMap<String, Row> =
             known.into_iter().filter_map(|row| Some((row.there.clone()?.1, row))).collect();
@@ -200,7 +199,7 @@ impl Core {
     /// Somebody else has changed this file.
     fn newer(&self, row: &Row, entry: &Entry, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
         // If it was deleted or changed here as well, the next step for this file notices it.
-        if row.parent.is_some() && !row.changed() && !self.written(row.id) {
+        if self.db.alive(row.id)? && !row.changed() && !self.written(row.id) {
             self.db.adopt(row.id, entry)?;
             old.push(row.clone());
             changes.push(Change::Content { id: row.id as u64 });
@@ -269,7 +268,8 @@ impl Core {
     }
 
     fn vanish_file(&self, row: &Row, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
-        let Some(parent) = row.parent else { return self.db.delete(row.id) };
+        let alive = self.db.alive(row.id)?;
+        let Some(parent) = row.parent.filter(|_| alive) else { return self.db.delete(row.id) };
         if row.changed() || self.written(row.id) {
             // A change is worth more than a deletion. It is sent as a new file.
             self.db.set_there(row.id, None)?;

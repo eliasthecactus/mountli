@@ -257,7 +257,13 @@ impl Db {
         Ok(false)
     }
 
-    /// The same, on the server.
+    /// Whether it still exists here, with every folder above it. What is in a folder that was deleted here keeps its
+    /// place in there until the server has deleted the folder as well.
+    pub fn alive(&self, id: i64) -> Result<bool> {
+        self.inside(id, ROOT)
+    }
+
+    /// The same as `inside`, on the server.
     pub fn inside_on_server(&self, id: i64, folder: i64) -> Result<bool> {
         let mut at = Some(id);
         while let Some(id) = at {
@@ -322,7 +328,13 @@ impl Db {
     pub fn set_there(&self, id: i64, place: Option<(i64, &str)>) -> Result<()> {
         let (above, called) = place.unzip();
         self.run("UPDATE item SET above = ?2, called = ?3 WHERE id = ?1", params![id, above, called])?;
-        Ok(())
+        // Only what is in a deleted folder on the server as well goes together with it. Everything else is deleted on
+        // its own.
+        match self.get(id) {
+            Ok(row) if row.parent.is_some() && row.parent != above && !self.alive(id)? => self.set_place(id, None),
+            Ok(_) | Err(Error::Absent) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn set_leaves(&self, id: i64, name: Option<&str>) -> Result<()> {

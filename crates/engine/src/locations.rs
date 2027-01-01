@@ -126,7 +126,10 @@ impl Running {
     /// Changes that only exist on this device. Without files, nobody can say that there are none.
     pub fn waiting(&self) -> Result<usize> {
         match &self.files {
-            Some(files) => Ok(files.look(true)?.status.waiting_files),
+            Some(files) => {
+                let status = files.look(true)?.status;
+                Ok(status.waiting_changes + status.asked_deletions)
+            }
             None => {
                 Err(Error::System(self.problem.as_ref().map_or_else(String::new, |problem| problem.message.clone())))
             }
@@ -258,14 +261,14 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         location.problem = Some(Problem::from(&Error::from(error.clone())));
     }
     location.unreachable_since = matches!(status.link, Link::Offline(_)).then(|| seconds(status.since));
-    location.waiting = Waiting { files: status.waiting_files as u32, bytes: status.waiting_bytes };
+    location.waiting = Waiting { changes: status.waiting_changes as u32, bytes: status.waiting_bytes };
     location.deletions = status.asked_deletions as u32;
     location.space.used = status.here;
     location.place = if !reachable {
         Place::Unreachable
     } else if !status.conflicts.is_empty() {
         Place::Conflict
-    } else if status.waiting_files > 0 {
+    } else if status.waiting_changes > 0 {
         Place::Sending
     } else if status.here == 0 {
         Place::Server

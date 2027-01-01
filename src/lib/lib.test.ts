@@ -118,7 +118,7 @@ describe("sentences", () => {
     paused: false,
     problem: null,
     place: "sending",
-    waiting: { files: 1, bytes: 5000 },
+    waiting: { changes: 1, bytes: 5000 },
     conflicts: [{ id: 1, mine: "/a (from this device, 1 Jan)", other: "/a", at: 0 }],
     refused: [],
     deletions: 0,
@@ -128,8 +128,8 @@ describe("sentences", () => {
     kept: [],
   };
   it("counts one and many", () => {
-    expect(summary(location)).toBe("1 file on its way");
-    expect(summary({ ...location, waiting: { files: 2, bytes: 0 } })).toBe("2 files on their way");
+    expect(summary(location)).toBe("1 change on its way");
+    expect(summary({ ...location, waiting: { changes: 2, bytes: 0 } })).toBe("2 changes on their way");
     expect(summary({ ...location, place: "conflict" })).toBe("1 file changed in two places");
   });
   it("says what waits when a server is gone", () => {
@@ -137,7 +137,7 @@ describe("sentences", () => {
     expect(detail(gone, 1000)).toBe(
       "Last seen 10 minutes ago. 1 change waits on this device. Mountli tries again by itself.",
     );
-    expect(detail({ ...gone, unreachableSince: null, waiting: { files: 0, bytes: 0 } })).toBe(
+    expect(detail({ ...gone, unreachableSince: null, waiting: { changes: 0, bytes: 0 } })).toBe(
       "Mountli tries again by itself.",
     );
   });

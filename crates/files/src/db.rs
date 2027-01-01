@@ -16,7 +16,8 @@ use crate::content::here;
 pub const ROOT: i64 = 1;
 
 /// Each step brings the database to the next version. A step is never changed after a release.
-const STEPS: &[&str] = &["
+const STEPS: &[&str] = &[
+    "
     CREATE TABLE item (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         -- The place here. Without a parent it was deleted here.
@@ -75,7 +76,14 @@ const STEPS: &[&str] = &["
     CREATE TRIGGER item_gone AFTER DELETE ON item BEGIN
         INSERT OR REPLACE INTO news (item, gone) VALUES (old.id, 1);
     END;
-"];
+",
+    "
+    CREATE INDEX item_elsewhere ON item (id) WHERE parent IS NOT above OR (parent IS NOT NULL AND called IS NOT name);
+",
+];
+
+/// New, moved or deleted here, and the server does not know it yet. In the words of the index, so that it is used.
+const ELSEWHERE: &str = "(parent IS NOT above OR (parent IS NOT NULL AND called IS NOT name))";
 
 const COLUMNS: &str = "id, parent, name, above, called, folder, size, modified, mark, version, sent, store, blocks, \
                        here, kept, listed, problem, safe, edition, leaves";
@@ -506,24 +514,23 @@ impl Db {
 
     /// Folders that the server does not have yet, but the folder above them.
     pub fn new_folders(&self) -> Result<Vec<Row>> {
-        self.rows(
-            "WHERE folder AND above IS NULL AND id != 1
-                AND parent IN (SELECT id FROM item WHERE above IS NOT NULL OR id = 1)",
-            [],
-        )
+        let new = "folder AND above IS NULL AND parent IN (SELECT id FROM item WHERE above IS NOT NULL OR id = 1)";
+        self.rows(&format!("WHERE {ELSEWHERE} AND {new}"), [])
     }
 
     /// Everything that has another place here than on the server.
     pub fn moved(&self) -> Result<Vec<Row>> {
-        self.rows(
-            "WHERE above IS NOT NULL AND (above != parent OR called != name)
-                AND parent IN (SELECT id FROM item WHERE above IS NOT NULL OR id = 1)",
-            [],
-        )
+        let moved = "above IS NOT NULL AND parent IN (SELECT id FROM item WHERE above IS NOT NULL OR id = 1)";
+        self.rows(&format!("WHERE {ELSEWHERE} AND {moved}"), [])
     }
 
     pub fn deleted(&self) -> Result<Vec<Row>> {
-        self.rows("WHERE parent IS NULL AND above IS NOT NULL", [])
+        self.rows(&format!("WHERE {ELSEWHERE} AND parent IS NULL AND above IS NOT NULL"), [])
+    }
+
+    /// Everything that is new, moved or deleted here.
+    pub fn elsewhere(&self) -> Result<Vec<Row>> {
+        self.rows(&format!("WHERE {ELSEWHERE}"), [])
     }
 
     /// Files with content that the server does not have.

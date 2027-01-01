@@ -39,6 +39,7 @@ pub const READ_ONLY: u32 = 0x1;
 const DIRECTORY: u32 = 0x10;
 const REPARSE_POINT: u32 = 0x400;
 
+const ERROR_INVALID_FUNCTION: i32 = 1;
 const ERROR_INVALID_HANDLE: i32 = 6;
 pub const ERROR_SHARING_VIOLATION: i32 = 32;
 pub const ERROR_LOCK_VIOLATION: i32 = 33;
@@ -169,7 +170,12 @@ pub struct Root {
 
 pub fn root(folder: &Path) -> io::Result<Option<Root>> {
     let folder = open(folder, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?;
-    Ok(folder.sync_root_info().map_err(plain)?.map(|info| Root {
+    let info = match folder.sync_root_info().map_err(plain) {
+        // The part of Windows that answers this is only there where cloud programs are.
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_FUNCTION) => None,
+        answer => answer?,
+    };
+    Ok(info.map(|info| Root {
         provider: info.provider_name().to_string_lossy(),
         number: info.file_id(),
         blob: info.blob().to_vec(),

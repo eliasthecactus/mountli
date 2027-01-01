@@ -79,12 +79,18 @@ impl Windows {
 
     fn start(&mut self) {
         let mut program = mountli(self.data.path()).arg("run").stdout(Stdio::piped()).spawn().unwrap();
-        let mut lines = BufReader::new(program.stdout.take().unwrap()).lines().map(|line| line.unwrap());
-        let start = format!("{NAME}: ");
-        let folder = lines.by_ref().find_map(|line| line.strip_prefix(&start).map(PathBuf::from));
+        let lines = BufReader::new(program.stdout.take().unwrap()).lines().map(|line| line.unwrap());
         self.program = Some(program);
-        self.folder = folder.expect("the folder is not there");
-        assert!(lines.any(|line| line.starts_with("1 folders are there")));
+        let start = format!("{NAME}: ");
+        for line in lines {
+            if let Some(folder) = line.strip_prefix(&start) {
+                self.folder = folder.into();
+            } else if line.contains("folders are there") {
+                assert!(line.starts_with("1 "), "{line}");
+                return;
+            }
+        }
+        panic!("the program has ended");
     }
 
     /// Ends the program without giving it a chance to clean up, like a crash.

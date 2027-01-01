@@ -9,7 +9,7 @@ use std::{
 };
 
 use futures_util::{StreamExt, stream};
-use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source, Storage, away};
+use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source, Storage};
 use tokio::sync::Notify;
 
 use crate::{
@@ -789,7 +789,8 @@ impl Core {
     /// It gets a name that nobody is shown. If an answer gets lost, the next attempt uses the same name again and finds
     /// out what has happened.
     fn step_away(&mut self, row: Row, above: i64) -> Result<Step> {
-        let name = row.leaves.clone().unwrap_or_else(away);
+        let called = row.there.as_ref().map_or("", |(_, called)| called);
+        let name = row.leaves.clone().unwrap_or_else(|| self.storage.away(called));
         self.db.set_leaves(row.id, Some(&name))?;
         self.step_to(row, (above, name))
     }

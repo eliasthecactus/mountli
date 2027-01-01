@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::{
-    Abilities, Error, Form, Found, Listing, Location, Overview, Result, Settings, SignIn, Step, VERSION, examples,
+    Abilities, Error, Form, Found, Listing, Location, Overview, Result, Settings, SignIn, Step, Trashed, VERSION,
+    examples,
     locations::{self, Running, Source},
     login::{self, Logins},
     moving::{self, Place},
@@ -199,6 +200,13 @@ impl Engine {
                 return Ok(Value::Null);
             }
             "files.versions" if examples => return Ok(json!(examples::versions())),
+            "files.trash" if examples => return Ok(json!(examples::trash())),
+            "files.recover" if examples => {
+                let item: String = read(call, "item", params)?;
+                let found = examples::trash().items.into_iter().find(|found| found.id == item);
+                let path = |found: Trashed| format!("{}/{}", found.place.trim_end_matches('/'), found.name);
+                return Ok(json!({ "path": found.map(path) }));
+            }
             "files.space" if examples => {
                 return Ok(json!({ "free": 431_000_000_000_u64, "total": 1_000_000_000_000_u64 }));
             }
@@ -311,6 +319,19 @@ impl Engine {
                     return Err(locations::unexpected());
                 };
                 return Ok(json!(space));
+            }
+            "files.trash" => {
+                let Answer::Trash(found) = self.ask(&read::<String>(call, "id", params)?, Wish::Trash)? else {
+                    return Err(locations::unexpected());
+                };
+                return Ok(json!(locations::trash(found)));
+            }
+            "files.recover" => {
+                let wish = Wish::Recover { id: read(call, "item", params.clone())? };
+                let Answer::Recovered(path) = self.ask(&read::<String>(call, "id", params)?, wish)? else {
+                    return Err(locations::unexpected());
+                };
+                return Ok(json!({ "path": path }));
             }
             "files.restore" => {
                 let id: u64 = read(call, "file", params.clone())?;
@@ -747,10 +768,17 @@ mod tests {
     /// `src/lib/types.ts` counts on these names.
     #[test]
     fn the_interface_gets_the_shape_it_knows() {
-        let overview = Engine::with_examples().unwrap().call("overview", Value::Null).unwrap();
+        let engine = Engine::with_examples().unwrap();
+        let overview = engine.call("overview", Value::Null).unwrap();
         let cloud = &overview["locations"][0];
         assert_eq!(cloud["provider"], "webdav");
-        assert_eq!(cloud["readOnly"], false);
+        assert_eq!((&cloud["readOnly"], &cloud["trash"]), (&json!(false), &json!(true)));
+        let trash = engine.call("files.trash", json!({ "id": "cloud" })).unwrap();
+        let (item, more) = (&trash["items"][1], &trash["more"]);
+        assert_eq!((&item["kind"], &item["place"], more), (&json!("folder"), &json!("/Pictures"), &json!(false)));
+        assert!(item["deleted"].is_u64() && item["size"].is_u64(), "{item}");
+        let back = engine.call("files.recover", json!({ "id": "cloud", "item": item["id"] })).unwrap();
+        assert_eq!(back, json!({ "path": "/Pictures/Site visit" }));
         assert_eq!(cloud["waiting"]["changes"], 2);
         let first = json!({ "name": "Offer Meiringen.docx", "kind": "file", "place": "sending", "event": "sending", "percent": 64 });
         assert_eq!(cloud["activity"][0], first);
@@ -1280,6 +1308,46 @@ mod tests {
             assert_eq!(versions().as_array().unwrap().len(), 2, "{provider}");
             let wish = json!({ "id": id, "file": file, "version": "made up" });
             assert_eq!(json!(engine.call("files.restore", wish).unwrap_err())["code"], "absent", "{provider}");
+        }
+    }
+
+    #[test]
+    fn what_was_deleted_comes_back_from_every_service_with_a_trash() {
+        for provider in ["dropbox", "googledrive", "onedrive"] {
+            let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+            let engine = open_with(&accounts, dir.path());
+            let begun = engine.call("login.begin", json!({ "form": service_form(provider) })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            ended(&engine, &begun["login"]);
+            let added = engine.call("location.add", with_login(service_form(provider), &begun["login"])).unwrap();
+            let id = added["locations"][0]["id"].clone();
+            let trash = || engine.call("files.trash", json!({ "id": id }));
+            let recover = |item: &Value| engine.call("files.recover", json!({ "id": id, "item": item }));
+            if provider == "onedrive" {
+                assert_eq!(added["locations"][0]["trash"], false);
+                assert_eq!(json!(trash().unwrap_err())["code"], "no-trash");
+                continue;
+            }
+            assert_eq!(added["locations"][0]["trash"], true, "{provider}");
+
+            for (path, text) in [("/Work/Plan.txt", "Hello"), ("/Work/stays.txt", "x"), ("/stays.txt", "x")] {
+                accounts.put(path, Some(text));
+            }
+            accounts.throw_away("/Work/Plan.txt");
+            let found = trash().unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()));
+            let item = &found["items"][0];
+            assert_eq!((found["items"].as_array().unwrap().len(), &found["more"]), (1, &json!(false)), "{provider}");
+            assert_eq!(item["deleted"].is_null(), provider == "googledrive", "{item}");
+            let about =
+                json!({ "name": item["name"], "kind": item["kind"], "place": item["place"], "size": item["size"] });
+            assert_eq!(about, json!({ "name": "Plan.txt", "kind": "file", "place": "/Work", "size": 5 }), "{provider}");
+
+            let back = recover(&item["id"]);
+            let back = back.unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()));
+            assert_eq!(back, json!({ "path": "/Work/Plan.txt" }), "{provider}");
+            assert_eq!(accounts.there()["/Work/Plan.txt"].as_deref(), Some("Hello"), "{provider}");
+            assert_eq!(trash().unwrap(), json!({ "items": [], "more": false }), "{provider}");
+            assert_eq!(json!(recover(&json!("made up")).unwrap_err())["code"], "absent", "{provider}");
         }
     }
 

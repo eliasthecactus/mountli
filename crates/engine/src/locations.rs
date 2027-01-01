@@ -14,7 +14,7 @@ use tokio::runtime::Handle;
 
 use crate::{
     Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Shared, Space,
-    Version, Waiting,
+    Trash, Trashed, Version, Waiting,
     store::Saved,
     system::{Desk, HandedOver, Order, Setup, Shown, System},
 };
@@ -206,6 +206,18 @@ pub fn version(version: mountli_storage::Version) -> Version {
     Version { id: version.id, size: version.size, modified }
 }
 
+pub fn trash(trash: mountli_storage::Trash) -> Trash {
+    let item = |item: mountli_storage::Trashed| Trashed {
+        kind: kind(&item.name, item.folder),
+        id: item.id,
+        name: item.name,
+        place: item.place,
+        size: item.size,
+        deleted: item.deleted.map(seconds),
+    };
+    Trash { items: trash.items.into_iter().map(item).collect(), more: trash.more }
+}
+
 pub fn entry(item: Item) -> Entry {
     Entry {
         id: item.id,
@@ -231,6 +243,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         never: saved.never.clone(),
         everything: saved.everything,
         versions: saved.target.keeps_versions(),
+        trash: saved.target.has_trash(),
         folder: None,
         paused: saved.paused,
         problem: None,

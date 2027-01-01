@@ -184,6 +184,69 @@ test("an earlier version of a file comes back", async ({ page, address }) => {
   await expect(versions).toHaveCount(0);
 });
 
+test("what was deleted comes back from the trash", async ({ page, address }) => {
+  const send = (method: string, path: string, body?: string) =>
+    fetch(`${new URL(cloud).origin}/remote.php${path}`, { method, body });
+  const top = `/dav/files/carl-${test.info().project.name}`;
+  for (const folder of ["", "/dav", "/dav/files", top, `${top}/Trip`]) await send("MKCOL", folder);
+  await send("PUT", `${top}/Trip/Map.txt`, "the map");
+  await send("PUT", `${top}/Plan.txt`, "the first one");
+  await send("DELETE", `${top}/Trip/Map.txt`);
+  await send("DELETE", `${top}/Trip`);
+  await send("DELETE", `${top}/Plan.txt`);
+  await send("PUT", `${top}/Plan.txt`, "another");
+
+  await page.goto(address);
+  await page.getByRole("link", { name: "Add a location" }).last().click();
+  await page.getByRole("link", { name: "WebDAV" }).click();
+  await page.getByLabel("Address").fill(`${new URL(cloud).origin}/remote.php${top}`);
+  await page.getByLabel("Name", { exact: false }).last().fill("Cloud");
+  await page.getByRole("button", { name: "Connect" }).click();
+  await page.getByRole("button", { name: "Files" }).click();
+  // Without a mouse.
+  const button = page.getByRole("button", { name: "Trash", exact: true });
+  await button.press("Enter");
+  const region = page.getByRole("region", { name: "Trash" });
+  const rows = region.getByRole("list", { name: "Trash" }).getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("Plan.txt");
+  await expect(rows.first()).toContainText("13 bytes");
+  await expect(rows.last()).toContainText("from Trip");
+  await expect(page.getByRole("button", { name: "Back to the files" })).toBeFocused();
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
+
+  // The folder around it has to come first.
+  await rows.getByRole("button", { name: "Restore: Map.txt" }).click();
+  await expect(region.getByRole("alert")).toContainText("Restore that folder first");
+  await rows.getByRole("button", { name: "Restore: Trip" }).click();
+  await expect(region.getByRole("status")).toContainText('"Trip" is back.');
+  await rows.getByRole("button", { name: "Restore: Map.txt" }).click();
+  await expect(region.getByRole("status")).toContainText('"Map.txt" is back in Trip.');
+  await rows.getByRole("button", { name: "Restore: Plan.txt" }).click();
+  await expect(region.getByRole("status")).toContainText('this one came back as "Plan (restored).txt"');
+  await expect(region.getByText("The trash is empty.")).toBeVisible();
+  expect(await (await send("GET", `${top}/Plan.txt`)).text()).toBe("another");
+  expect(await (await send("GET", `${top}/Trip/Map.txt`)).text()).toBe("the map");
+
+  await page.getByRole("button", { name: "Back to the files" }).press("Enter");
+  await expect(button).toBeFocused();
+  const files = page.getByRole("region", { name: "Files" }).getByRole("listitem");
+  await expect(files.filter({ hasText: "Plan (restored).txt" })).toBeVisible();
+  await expect(files.filter({ hasText: "Trip" })).toBeVisible();
+
+  // Whoever may only look sees what is in there, and no way to change it.
+  await send("DELETE", `${top}/Plan.txt`);
+  await page.getByRole("link", { name: "Change" }).click();
+  await page.getByLabel(/^Read only/).check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Files" }).click();
+  await button.click();
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByText("nothing can be restored here")).toBeVisible();
+  await expect(region.getByRole("button", { name: /^Restore/ })).toHaveCount(0);
+});
+
 test("an encrypted folder is created, and opened only with its password", async ({ page, address }) => {
   const fill = async (password: string) => {
     await page.goto(address);

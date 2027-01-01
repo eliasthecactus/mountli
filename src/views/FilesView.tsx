@@ -1,5 +1,5 @@
-import { ChevronRight, Ellipsis, File, Folder, FolderPlus, History, Image, Pin, Upload } from "lucide-react";
-import { type DragEvent, Fragment, useCallback, useEffect, useState } from "react";
+import { ChevronRight, Ellipsis, File, Folder, FolderPlus, History, Image, Pin, Trash2, Upload } from "lucide-react";
+import { type DragEvent, Fragment, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { addressOf, inApp, toProblem } from "../lib/engine";
 import { ago, bytes } from "../lib/format";
 import { lookOf } from "../lib/preview";
@@ -11,6 +11,7 @@ import { TwoDots } from "../ui/TwoDots";
 import { Actions, NameForm } from "./Actions";
 import { Preview } from "./Preview";
 import { Search } from "./Search";
+import { Trash } from "./Trash";
 import { Uploads } from "./Uploads";
 import { Versions } from "./Versions";
 
@@ -28,6 +29,8 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
   const [open, setOpen] = useState<number | null>(null);
   const [shown, setShown] = useState<Entry | null>(null);
   const [moving, setMoving] = useState<Entry | null>(null);
+  const [trash, setTrash] = useState(false);
+  const bin = useRef<HTMLButtonElement>(null);
   const change = !inApp && !location.readOnly;
   const fail = (reason: unknown) => setWrong(toProblem(reason).message);
 
@@ -117,6 +120,14 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
     </ul>
   );
 
+  if (trash) {
+    const leave = async () => {
+      setTrash(false);
+      await look();
+      bin.current?.focus();
+    };
+    return <Trash location={location} onBack={() => void leave()} />;
+  }
   return (
     <section aria-label={text.files.tab}>
       <Search
@@ -131,8 +142,15 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
           setWords("");
         }}
       />
-      {change && listing && !searching && (
-        <Tools location={location.id} folder={listing.folder} ready={arrived} onDone={look} />
+      {!searching && (
+        <Tools
+          location={location.id}
+          folder={change && listing ? listing.folder : null}
+          ready={arrived}
+          bin={bin}
+          onDone={look}
+          onTrash={location.trash ? () => setTrash(true) : null}
+        />
       )}
       {!inApp && <Uploads location={location.id} />}
       {moving && (
@@ -189,10 +207,18 @@ export function FilesView({ location, can }: { location: Location; can: Abilitie
   );
 }
 
-type ToolsProps = { location: string; folder: number; ready: boolean; onDone: () => unknown };
+type ToolsProps = {
+  location: string;
+  /** Nothing if nobody may change anything here. */
+  folder: number | null;
+  ready: boolean;
+  bin: RefObject<HTMLButtonElement | null>;
+  onDone: () => unknown;
+  onTrash: (() => void) | null;
+};
 
-/** Uploading, and a new folder. */
-function Tools({ location, folder, ready, onDone }: ToolsProps) {
+/** Uploading, a new folder, and what was deleted. */
+function Tools({ location, folder, ready, bin, onDone, onTrash }: ToolsProps) {
   const [naming, setNaming] = useState(false);
   const [wrong, setWrong] = useState<string | null>(null);
   const create = async (name: string) => {
@@ -224,23 +250,33 @@ function Tools({ location, folder, ready, onDone }: ToolsProps) {
       </div>
     );
   }
+  if (folder === null && !onTrash) return null;
   return (
     <div className="buttons new">
-      <label aria-disabled={!ready}>
-        <Upload aria-hidden /> {text.uploads.button}
-        <input
-          type="file"
-          multiple
-          disabled={!ready}
-          onChange={(event) => {
-            upload(location, folder, event.target.files ?? []);
-            event.target.value = "";
-          }}
-        />
-      </label>
-      <button type="button" disabled={!ready} onClick={() => setNaming(true)}>
-        <FolderPlus aria-hidden /> {text.files.newFolder}
-      </button>
+      {folder !== null && (
+        <>
+          <label aria-disabled={!ready}>
+            <Upload aria-hidden /> {text.uploads.button}
+            <input
+              type="file"
+              multiple
+              disabled={!ready}
+              onChange={(event) => {
+                upload(location, folder, event.target.files ?? []);
+                event.target.value = "";
+              }}
+            />
+          </label>
+          <button type="button" disabled={!ready} onClick={() => setNaming(true)}>
+            <FolderPlus aria-hidden /> {text.files.newFolder}
+          </button>
+        </>
+      )}
+      {onTrash && (
+        <button ref={bin} type="button" onClick={onTrash}>
+          <Trash2 aria-hidden /> {text.trash.title}
+        </button>
+      )}
     </div>
   );
 }

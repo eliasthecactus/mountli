@@ -130,6 +130,27 @@ pub struct Version {
     pub modified: u64,
 }
 
+/// Something that was deleted on the server and can come back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trashed {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    /// The path of the folder that it was in.
+    pub place: String,
+    pub size: Option<u64>,
+    /// In seconds since 1970. Not every service says it.
+    pub deleted: Option<u64>,
+}
+
+/// The newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trash {
+    pub items: Vec<Trashed>,
+    /// The server has more than this.
+    pub more: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub id: u64,
@@ -150,6 +171,8 @@ pub struct Location {
     pub read_only: bool,
     /// Whether the storage may have earlier versions of a file.
     pub versions: bool,
+    /// Whether what was deleted there can come back.
+    pub trash: bool,
     /// Where the folder is on this device, if there is one.
     pub folder: Option<String>,
     /// Names that are never uploaded.

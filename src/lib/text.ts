@@ -201,6 +201,26 @@ export const text = {
     beginning: "This is only the beginning of the file. Download it to see the rest.",
     unreadable: "The browser cannot show this file.",
   },
+  trash: {
+    title: "Trash",
+    hint: "This was deleted on the server. Restoring puts it back to where it was, and never replaces anything.",
+    readOnly: "This was deleted on the server. This location is read only, so nothing can be restored here.",
+    empty: "The trash is empty.",
+    from: (place: string) => `from ${place}`,
+    more: "The server has more than this. Its own website shows everything.",
+    toFiles: "Back to the files",
+    back: (name: string, place: string) =>
+      place === "/" ? `"${name}" is back.` : `"${name}" is back in ${place.slice(1)}.`,
+    renamed: (name: string, now: string) => `There is another "${name}" now, so this one came back as "${now}".`,
+    problems: {
+      absent: "This is not in the trash any more.",
+      changed: "Somebody else has changed something at the same moment. Look at the list again.",
+      exists: "There is something with this name in the old place. Rename or move that first.",
+      full: "There is not enough room on the server.",
+      "no-folder": "The folder that it was in is gone. Restore that folder first, or create a new one with its name.",
+      "no-trash": 'This server shows no trash. On a Nextcloud, the app "Deleted files" has to be turned on.',
+    } as Record<string, string>,
+  },
   uploads: {
     title: "Uploads",
     button: "Upload",

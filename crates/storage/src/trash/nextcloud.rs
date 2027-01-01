@@ -302,7 +302,8 @@ impl Bin {
 
     async fn put_back(&self, id: &str) -> Result<()> {
         let to = self.address("restore", Some(id))?;
-        let request = self.files.to(method("MOVE")?, self.address("trash", Some(id))?).header("Destination", to.as_str());
+        let request =
+            self.files.to(method("MOVE")?, self.address("trash", Some(id))?).header("Destination", to.as_str());
         // A folder with a lot in it takes its time.
         let answer = request.timeout(DIGESTION).send().await.map_err(lost)?;
         if answer.status().is_success() { Ok(()) } else { Err(refused(answer.status())) }

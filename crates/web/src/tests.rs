@@ -428,6 +428,7 @@ async fn whoever_may_only_look_changes_nothing() {
         ("files.move", json!({ "id": id, "file": page, "name": "b.html" })),
         ("files.remove", json!({ "id": id, "file": page })),
         ("files.keep", json!({ "id": id, "file": page, "keep": true })),
+        ("files.recover", json!({ "id": id, "item": "page.html" })),
         ("location.remove", json!({ "id": id, "force": true })),
         ("settings.set", json!({ "settings": { "theme": "dark" } })),
         ("a.call.of.tomorrow", json!({})),

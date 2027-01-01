@@ -10,6 +10,7 @@ mod listen;
 mod merge;
 mod names;
 mod sync;
+mod trash;
 mod versions;
 mod wish;
 

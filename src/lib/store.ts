@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { type Draft, type Found, read } from "./import";
 import { parse, type Route, toLocation, toLocations } from "./route";
-import type { Form, Hit, Listing, Login, Overview, Problem, Room, Settings, Version } from "./types";
+import type { Form, Hit, Listing, Login, Overview, Problem, Room, Settings, Trash, Version } from "./types";
 
 type Store = {
   overview: Overview | null;
@@ -80,6 +80,9 @@ export const room = (id: string) => call<Room | null>("files.space", { id });
 /** Fails where it was asked for, because the reason is about this one file. */
 export const restore = (id: string, file: number, version: string) =>
   call<Overview>("files.restore", { id, file, version });
+export const trash = (id: string) => call<Trash>("files.trash", { id });
+/** Answers with the path that it has now. */
+export const recover = (id: string, item: string) => call<{ path: string }>("files.recover", { id, item });
 export const createFolder = (id: string, folder: number | null, name: string) =>
   call<Overview>("files.create", { id, folder, name });
 export const move = (id: string, file: number, folder: number | null, name: string) =>

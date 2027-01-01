@@ -3,7 +3,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    Activity, Conflict, Entry, Event, Found, Kept, Kind, Listing, Location, Place, Provider, Space, Version, Waiting,
+    Activity, Conflict, Entry, Event, Found, Kept, Kind, Listing, Location, Place, Provider, Space, Trash, Trashed,
+    Version, Waiting,
 };
 
 const MB: u64 = 1_000_000;
@@ -26,6 +27,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         never: Vec::new(),
         everything: false,
         versions: matches!(provider, Provider::WebDav | Provider::S3),
+        trash: provider == Provider::WebDav,
         folder: None,
         paused: false,
         problem: None,
@@ -136,6 +138,24 @@ pub fn versions() -> Vec<Version> {
     let version =
         |id: &str, size, hours| Version { id: id.to_owned(), size, modified: now.saturating_sub(hours * HOUR) };
     vec![version("3", 82_000, 2), version("2", 79_000, 26), version("1", 41_000, 170)]
+}
+
+pub fn trash() -> Trash {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let item = |id: &str, kind, name: &str, place: &str, size, hours| Trashed {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind,
+        place: place.to_owned(),
+        size: Some(size),
+        deleted: Some(now.saturating_sub(hours * HOUR)),
+    };
+    let items = vec![
+        item("3", Kind::File, "Offer Meiringen (draft).docx", "/", 1_900_000, 1),
+        item("2", Kind::Folder, "Site visit", "/Pictures", 86 * MB, 27),
+        item("1", Kind::File, "Minutes October.pdf", "/Meeting notes", 410_000, 260),
+    ];
+    Trash { items, more: false }
 }
 
 /// What is in every made-up location.

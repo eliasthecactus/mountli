@@ -1077,6 +1077,70 @@ async fn an_earlier_version_comes_back_and_the_last_one_becomes_an_earlier_one()
     assert!(matches!(plain.files.versions(id).await, Err(Error::Refused(_))));
 }
 
+#[tokio::test]
+async fn what_was_deleted_comes_back_and_is_seen_at_once() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["", "/dav", "/dav/files", "/dav/files/bea"] {
+        server.control.create_folder(&format!("/remote.php{folder}"));
+    }
+    let on_server = |path: &str| format!("/remote.php/dav/files/bea/Work{path}");
+    for folder in ["", "/Trip 2026", "/Deep", "/Deep/er"] {
+        server.control.create_folder(&on_server(folder));
+    }
+    for (file, text) in [("/Plan.txt", "first"), ("/Trip 2026/a.txt", "a"), ("/Deep/er/b.txt", "b")] {
+        server.control.write(&on_server(file), text);
+    }
+    let address = format!("{}/remote.php/dav/files/bea", server.address());
+    let target = Target::new(Provider::WebDav, &[("address", &address), ("folder", "Work")]);
+    let connect = |read_only| {
+        // Nobody looks at the server without a reason.
+        let options = Options { fresh: Duration::from_secs(600), read_only, ..quick() };
+        device_on(&server, Storage::new(&target, &Secrets::default()).unwrap(), options)
+    };
+    let (device, other) = (connect(false), connect(true));
+    assert_eq!(device.names("/").await, ["Deep", "Plan.txt", "Trip 2026"]);
+    device.remove("/Trip 2026").await.unwrap();
+    device.remove("/Plan.txt").await.unwrap();
+    device.finish().await;
+    device.write("/Plan.txt", "second").await.unwrap();
+    device.finish().await;
+    server.control.remove(&on_server("/Deep/er/b.txt"));
+    assert_eq!(device.names("/").await, ["Deep", "Plan.txt"]);
+
+    // The folder has the name that people know, and not the one that Mountli gave it for a moment.
+    let trash = device.files.trash().await.unwrap();
+    let mut found: Vec<_> = trash.items.iter().map(|item| (&*item.name, &*item.place, item.folder)).collect();
+    found.sort();
+    assert_eq!(found, [("Plan.txt", "/", false), ("Trip 2026", "/", true), ("b.txt", "/Deep/er", false)]);
+    let id = |name: &str| trash.items.iter().find(|item| item.name == name).unwrap().id.clone();
+
+    // Whoever may only look sees the same, and nothing more.
+    assert_eq!(other.files.trash().await.unwrap(), trash);
+    assert!(matches!(other.files.recover(&id("Plan.txt")).await, Err(Error::Refused(_))));
+    assert_eq!(other.files.trash().await.unwrap(), trash);
+
+    assert_eq!(device.files.recover(&id("Plan.txt")).await.as_deref(), Ok("/Plan (restored).txt"));
+    assert_eq!(device.files.recover(&id("Trip 2026")).await.as_deref(), Ok("/Trip 2026"));
+    assert_eq!(device.names("/").await, ["Deep", "Plan (restored).txt", "Plan.txt", "Trip 2026"]);
+    assert_eq!(device.read("/Plan (restored).txt").await.unwrap(), "first");
+    assert_eq!(device.read("/Plan.txt").await.unwrap(), "second");
+    assert_eq!(device.read("/Trip 2026/a.txt").await.unwrap(), "a");
+    // Nobody has ever opened these folders here.
+    assert_eq!(device.files.recover(&id("b.txt")).await.as_deref(), Ok("/Deep/er/b.txt"));
+    server.control.fall_silent();
+    assert_eq!(device.names("/Deep/er").await, ["b.txt"]);
+    server.control.come_back();
+    assert_eq!(device.files.recover(&id("b.txt")).await, Err(Error::Absent));
+
+    // It is an ordinary folder again, and can go and come back once more.
+    device.remove("/Trip 2026").await.unwrap();
+    device.finish().await;
+    let trash = device.files.trash().await.unwrap();
+    assert_eq!(trash.items.iter().map(|item| &*item.name).collect::<Vec<_>>(), ["Trip 2026"]);
+    assert_eq!(device.files.recover(&trash.items[0].id).await.as_deref(), Ok("/Trip 2026"));
+    assert_eq!(device.read("/Trip 2026/a.txt").await.unwrap(), "a");
+}
+
 /// Most servers create what is missing on the way to a new folder. In an encrypted one, nothing like that is possible.
 #[tokio::test]
 async fn a_new_folder_brings_back_the_one_around_it() {

@@ -50,6 +50,8 @@ export type Location = {
   everything: boolean;
   /** Whether the storage may have earlier versions of a file. */
   versions: boolean;
+  /** Whether what was deleted there can come back. */
+  trash: boolean;
   folder: string | null;
   paused: boolean;
   problem: Problem | null;
@@ -100,6 +102,19 @@ export type Room = { free: number; total: number };
 
 /** An earlier version of a file. */
 export type Version = { id: string; size: number; modified: number };
+
+/** Something that was deleted on the server. `place` is the folder that it was in. Not every service says the rest. */
+export type Trashed = {
+  id: string;
+  name: string;
+  kind: Kind;
+  place: string;
+  size: number | null;
+  deleted: number | null;
+};
+
+/** The newest first. `more`: the server has more than this. */
+export type Trash = { items: Trashed[]; more: boolean };
 
 export type Listing = { folder: number; way: { id: number; name: string }[]; entries: Entry[] };
 

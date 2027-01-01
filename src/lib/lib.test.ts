@@ -126,6 +126,7 @@ describe("sentences", () => {
     never: [],
     everything: false,
     versions: false,
+    trash: false,
     folder: null,
     paused: false,
     problem: null,

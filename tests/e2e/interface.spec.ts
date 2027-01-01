@@ -7,7 +7,7 @@ const isPhone = (page: Page) => (page.viewportSize()?.width ?? 0) < 700;
 test("a computer shows the list and a location, a phone one after the other", async ({ page, address }) => {
   await page.goto(address);
   const list = page.getByRole("region", { name: "Locations" });
-  await expect(list.getByRole("link")).toHaveCount(4);
+  await expect(list.getByRole("listitem")).toHaveCount(4);
   const first = page.getByRole("heading", { name: "Nextcloud" });
   if (isPhone(page)) await expect(first).toBeHidden();
   else await expect(first).toBeVisible();
@@ -15,7 +15,7 @@ test("a computer shows the list and a location, a phone one after the other", as
   await list.getByRole("link", { name: "NAS at home" }).click();
   await expect(page.getByRole("heading", { name: "NAS at home" })).toBeVisible();
   await expect(page.getByText("1 file changed in two places").last()).toBeVisible();
-  await expect(page.getByText("Floor plan.dwg")).toBeVisible();
+  await expect(page.getByText("Floor plan.dwg", { exact: true })).toBeVisible();
 
   if (isPhone(page)) {
     await expect(list).toBeHidden();
@@ -56,7 +56,7 @@ for (const colorScheme of ["light", "dark"] as const) {
   test(`everybody can use it, ${colorScheme}`, async ({ page, address }) => {
     await page.emulateMedia({ colorScheme });
     await page.goto(address);
-    for (const path of ["#/", "#/location/web", "#/settings"]) {
+    for (const path of ["#/", "#/location/web", "#/location/nas", "#/add", "#/add/sftp", "#/settings"]) {
       await page.evaluate((hash) => {
         location.hash = hash;
       }, path);

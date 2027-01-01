@@ -75,6 +75,9 @@ enum Command {
         /// The port to listen on, 0 takes any free one
         #[arg(long, default_value_t = 8717)]
         port: u16,
+        /// Only the interface, for a computer where the folders are of no use
+        #[arg(long)]
+        no_folders: bool,
     },
     /// Show a WebDAV server as a folder
     #[cfg(any(target_os = "linux", windows))]
@@ -109,7 +112,7 @@ impl Data {
         if self.examples {
             return Ok(Engine::with_examples()?);
         }
-        Ok(mountli_desktop::open(&self.dir()?)?)
+        Ok(mountli_system::open(&self.dir()?)?)
     }
 
     /// Only to see how things are, without any folder.
@@ -117,9 +120,7 @@ impl Data {
         if self.examples {
             return self.open();
         }
-        let engine = mountli_desktop::look(&self.dir()?)?;
-        engine.start()?;
-        Ok(engine)
+        Ok(mountli_system::look(&self.dir()?)?)
     }
 
     fn dir(self) -> Result<PathBuf, Box<dyn Error>> {
@@ -148,7 +149,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
-        Command::Serve { data, port } => serve(data.open()?, port),
+        Command::Serve { data, port, no_folders } => serve(if no_folders { data.look()? } else { data.open()? }, port),
         #[cfg(any(target_os = "linux", windows))]
         Command::Mount { data, address, folder, user } => mount(&data.dir()?, &address, &folder, &user),
         #[cfg(any(target_os = "linux", windows))]
@@ -157,6 +158,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
 }
 
 fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
+    engine.start()?;
     let overview = engine.overview()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&overview.locations)?);

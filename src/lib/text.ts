@@ -1,12 +1,10 @@
-// Every word of the interface is in this file, so that a second language can be added next to it.
+// Every word of the interface is in this file and in `providers.ts`, so that a second language can be added next to it.
 
 import { ago, bytes } from "./format";
-import type { Activity, Location, Place, Provider } from "./types";
+import type { Activity, Location, Place } from "./types";
 
 const files = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 const changes = (count: number) => (count === 1 ? "1 change waits" : `${count} changes wait`);
-
-export const providers: Record<Provider, string> = { webdav: "WebDAV", sftp: "SFTP", s3: "S3" };
 
 /** What the two dots mean, for people who hear the interface instead of seeing it. */
 export const places: Record<Place, string> = {
@@ -17,7 +15,13 @@ export const places: Record<Place, string> = {
   unreachable: "Server not reachable",
 };
 
+/** What the two dots say. They only know whether the files are in both places. */
+export const placeOf = (location: Location): Place =>
+  location.paused || location.problem ? "unreachable" : location.place;
+
 export function summary(location: Location): string {
+  if (location.paused) return "Not connected";
+  if (location.problem) return "Needs your attention";
   switch (location.place) {
     case "both":
       return "Everything is saved";
@@ -26,13 +30,15 @@ export function summary(location: Location): string {
     case "server":
       return "Everything is on the server";
     case "conflict":
-      return `${files(location.conflicts)} changed in two places`;
+      return `${files(location.conflicts.length)} changed in two places`;
     case "unreachable":
       return "Not reachable";
   }
 }
 
 export function detail(location: Location, now?: number): string {
+  if (location.paused) return "The folder is not there until you connect it again. Changes stay on this device.";
+  if (location.problem) return location.problem.message;
   switch (location.place) {
     case "both":
       return "Nothing is waiting.";
@@ -79,16 +85,84 @@ export const text = {
   onThisDevice: "On this device",
   used: (used: number, limit: number) => `${bytes(used)} of at most ${bytes(limit)}`,
   usedHint: "Older files make room by themselves, once they are saved",
+  add: {
+    title: "Add a location",
+    intro: "Where are your files?",
+    groups: { servers: "Servers", clouds: "Clouds", buckets: "Buckets" },
+    soon: "Dropbox, Google Drive and OneDrive follow once Mountli is registered with them.",
+    name: "Name",
+    nameHint: "The folder on this device gets this name.",
+    optional: "optional",
+    unchanged: "Unchanged",
+    more: "More",
+    readOnly: "Read only. Mountli never changes anything on the server.",
+    space: "Space on this device",
+    spaceHint: "For files that you have opened. Changes and files you keep are not counted.",
+    connect: "Connect",
+    connecting: "Trying to connect…",
+    save: "Save",
+    cancel: "Cancel",
+    change: "Change the location",
+    key: {
+      title: "Is this the right server?",
+      body: "It shows this key. Compare it with the one that the person who runs the server gave you. Mountli remembers it and stops if it ever changes.",
+      yes: "Yes, connect",
+    },
+  },
+  actions: {
+    open: "Open the folder",
+    edit: "Change",
+    pause: "Disconnect",
+    resume: "Connect",
+    remove: "Remove",
+    retry: "Try again",
+  },
+  removal: {
+    title: (name: string) => `Remove ${name}?`,
+    body: "The folder disappears from this device. Your files on the server stay as they are.",
+    lost: (message: string) => `${message} Remove it anyway?`,
+    yes: "Remove",
+    anyway: "Remove and lose them",
+    no: "Keep it",
+  },
+  files: {
+    tab: "Files",
+    top: "Top",
+    empty: "This folder is empty.",
+    loading: "Asking the server…",
+    keep: "Always keep on this device",
+    letGo: "Do not keep it here any longer",
+    keeping: "Kept on this device",
+    free: "Free up",
+    freeHint: "Remove it from this device. It stays on the server",
+  },
+  conflicts: {
+    title: "Changed in two places",
+    hint: "The file was changed here and on the server. Both versions are in the folder until you decide.",
+    both: "Keep both",
+    mine: "Use mine",
+    other: "Use the server's",
+  },
+  deletions: {
+    title: (count: number) => `${count} deletions wait for you`,
+    hint: "So many at once could be a mistake. Nothing was deleted on the server yet.",
+    yes: "Delete them on the server",
+    no: "Bring them back",
+  },
+  refused: "The server does not take these",
+  noActivity: "Nothing has happened yet",
+  noActivityHint: "Files that you open or change appear here",
   kept: "Always kept on this device",
   nothingKept: "Nothing is kept permanently",
   nothingKeptHint: "Files come and go with the space you allow",
   empty: {
     title: "Your servers and cloud storage as ordinary folders",
-    body: "This is the first piece of the new Mountli. Adding a location is not built yet, but you can look around with made-up ones.",
+    body: "Add a server, a cloud or a bucket. Its files appear as a folder on this device, and they are fetched when you open them.",
+    add: "Add a location",
     examples: "Show examples",
-    roadmap: "What comes next",
   },
   examples: { note: "These locations are made up.", hide: "Hide examples" },
+  atLogin: "Start Mountli with this computer, so that the folders are always there",
   appearance: "Appearance",
   themes: { system: "Like the system", light: "Light", dark: "Dark" },
   about: "About",

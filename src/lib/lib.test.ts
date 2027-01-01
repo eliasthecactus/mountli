@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ago, bytes } from "./format";
-import { parse, toLocation, toSettings } from "./route";
+import { choice, choices, forEditing, kindOf, toForm } from "./providers";
+import { parse, toChoice, toEdit, toLocation, toSettings } from "./route";
 import { detail, happened, summary } from "./text";
 import type { Location } from "./types";
 
@@ -35,10 +36,48 @@ describe("addresses", () => {
   it("leads back to the same location", () => {
     expect(parse(toLocation("a/b ü"))).toEqual({ page: "locations", id: "a/b ü" });
     expect(parse(toSettings)).toEqual({ page: "settings" });
+    expect(parse(toChoice("s3"))).toEqual({ page: "add", choice: "s3" });
+    expect(parse("#/add")).toEqual({ page: "add", choice: null });
+    expect(parse(toEdit("a/b"))).toEqual({ page: "edit", id: "a/b" });
   });
-  it.each(["", "#", "#/", "#/location", "#/location/", "#/nonsense"])("%s is the list", (hash) =>
+  it.each(["", "#", "#/", "#/location", "#/location/", "#/nonsense", "#/location/%"])("%s is the list", (hash) =>
     expect(parse(hash)).toEqual({ page: "locations", id: null }),
   );
+});
+
+describe("providers", () => {
+  const form = (id: string, typed: Record<string, string>) => toForm(choice(id)!, typed);
+  it("fills in what the service needs and keeps secrets apart", () => {
+    expect(form("nextcloud", { address: "cloud.example.ch/", user: "anna b", password: "x" })).toEqual({
+      provider: "webdav",
+      options: {
+        address: "https://cloud.example.ch/remote.php/dav/files/anna%20b",
+        user: "anna b",
+        preset: "nextcloud",
+      },
+      secrets: { password: "x" },
+    });
+    expect(form("b2", { region: "eu-central-003", bucket: "b" }).options.address).toBe(
+      "https://s3.eu-central-003.backblazeb2.com",
+    );
+    expect(form("infomaniak", { region: "pub2" }).options).toMatchObject({
+      region: "us-east-1",
+      address: "https://s3.pub2.infomaniak.cloud",
+    });
+    expect(form("r2", { account: " abc " }).options).toEqual({
+      preset: "r2",
+      region: "auto",
+      address: "https://abc.r2.cloudflarestorage.com",
+    });
+    expect(form("storagebox", { user: "u1", password: "x" }).options).toMatchObject({
+      host: "u1.your-storagebox.de",
+      port: "23",
+    });
+  });
+  it.each(choices.map((each) => [each.id, each] as const))("%s can be changed later", (id, each) => {
+    expect(forEditing(each.provider)).toBeDefined();
+    expect(kindOf(each.provider, { preset: id })).toBe(each.name);
+  });
 });
 
 describe("sentences", () => {
@@ -47,10 +86,16 @@ describe("sentences", () => {
     name: "X",
     provider: "sftp",
     address: "x.example.ch",
+    options: {},
     readOnly: false,
+    folder: null,
+    paused: false,
+    problem: null,
     place: "sending",
     waiting: { files: 1, bytes: 5000 },
-    conflicts: 1,
+    conflicts: [{ id: 1, mine: "/a (from this device, 1 Jan)", other: "/a", at: 0 }],
+    refused: [],
+    deletions: 0,
     unreachableSince: null,
     space: { used: 0, limit: 1 },
     activity: [],

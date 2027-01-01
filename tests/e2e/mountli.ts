@@ -17,8 +17,12 @@ export const test = base.extend<Fixtures>({
   examples: [true, { option: true }],
   address: async ({ examples }, use) => {
     const dir = mkdtempSync(join(tmpdir(), "mountli-"));
-    const source = examples ? ["--examples"] : ["--dir", dir];
-    const server = spawn(program, ["serve", "--port", "0", ...source], { stdio: ["ignore", "pipe", "inherit"] });
+    const source = examples ? ["--examples"] : ["--dir", dir, "--no-folders"];
+    const server = spawn(program, ["serve", "--port", "0", ...source], {
+      // Never the safe of the person who runs the tests.
+      env: { ...process.env, MOUNTLI_KEY_FILE: join(dir, "vault.key") },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
     try {
       await use(await printed(server));
     } finally {

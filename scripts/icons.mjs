@@ -10,7 +10,7 @@ import { join } from "node:path";
 const tauri = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
 const make = (...args) => execFileSync(process.execPath, [tauri, "icon", ...args], { stdio: "ignore" });
 const icons = "src-tauri/icons";
-const used = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico", "icon.png"];
+const used = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico", "icon.png", "tray.png"];
 
 if (process.argv.includes("--draw")) await draw();
 
@@ -28,10 +28,10 @@ rmSync(mac, { recursive: true });
 /** Draws the pictures in brand/ and for the web pages. Only needed after a change to the SVG. */
 async function draw() {
   const { chromium } = await import("@playwright/test");
-  const source = `data:image/svg+xml;base64,${readFileSync("brand/icon.svg").toString("base64")}`;
   const browser = await chromium.launch();
   // `inner` is the size of the picture on a transparent square, `rounded` gives it the corners of a Mac icon.
-  const take = async (path, size, inner, rounded) => {
+  const take = async (path, size, inner, rounded, drawing = "brand/icon.svg") => {
+    const source = `data:image/svg+xml;base64,${readFileSync(drawing).toString("base64")}`;
     const page = await browser.newPage({ viewport: { width: size, height: size } });
     const corners = rounded ? `clip-path:path('${outline(inner)}')` : "";
     await page.setContent(
@@ -44,6 +44,7 @@ async function draw() {
   await take("brand/icon.png", 1024, 1024, false);
   await take("brand/icon-mac.png", 1024, 824, true);
   for (const folder of ["public", "docs/public"]) await take(join(folder, "icon.png"), 256, 256, true);
+  await take(join(icons, "tray.png"), 44, 44, false, "brand/tray.svg");
   await browser.close();
 }
 

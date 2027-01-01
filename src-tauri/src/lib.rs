@@ -1,19 +1,45 @@
 //! The app: a window around the engine, on computers and on phones. It passes calls on and decides nothing itself.
 
-use std::{error::Error, path::PathBuf};
+#[cfg(desktop)]
+mod desktop;
+
+use std::{error::Error, path::PathBuf, sync::Arc};
 
 use mountli_engine::Engine;
 use serde_json::{Value, json};
-use tauri::{App, Manager, State};
+use tauri::{App, AppHandle, Manager, RunEvent};
+use tauri_plugin_opener::OpenerExt;
 
 /// The engine, or the reason why there is none. The window shows the reason.
-struct Opened(Result<Engine, Value>);
+struct Opened(Result<Arc<Engine>, Value>);
 
-/// Runs on a thread of its own, because the engine may wait for the disk.
-#[tauri::command(async)]
-fn call(engine: State<'_, Opened>, name: &str, params: Value) -> Result<Value, Value> {
-    let engine = engine.0.as_ref().map_err(Clone::clone)?;
-    engine.call(name, params).map_err(|error| json!(error))
+fn problem(message: &impl ToString) -> Value {
+    json!({ "code": "system", "message": message.to_string() })
+}
+
+/// The engine may wait for the disk or for a server, so every call gets a thread of its own.
+#[tauri::command]
+async fn call(app: AppHandle, name: String, params: Value) -> Result<Value, Value> {
+    let work = move || {
+        let engine = app.state::<Opened>().0.clone()?;
+        match name.as_str() {
+            "folder.open" => open_folder(&app, &engine, &params),
+            #[cfg(desktop)]
+            "login.start" => desktop::starts_at_login(&app, &params).map_err(|error| problem(&error)),
+            _ => engine.call(&name, params).map_err(|error| json!(error)),
+        }
+    };
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|error| problem(&error))?
+}
+
+/// Only folders of locations can be opened, so the window says which location and not which folder.
+fn open_folder(app: &AppHandle, engine: &Engine, params: &Value) -> Result<Value, Value> {
+    let locations = engine.overview().map_err(|error| json!(error))?.locations;
+    let location = locations.into_iter().find(|location| params["id"] == location.id.as_str());
+    if let Some(folder) = location.and_then(|location| location.folder) {
+        app.opener().open_path(folder, None::<&str>).map_err(|error| problem(&error))?;
+    }
+    Ok(Value::Null)
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
@@ -21,10 +47,24 @@ fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         Some(dir) => dir,
         None => app.path().app_data_dir()?,
     };
-    app.manage(Opened(Engine::open(&dir).map_err(|error| {
+    let engine = mountli_system::open(&dir).map(Arc::new).map_err(|error| {
         tracing::error!("{error}");
         json!(error)
-    })));
+    });
+    if let Ok(engine) = &engine {
+        // The system may ask for a password first, and the window should be there by then.
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = engine.start() {
+                tracing::error!("the locations cannot start: {}", error.code());
+            }
+        });
+    }
+    app.manage(Opened(engine));
+    #[cfg(desktop)]
+    if own_dir().is_none() {
+        desktop::tray(app)?;
+    }
     Ok(())
 }
 
@@ -41,19 +81,27 @@ pub fn run() {
     let mut app = tauri::Builder::default();
     #[cfg(desktop)]
     if own_dir().is_none() {
-        // A second start shows the window that is already open.
-        app = app
-            .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-            }))
-            .plugin(tauri_plugin_window_state::Builder::default().build());
+        app = desktop::plugins(app);
     }
     app = app.plugin(tauri_plugin_opener::init()).setup(setup).invoke_handler(tauri::generate_handler![call]);
-    if let Err(error) = app.run(tauri::generate_context!()) {
-        tracing::error!("Mountli cannot start: {error}");
-        std::process::exit(1);
-    }
+    let app = match app.build(tauri::generate_context!()) {
+        Ok(app) => app,
+        Err(error) => {
+            tracing::error!("Mountli cannot start: {error}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        match event {
+            RunEvent::Exit => {
+                if let Ok(engine) = &app.state::<Opened>().0 {
+                    engine.end();
+                }
+            }
+            // A click on the icon in the Dock.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => desktop::show(app),
+            _ => {}
+        }
+    });
 }

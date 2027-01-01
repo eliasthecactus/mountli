@@ -1,10 +1,11 @@
-//! What the engine needs from Windows, Mac and Linux: a way to show folders, and a safe for the key of the vault.
+//! What the engine needs from each system: a way to show folders, and a safe for the key of the vault.
 
 #[cfg(target_os = "linux")]
 mod linux;
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(target_os = "android"))]
 use keyring::{Entry, Error};
 use mountli_engine::{
     Engine, Result,
@@ -17,12 +18,12 @@ const KEY_FILE: &str = "MOUNTLI_KEY_FILE";
 
 /// The engine with everything that this system offers.
 pub fn open(data: &Path) -> Result<Engine> {
-    Engine::open(data, system(), safe())
+    Engine::open(data, system(), safe(data))
 }
 
 /// The same without folders, to look at what is there.
 pub fn look(data: &Path) -> Result<Engine> {
-    Engine::open(data, Box::new(Nothing), safe())
+    Engine::open(data, Box::new(Nothing), safe(data))
 }
 
 fn system() -> Box<dyn System> {
@@ -32,22 +33,30 @@ fn system() -> Box<dyn System> {
     Box::new(Nothing)
 }
 
-fn safe() -> Box<dyn Safe> {
-    match std::env::var_os(KEY_FILE) {
-        Some(path) => Box::new(KeyFile(PathBuf::from(path))),
-        None => Box::new(SystemSafe),
+#[cfg_attr(not(target_os = "android"), expect(unused_variables, reason = "only Android needs a file next to the data"))]
+fn safe(data: &Path) -> Box<dyn Safe> {
+    if let Some(path) = std::env::var_os(KEY_FILE) {
+        return Box::new(KeyFile(PathBuf::from(path)));
     }
+    // No other app can read this folder, and the system encrypts it.
+    #[cfg(target_os = "android")]
+    return Box::new(KeyFile(data.join("vault.key")));
+    #[cfg(not(target_os = "android"))]
+    Box::new(SystemSafe)
 }
 
 /// Keychain, Windows Credential Manager or the Secret Service.
+#[cfg(not(target_os = "android"))]
 struct SystemSafe;
 
+#[cfg(not(target_os = "android"))]
 impl SystemSafe {
     fn entry() -> std::result::Result<Entry, String> {
         Entry::new("Mountli", "logins").map_err(explain)
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn explain(error: Error) -> String {
     match error {
         Error::NoStorageAccess(_) | Error::PlatformFailure(_) => format!(
@@ -58,6 +67,7 @@ fn explain(error: Error) -> String {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Safe for SystemSafe {
     fn get(&self) -> std::result::Result<Option<Key>, String> {
         match Self::entry()?.get_secret() {

@@ -1,6 +1,7 @@
 import { BookOpen, Bug, Code, Info } from "lucide-react";
+import { useEffect, useState } from "react";
 import { links } from "../lib/links";
-import { setTheme } from "../lib/store";
+import { setStartsAtLogin, setTheme, startsAtLogin } from "../lib/store";
 import { text } from "../lib/text";
 import type { Overview, Theme } from "../lib/types";
 import { Link } from "../ui/Link";
@@ -8,6 +9,8 @@ import { Link } from "../ui/Link";
 const themes: Theme[] = ["system", "light", "dark"];
 
 export function SettingsView({ overview }: { overview: Overview }) {
+  const [atLogin, setAtLogin] = useState<boolean | null>(null);
+  useEffect(() => void startsAtLogin().then(setAtLogin, () => {}), []);
   return (
     <article className="page">
       <header>
@@ -27,6 +30,16 @@ export function SettingsView({ overview }: { overview: Overview }) {
           </label>
         ))}
       </fieldset>
+      {atLogin !== null && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={atLogin}
+            onChange={(event) => void setStartsAtLogin(event.target.checked).then(setAtLogin, () => {})}
+          />
+          {text.atLogin}
+        </label>
+      )}
       <section>
         <h2>{text.about}</h2>
         <ul className="rows">

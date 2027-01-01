@@ -1,7 +1,20 @@
 // What the engine tells the interface. `crates/engine/src/model.rs` is the other side of this file.
 
 export type Place = "both" | "sending" | "server" | "conflict" | "unreachable";
-export type Provider = "webdav" | "sftp" | "s3";
+export type Provider =
+  | "webdav"
+  | "sftp"
+  | "ftp"
+  | "s3"
+  | "azure"
+  | "gcs"
+  | "swift"
+  | "seafile"
+  | "koofr"
+  | "pcloud"
+  | "dropbox"
+  | "googledrive"
+  | "onedrive";
 export type Kind = "file" | "folder" | "image";
 export type Theme = "system" | "light" | "dark";
 
@@ -16,24 +29,54 @@ export type Event =
 
 export type Activity = { name: string; kind: Kind; place: Place } & Event;
 
+/** `code` stays the same between versions, `message` is for people. */
+export type Problem = { code: string; message: string; detail?: string | null };
+
+/** `mine` is the version of this device, which carries the longer name. */
+export type Conflict = { id: number; mine: string; other: string; at: number };
+
 export type Location = {
   id: string;
   name: string;
   provider: Provider;
   address: string;
+  options: Record<string, string>;
   readOnly: boolean;
+  folder: string | null;
+  paused: boolean;
+  problem: Problem | null;
   place: Place;
   waiting: { files: number; bytes: number };
-  conflicts: number;
+  conflicts: Conflict[];
+  refused: { name: string; reason: string }[];
+  deletions: number;
   unreachableSince: number | null;
   space: { used: number; limit: number };
   activity: Activity[];
-  kept: string[];
+  kept: { id: number; name: string; kind: Kind }[];
 };
+
+export type Form = {
+  name: string;
+  provider: Provider;
+  options: Record<string, string>;
+  secrets: Record<string, string>;
+  readOnly: boolean;
+  limit: number;
+};
+
+export type Entry = {
+  id: number;
+  name: string;
+  kind: Kind;
+  size: number;
+  modified: number;
+  place: Place;
+  kept: boolean;
+};
+
+export type Listing = { folder: number; way: { id: number; name: string }[]; entries: Entry[] };
 
 export type Settings = { theme: Theme };
 
 export type Overview = { version: string; examples: boolean; settings: Settings; locations: Location[] };
-
-/** `code` stays the same between versions, `message` is for people. */
-export type Problem = { code: string; message: string };

@@ -1,4 +1,4 @@
-//! What the engine wants from an operating system. `mountli-desktop` and the phones fill it in.
+//! What the engine wants from an operating system. The crate `mountli-system` has the answers.
 
 use std::path::PathBuf;
 

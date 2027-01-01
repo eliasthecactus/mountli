@@ -295,6 +295,215 @@ main {
   color: var(--bad);
 }
 
+/* Buttons, forms and questions */
+.back {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  align-self: start;
+  text-decoration: none;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.buttons > * {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+  font-weight: 550;
+  text-decoration: none;
+}
+.buttons > :hover {
+  background: var(--hover);
+}
+.buttons > .main {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: var(--on-blue);
+}
+.buttons > .danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.buttons > :disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.notice {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--warn);
+  border-radius: 10px;
+}
+.notice p,
+.hint,
+.path {
+  color: var(--soft);
+}
+.notice code {
+  overflow-wrap: anywhere;
+}
+.decision {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+.wrong {
+  color: var(--bad);
+}
+.choices h2 {
+  padding-bottom: 8px;
+}
+.choices ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
+}
+.choices a {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: inherit;
+  font-weight: 550;
+  text-decoration: none;
+}
+.choices a:hover {
+  background: var(--hover);
+}
+.choices svg.lucide {
+  color: var(--soft);
+}
+form {
+  display: grid;
+  gap: 16px;
+  max-width: 460px;
+}
+.field {
+  display: grid;
+  gap: 5px;
+}
+.field > span {
+  font-weight: 550;
+}
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--soft);
+  border-radius: 8px;
+  background: var(--page);
+  color: inherit;
+  font: inherit;
+}
+.field textarea {
+  resize: vertical;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+.field ::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: start;
+}
+.check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--blue);
+}
+.way {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  align-items: center;
+  padding-bottom: 8px;
+}
+.way span {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.way svg.lucide {
+  width: 14px;
+  height: 14px;
+  color: var(--soft);
+}
+.plain {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-weight: 550;
+  text-align: start;
+}
+/* The whole row opens the folder, apart from the buttons on its right. */
+.rows li:has(.plain) {
+  position: relative;
+}
+.plain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.tools {
+  position: relative;
+}
+.nodots {
+  width: 33px;
+}
+.plain:hover {
+  text-decoration: underline;
+}
+.tools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.pin {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+}
+.pin:hover {
+  background: var(--hover);
+}
+.rows .pin[aria-pressed="true"] svg {
+  color: var(--blue);
+  fill: var(--blue);
+}
+.location.add {
+  color: var(--blue);
+}
+
 /* The first start */
 .welcome {
   position: relative;
@@ -326,7 +535,7 @@ main {
   margin-top: 14px;
   font-size: 16px;
 }
-.welcome a {
+.welcome .link {
   color: #fff;
 }
 .actions {
@@ -338,6 +547,8 @@ main {
   font-size: 15px;
 }
 .button {
+  display: inline-flex;
+  align-items: center;
   min-height: 44px;
   padding: 0 20px;
   border: 0;
@@ -345,6 +556,7 @@ main {
   background: #fff;
   color: #003e86;
   font-weight: 600;
+  text-decoration: none;
 }
 .welcome :focus-visible {
   outline-color: #fff;
@@ -414,22 +626,29 @@ main {
     padding: 14px 18px 28px;
   }
   .back {
-    display: inline-flex;
-    gap: 6px;
-    align-items: center;
-    align-self: start;
     min-height: 44px;
-    text-decoration: none;
   }
   .tabs button,
   .choice label,
-  .link {
+  .link,
+  .pin,
+  .check,
+  .buttons > *,
+  .field input,
+  .field select {
     min-height: 44px;
+  }
+  .pin {
+    width: 44px;
+  }
+  .location.add {
+    grid-template-columns: 18px 1fr;
+    min-height: 52px;
   }
   .rows li {
     min-height: 60px;
   }
-  nav {
+  .app > nav {
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
@@ -437,7 +656,7 @@ main {
     border-top: 1px solid var(--line);
     background: var(--page);
   }
-  nav a {
+  .app > nav a {
     display: grid;
     justify-items: center;
     gap: 2px;
@@ -446,7 +665,7 @@ main {
     font-size: 13px;
     text-decoration: none;
   }
-  nav a[aria-current] {
+  .app > nav a[aria-current] {
     color: var(--blue);
   }
 }

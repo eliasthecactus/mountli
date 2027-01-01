@@ -45,12 +45,15 @@ pub fn locations() -> Vec<Location> {
         let number = 1..;
         number.zip(kinds).map(|(id, (kind, name))| Kept { id, kind: *kind, name: (*name).to_owned() }).collect()
     };
+    // What the person chose in the catalogue of the interface.
+    let preset = |name: &str| [("preset".to_owned(), name.to_owned())].into();
 
     vec![
         Location {
             waiting: Waiting { files: 2, bytes: 214 * MB },
             space: Space { used: 3_200 * MB, limit: 20 * GB },
             kept: kept(&[(Folder, "Meeting notes"), (File, "Budget 2027.xlsx")]),
+            options: preset("nextcloud"),
             ..location(
                 "cloud",
                 "Nextcloud",
@@ -89,6 +92,7 @@ pub fn locations() -> Vec<Location> {
         },
         Location {
             read_only: true,
+            options: preset("b2"),
             space: Space { used: 40 * MB, limit: 5 * GB },
             ..location(
                 "backups",

@@ -6,7 +6,7 @@
 //! not running.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -105,9 +105,13 @@ pub struct Keeper {
     runtime: Handle,
     shared: Shared,
     events: Receiver<Event>,
-    /// The last news that are in the folder, and the last ones that the memory on the disk knows.
+    /// The last news that are in the folder.
     until: u64,
-    saved: Option<u64>,
+    /// What cannot be shown, because something else has its name, perhaps with other capital letters. Nobody may think
+    /// that a person has deleted it.
+    hidden: BTreeSet<u64>,
+    /// These two, as they are in the memory on the disk.
+    saved: Option<(u64, BTreeSet<u64>)>,
     /// What has to be tried again, when, and how often that was so already.
     later: HashMap<PathBuf, Instant>,
     tries: HashMap<PathBuf, u32>,
@@ -137,6 +141,7 @@ impl Keeper {
             shared,
             events,
             until: 0,
+            hidden: BTreeSet::new(),
             saved: None,
             later: HashMap::new(),
             tries: HashMap::new(),
@@ -201,6 +206,7 @@ impl Keeper {
         if let Err(trouble) = self.news() {
             tracing::warn!("what is new cannot be shown in the folder: {trouble}");
         }
+        self.uncover();
         self.remember();
         true
     }
@@ -215,32 +221,35 @@ impl Keeper {
         self.shared.index().path(id)
     }
 
-    /// The file with the number of the folder, whether it was read only, and the number of the last news in it.
+    /// The file with the number of the folder, whether it was read only, the number of the last news in it, and what is
+    /// hidden.
     fn memory(&self) -> PathBuf {
         self.files.dir().join(MEMORY)
     }
 
-    fn recall(&self) -> Option<(bool, u64)> {
+    fn recall(&self) -> Option<(bool, u64, BTreeSet<u64>)> {
         let text = fs::read_to_string(self.memory()).ok()?;
         let mut parts = text.split(' ').map(|part| part.parse::<u64>().ok());
         let (folder, read_only, until) = (parts.next()??, parts.next()??, parts.next()??);
         let now = disk::number(&self.shared.root).ok()??;
-        (folder == now).then_some((read_only == 1, until))
+        (folder == now).then_some((read_only == 1, until, parts.collect::<Option<_>>()?))
     }
 
-    /// Only as long as nothing is left to do. Otherwise it stays in doubt, and the next start looks at it again.
+    /// The number only as long as nothing is left to do. Otherwise it stays in doubt, and the next start looks again.
     fn remember(&mut self) {
-        if self.saved == Some(self.until) || !self.later.is_empty() || !self.lost.is_empty() {
+        let done = self.later.is_empty() && self.lost.is_empty();
+        let until = if done { Some(self.until) } else { self.saved.as_ref().map(|saved| saved.0) };
+        let Some(until) = until else { return };
+        if self.saved.as_ref().is_some_and(|saved| saved.0 == until && saved.1 == self.hidden) {
             return;
         }
         let Ok(Some(folder)) = disk::number(&self.shared.root) else { return };
-        let (path, until) = (self.memory(), self.until);
+        let (path, read_only) = (self.memory(), u8::from(self.files.read_only()));
         let new = path.with_extension("new");
-        if fs::write(&new, format!("{folder} {} {until}", u8::from(self.files.read_only())))
-            .and_then(|()| fs::rename(&new, &path))
-            .is_ok()
-        {
-            self.saved = Some(until);
+        let hidden: String = self.hidden.iter().map(|id| format!(" {id}")).collect();
+        let text = format!("{folder} {read_only} {until}{hidden}");
+        if fs::write(&new, text).and_then(|()| fs::rename(&new, &path)).is_ok() {
+            self.saved = Some((until, self.hidden.clone()));
         }
     }
 
@@ -686,16 +695,31 @@ impl Keeper {
         }
     }
 
+    /// Shows what was hidden, if its name is free by now.
+    fn uncover(&mut self) {
+        for id in std::mem::take(&mut self.hidden) {
+            if let Ok(item) = self.files.there(id) {
+                self.show(&item);
+            }
+        }
+    }
+
     /// Mountli knows something that is not in the folder.
     fn appear(&mut self, item: &Item) -> Result<()> {
-        let above = {
+        let (known, other, above) = {
             let index = self.shared.index();
-            let free = index.get(item.id).is_none() && index.at(item.parent, &item.name).is_none();
-            index.path(item.parent).filter(|_| free && index.is_filled(item.parent))
+            let above = index.path(item.parent).filter(|_| index.is_filled(item.parent));
+            (index.get(item.id).is_some(), index.at(item.parent, &item.name).is_some(), above)
         };
-        let Some(above) = above.filter(|_| item.state != State::Here && disk::possible(&item.name)) else {
+        let Some(above) = above.filter(|_| !known && item.state != State::Here && disk::possible(&item.name)) else {
             return Ok(());
         };
+        if other {
+            if self.hidden.insert(item.id) {
+                tracing::debug!("something is hidden behind another entry with the same name");
+            }
+            return Ok(());
+        }
         match disk::create(&self.shared.at(&above), item, self.files.read_only()) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -883,7 +907,10 @@ impl Keeper {
     /// Finds out what happened while Mountli was not running.
     fn catch_up(&mut self) -> Result<()> {
         let start = Instant::now();
-        let (before, known) = self.recall().unzip();
+        let memory = self.recall();
+        let (before, known) = (memory.as_ref().map(|memory| memory.0), memory.as_ref().map(|memory| memory.1));
+        self.saved = memory.map(|(_, until, hidden)| (until, hidden));
+        self.hidden = self.saved.as_ref().map(|saved| saved.1.clone()).unwrap_or_default();
         let read_only = self.files.read_only();
         if before != Some(read_only) && (read_only || before.is_some()) {
             disk::close(&self.shared.root, read_only)?;
@@ -922,9 +949,21 @@ impl Keeper {
             let filled = self.shared.index().is_filled(folder);
             if filled {
                 let items = self.files.known(folder).unwrap_or_default();
-                missing.extend(items.into_iter().filter(|item| {
-                    !seen.contains(&item.id) && item.state != State::Here && disk::possible(&item.name)
-                }));
+                let mut names: HashMap<String, usize> = HashMap::new();
+                for item in items.iter().filter(|item| !self.hidden.contains(&item.id)) {
+                    *names.entry(item.name.to_lowercase()).or_default() += 1;
+                }
+                for item in items {
+                    if seen.contains(&item.id) || self.hidden.contains(&item.id) {
+                        continue;
+                    }
+                    if names[&item.name.to_lowercase()] > 1 {
+                        // Only one of these was there, and nobody knows which one.
+                        self.hidden.insert(item.id);
+                    } else if item.state != State::Here && disk::possible(&item.name) {
+                        missing.push(item);
+                    }
+                }
             }
         }
         let news = known.map_or(Ok(None), |known| self.changed_since(known))?;
@@ -959,7 +998,6 @@ impl Keeper {
             }
         }
         self.until = known.unwrap_or(latest);
-        self.saved = known;
         if news.is_none() {
             self.until = latest;
             self.everything();
@@ -969,6 +1007,7 @@ impl Keeper {
             start.elapsed()
         );
         self.news()?;
+        self.uncover();
         self.remember();
         Ok(())
     }

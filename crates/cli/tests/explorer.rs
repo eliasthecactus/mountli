@@ -395,6 +395,25 @@ fn big_files_come_and_go() {
 }
 
 #[test]
+fn a_name_that_exists_twice_for_windows_is_not_lost() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "big");
+    server.control.write("/letter.txt", "small");
+    server.control.write("/What?.txt", "why");
+    let mut windows = Windows::new(server);
+    assert_eq!(windows.names("").len(), 1);
+    let shown = windows.names("").remove(0);
+    thread::sleep(Duration::from_secs(2));
+    windows.stop();
+    fs::remove_file(windows.at(&shown)).unwrap();
+    windows.start();
+    soon("the one that was there is deleted", 20, || !windows.texts().contains_key(&format!("/{shown}")));
+    soon("the other one appears", 20, || windows.names("").len() == 1);
+    assert_ne!(windows.names(""), [shown]);
+    assert_eq!(windows.texts().len(), 2, "{:?}", windows.texts());
+}
+
+#[test]
 fn many_new_files_arrive() {
     const COUNT: usize = 600;
     let server = TestServer::empty().unwrap();

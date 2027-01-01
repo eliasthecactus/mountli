@@ -114,7 +114,7 @@ mod tests {
     use super::*;
 
     fn note(id: u64, parent: u64, name: &str) -> Note {
-        Note { id, edition: 1, parent, kept: false, name: name.to_owned() }
+        Note { id, edition: 1, parent, kept: false, size: 0, modified: 0, name: name.to_owned() }
     }
 
     #[test]

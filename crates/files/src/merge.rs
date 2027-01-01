@@ -20,6 +20,8 @@ pub const FOR_A_FOLDER: Duration = Duration::from_millis(1_500);
 pub const FOR_A_FILE: Duration = Duration::from_millis(300);
 /// A folder with more files than this does not become empty without a second look.
 const SUSPICIOUS: usize = 3;
+/// How long a folder that nobody here has seen yet waits for its own way to another place on the server.
+const ON_THE_WAY: Duration = Duration::from_secs(30);
 
 impl Shared {
     /// Makes sure that a folder is known, and not older than `fresh` if the server answers soon enough.
@@ -35,6 +37,9 @@ impl Shared {
             }
             if let Link::Stopped(error) = &core.link {
                 return if row.listed { Ok(()) } else { Err(error.clone()) };
+            }
+            if row.listed && core.moves(folder, core.clock)? {
+                return Ok(());
             }
             row.listed
         };
@@ -52,11 +57,16 @@ impl Shared {
 
     pub(crate) async fn look_at(self: Arc<Self>, folder: i64, fresh: Duration) -> Result<()> {
         // Many programs ask at the same time. One question is enough. The number keeps it apart from the file itself.
+        let start = Instant::now();
         let _gate = self.gate(-folder).lock_owned().await;
         let changes = loop {
             if let Some(changes) = self.list_and_merge(folder, fresh).await? {
                 break changes;
             }
+            if start.elapsed() > ON_THE_WAY {
+                return Err(Error::Unreachable("the folder is still moving".to_owned()));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let news = !changes.is_empty();
         for change in changes {
@@ -77,6 +87,9 @@ impl Shared {
             if core.seen.get(&folder).is_some_and(|seen| seen.elapsed() < fresh) {
                 return Ok(Some(Vec::new()));
             }
+            if core.moves(folder, core.clock)? {
+                return Ok(None);
+            }
             let path = core.db.server_path(folder)?;
             core.listings += 1;
             (core.storage.clone(), path, core.clock, core.vanished)
@@ -89,14 +102,14 @@ impl Shared {
             answer = storage.list(&path).await;
         }
         self.heard(&answer);
+        if self.core().moves(folder, clock)? {
+            return Ok(None);
+        }
         let entries = match answer {
             Ok(entries) => entries,
             Err(Error::Absent) if folder != ROOT => {
                 let row = self.core().db.get(folder)?;
-                let lost = Self::lost(&storage, &row, &path).await?;
-                // It may just be getting another name.
-                let busy = row.there.as_ref().is_some_and(|place| self.core().busy.contains(place));
-                if lost && !busy {
+                if Self::lost(&storage, &row, &path).await? {
                     self.forget_lost(&row, &path)?;
                     return Err(Error::Absent);
                 }
@@ -109,7 +122,11 @@ impl Shared {
             Err(error) => return Err(error),
         };
         let mut core = self.core();
-        if core.vanished != vanished { Ok(None) } else { core.merge(self, folder, &entries, clock).map(Some) }
+        // While a folder gets another place, the old one can look empty without anything being gone.
+        if core.vanished != vanished || core.moves(folder, clock)? {
+            return Ok(None);
+        }
+        core.merge(self, folder, &entries, clock).map(Some)
     }
 }
 
@@ -149,6 +166,18 @@ impl Core {
     fn outdated(&self, folder: i64, name: &str, clock: u64) -> bool {
         let place = (folder, name.to_owned());
         self.busy.contains(&place) || self.touched.get(&place).is_some_and(|touched| *touched > clock)
+    }
+
+    /// Whether Mountli itself moves or deletes this folder on the server, or one around it, or has done so after `clock`.
+    fn moves(&self, folder: i64, clock: u64) -> Result<bool> {
+        let mut at = folder;
+        while let Some((above, name)) = self.db.get(at)?.there {
+            if self.outdated(above, &name, clock) {
+                return Ok(true);
+            }
+            at = above;
+        }
+        Ok(false)
     }
 
     fn merge(&mut self, shared: &Shared, folder: i64, entries: &[Entry], clock: u64) -> Result<Vec<Change>> {

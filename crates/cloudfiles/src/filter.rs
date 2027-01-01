@@ -106,6 +106,15 @@ impl Filter {
         }
     }
 
+    /// Whether Mountli has the content of a file as it is now.
+    fn is_unchanged(&self, path: &Path) -> bool {
+        let path = self.shared.inside(path).map(|path| self.shared.at(&path));
+        let Some(found) = path.and_then(|path| disk::look(&path).ok().flatten()) else { return false };
+        let Some(note) = &found.note else { return false };
+        let seen = self.shared.index().get(note.id).map(|seen| seen.note.clone());
+        seen.is_some_and(|base| !found.changed(&base))
+    }
+
     /// Whether a program may delete or move something. Mountli itself always may.
     fn may_change(&self, request: &Request) -> bool {
         !self.files.read_only() || is_mine(request)
@@ -184,9 +193,14 @@ impl SyncFilter for Filter {
         }
     }
 
-    fn dehydrate(&self, _: Request, ticket: ticket::Dehydrate, _: info::Dehydrate) -> CResult<()> {
-        // Windows only asks this for a file that is in sync. Then its content is on the server, or Mountli has a copy.
-        done(ticket.pass())
+    fn dehydrate(&self, request: Request, ticket: ticket::Dehydrate, _: info::Dehydrate) -> CResult<()> {
+        // Windows only asks this for a file that is in sync. But it does not notice every change, and then nobody else
+        // has the content yet.
+        if is_mine(&request) || self.is_unchanged(&request.path()) {
+            return done(ticket.pass());
+        }
+        self.tell([request.path()]);
+        Err(CloudErrorKind::NotInSync)
     }
 
     fn delete(&self, request: Request, ticket: ticket::Delete, _: info::Delete) -> CResult<()> {

@@ -15,6 +15,8 @@ pub fn stays_here(name: &str) -> bool {
         || STARTS.iter().any(|start| name.starts_with(start))
         || (name.starts_with('.') && ENDS[..2].iter().any(|end| name.ends_with(end)))
         || ENDS[2..].iter().any(|end| name.ends_with(end))
+        // Word writes the new version into one of these, and moves the old version to another one.
+        || (name.starts_with("~WR") && name.ends_with(".tmp"))
 }
 
 /// The name and its ending, with the dot.
@@ -57,10 +59,12 @@ mod tests {
 
     #[test]
     fn what_programs_write_for_themselves_stays_here() {
-        for name in [".DS_Store", "._Letter.txt", "~$Letter.docx", ".~lock.Letter.odt#", ".Letter.txt.swp"] {
+        for name in
+            [".DS_Store", "._Letter.txt", "~$Letter.docx", ".~lock.Letter.odt#", ".Letter.txt.swp", "~WRL0001.tmp"]
+        {
             assert!(stays_here(name), "{name}");
         }
-        for name in ["Letter.txt", ".profile", "a~$b", "swp", "x.swp", ".gitignore"] {
+        for name in ["Letter.txt", ".profile", "a~$b", "swp", "x.swp", ".gitignore", "x.tmp"] {
             assert!(!stays_here(name), "{name}");
         }
     }

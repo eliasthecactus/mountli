@@ -39,7 +39,7 @@ pub const READ_ONLY: u32 = 0x1;
 const DIRECTORY: u32 = 0x10;
 const REPARSE_POINT: u32 = 0x400;
 
-const ERROR_INVALID_HANDLE: i32 = 6;
+const ERROR_INVALID_FUNCTION: i32 = 1;
 pub const ERROR_SHARING_VIOLATION: i32 = 32;
 pub const ERROR_LOCK_VIOLATION: i32 = 33;
 
@@ -60,6 +60,9 @@ pub struct Note {
     pub edition: u64,
     pub parent: u64,
     pub kept: bool,
+    /// Only for files. The time is in milliseconds since 1970, or 0 if the server does not say it.
+    pub size: u64,
+    pub modified: u64,
     pub name: String,
 }
 
@@ -67,23 +70,37 @@ const MARK: &str = "mountli 1";
 
 impl Note {
     pub fn of(item: &Item) -> Self {
-        Self { id: item.id, edition: item.edition, parent: item.parent, kept: item.kept, name: item.name.clone() }
+        Self {
+            id: item.id,
+            edition: item.edition,
+            parent: item.parent,
+            kept: item.kept,
+            size: item.size,
+            modified: if item.folder { 0 } else { millis(item.modified) },
+            name: item.name.clone(),
+        }
     }
 
     pub fn write(&self) -> Vec<u8> {
-        let Self { id, edition, parent, kept, name } = self;
-        format!("{MARK}\n{id}\n{edition}\n{parent}\n{}\n{name}", u8::from(*kept)).into_bytes()
+        let Self { id, edition, parent, kept, size, modified, name } = self;
+        let kept = u8::from(*kept);
+        format!("{MARK}\n{id}\n{edition}\n{parent}\n{kept}\n{size}\n{modified}\n{name}").into_bytes()
     }
 
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        let mut parts = std::str::from_utf8(bytes).ok()?.splitn(6, '\n');
+        let mut parts = std::str::from_utf8(bytes).ok()?.splitn(8, '\n');
         if parts.next()? != MARK {
             return None;
         }
         let mut number = || parts.next()?.parse::<u64>().ok();
         let (id, edition, parent, kept) = (number()?, number()?, number()?, number()? == 1);
-        Some(Self { id, edition, parent, kept, name: parts.next()?.to_owned() })
+        let (size, modified) = (number()?, number()?);
+        Some(Self { id, edition, parent, kept, size, modified, name: parts.next()?.to_owned() })
     }
+}
+
+pub fn millis(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
 #[derive(Debug)]
@@ -93,7 +110,8 @@ pub struct Found {
     pub folder: bool,
     /// Nothing for an entry that Mountli does not know yet.
     pub note: Option<Note>,
-    /// Nobody has changed it since Mountli said that both sides are the same.
+    /// What Windows believes: that nobody has changed it since Mountli said that both sides are the same. It does not
+    /// notice when a program only adds something at the end, so [`Found::changed`] does not rely on it.
     pub in_sync: bool,
     /// All of its content is here. For a folder: all of its names.
     pub whole: bool,
@@ -103,6 +121,16 @@ pub struct Found {
     pub size: u64,
     pub modified: SystemTime,
     pub usn: i64,
+}
+
+impl Found {
+    /// Whether programs have changed the content of this file since it was as the note says.
+    pub fn changed(&self, base: &Note) -> bool {
+        let other_time = base.modified != 0 && millis(self.modified) != base.modified;
+        let touched = other_time || self.size != base.size || (self.written && !self.in_sync);
+        // Without content, only something like the time was changed.
+        touched && (self.whole || self.written || self.size != base.size)
+    }
 }
 
 /// `None` if there is nothing, or something that is no file and no folder, such as a link.
@@ -121,9 +149,6 @@ pub fn look(path: &Path) -> io::Result<Option<Found>> {
         return Ok(None);
     }
     let state = placeholder.state().map_err(plain)?;
-    if info.as_ref().is_some_and(|info| !info.is_in_sync()) {
-        tracing::debug!("not in sync: {info:?}, {state:?}, size {}", about.file_size());
-    }
     Ok(Some(Found {
         name,
         folder: about.file_attributes() & DIRECTORY != 0,
@@ -143,10 +168,28 @@ pub fn usn(path: &Path) -> io::Result<i64> {
     open(path, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?.usn().map_err(plain)
 }
 
-/// The number of the folder itself. Another folder with the same name has another one.
-pub fn number(root: &Path) -> io::Result<Option<u64>> {
-    let root = open(root, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?;
-    Ok(root.sync_root_info().map_err(plain)?.map(|info| info.file_id()))
+/// What Windows knows about the folder of a cloud program.
+pub struct Root {
+    /// The name of the program.
+    pub provider: String,
+    /// The number of the folder itself. Another folder with the same name has another one.
+    pub number: u64,
+    /// What the program has left there.
+    pub blob: Vec<u8>,
+}
+
+pub fn root(folder: &Path) -> io::Result<Option<Root>> {
+    let folder = open(folder, FILE_READ_ATTRIBUTES, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?;
+    let info = match folder.sync_root_info().map_err(plain) {
+        // The part of Windows that answers this is only there where cloud programs are.
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_FUNCTION) => None,
+        answer => answer?,
+    };
+    Ok(info.map(|info| Root {
+        provider: info.provider_name().to_string_lossy(),
+        number: info.file_id(),
+        blob: info.blob().to_vec(),
+    }))
 }
 
 pub fn is_absent(error: &io::Error) -> bool {
@@ -155,8 +198,7 @@ pub fn is_absent(error: &io::Error) -> bool {
 
 /// Another program has it open. That ends some time.
 pub fn is_in_use(error: &io::Error) -> bool {
-    // The handle of somebody who has a file alone is not valid any more as soon as another program wants to have it.
-    matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_INVALID_HANDLE))
+    matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
 }
 
 /// Never follows a link, and never asks for content.
@@ -200,26 +242,18 @@ pub fn create(folder: &Path, item: &Item, read_only: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Others who open the file now wait for a moment, instead of getting an error. If somebody has it open already, this
-/// is an error here.
-fn alone(path: &Path, folder: bool) -> io::Result<Placeholder> {
-    let options = Placeholder::options().write_access();
-    match if folder { options } else { options.exclusive() }.open(path).map_err(plain) {
-        // For a file that may not be changed, Windows wants another way.
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let share = if folder { SHARE_READ | SHARE_WRITE | SHARE_DELETE } else { 0 };
-            Ok(open(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | WRITE_DAC, share)?.into())
-        }
-        answer => answer,
-    }
+/// To change what Windows knows about an entry, but not its content. This works for entries that nobody may write to, and
+/// never gets in the way of a program that opens the same file.
+fn beside(path: &Path) -> io::Result<File> {
+    open(path, FILE_READ_ATTRIBUTES | WRITE_DAC, SHARE_READ | SHARE_WRITE | SHARE_DELETE)
 }
 
 /// Says that both sides are the same. Answers with `false`, and only leaves the note, if somebody has changed the
 /// entry after `usn`.
 pub fn agree(path: &Path, folder: bool, note: &Note, usn: i64) -> io::Result<bool> {
-    let mut entry = alone(path, folder)?;
-    let same = folder || native::usn(&entry)? == usn;
-    let blob = note.write();
+    let file = beside(path)?;
+    let same = folder || file.usn().map_err(plain)? == usn;
+    let (mut entry, blob) = (Placeholder::from(file), note.write());
     if entry.info().map_err(plain)?.is_none() {
         let options = ConvertOptions::default().blob(blob);
         entry.convert_to_placeholder(if same { options.mark_in_sync() } else { options }, None).map_err(plain)?;
@@ -231,48 +265,49 @@ pub fn agree(path: &Path, folder: bool, note: &Note, usn: i64) -> io::Result<boo
 }
 
 /// Only leaves a note, for an entry that was changed here and is not taken over yet.
-pub fn remember(path: &Path, folder: bool, note: &Note) -> io::Result<()> {
-    alone(path, folder)?.update(UpdateOptions::default().blob(&note.write()), None).map_err(plain)?;
+pub fn remember(path: &Path, note: &Note) -> io::Result<()> {
+    Placeholder::from(beside(path)?).update(UpdateOptions::default().blob(&note.write()), None).map_err(plain)?;
     Ok(())
 }
 
-/// The server has another version. Fails if somebody has changed the file here.
-pub fn renew(path: &Path, note: &Note, item: &Item, read_only: bool) -> io::Result<()> {
+/// The server has another version. Fails if somebody has changed the file here after it was `found`.
+pub fn renew(path: &Path, found: &Found, note: &Note, item: &Item, read_only: bool) -> io::Result<()> {
     let blob = note.write();
     let options = UpdateOptions::default().metadata(metadata(item, read_only)).blob(&blob);
-    empty(path, options.mark_in_sync())
+    empty(path, found, options.mark_in_sync())
 }
 
-/// Takes the content away. Fails if somebody has changed the file here.
-pub fn free(path: &Path) -> io::Result<()> {
-    empty(path, UpdateOptions::default())?;
-    pin(path, false, PinState::Unspecified)
+/// Takes the content away. Fails if somebody has changed the file here after it was `found`.
+pub fn free(path: &Path, found: &Found) -> io::Result<()> {
+    empty(path, found, UpdateOptions::default())?;
+    pin(path, PinState::Unspecified)
 }
 
-fn empty(path: &Path, options: UpdateOptions<'_>) -> io::Result<()> {
-    let info = alone(path, false)?.info().map_err(plain)?;
+fn empty(path: &Path, found: &Found, options: UpdateOptions<'_>) -> io::Result<()> {
+    let info = Placeholder::from(beside(path)?).info().map_err(plain)?;
     // Windows never takes the content away from a file that should always be here.
     let pinned = info.is_some_and(|info| matches!(info.pin_state(), PinState::Pinned));
     if pinned {
-        pin(path, false, PinState::Unspecified)?;
+        pin(path, PinState::Unspecified)?;
     }
-    let emptied = alone(path, false).and_then(|mut entry| {
-        entry.update(options.update_if_in_sync().dehydrate(), None).map_err(plain)?;
+    // As long as this is open, nobody else has the file. If somebody has it open already, this is an error.
+    let alone = open(path, FILE_READ_DATA | FILE_READ_ATTRIBUTES | WRITE_DAC, 0);
+    let emptied = alone.and_then(|file| {
+        let about = file.metadata()?;
+        if about.file_size() != found.size || about.modified()? != found.modified {
+            return Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION));
+        }
+        Placeholder::from(file).update(options.update_if_in_sync().dehydrate(), None).map_err(plain)?;
         Ok(())
     });
     if pinned && emptied.is_err() {
-        pin(path, false, PinState::Pinned)?;
+        pin(path, PinState::Pinned)?;
     }
     emptied
 }
 
-pub fn pin(path: &Path, folder: bool, state: PinState) -> io::Result<()> {
-    let options = Placeholder::options().write_access();
-    let mut entry = match options.open(path).map_err(plain) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => alone(path, folder)?,
-        answer => answer?,
-    };
-    entry.mark_pin(state, PinOptions::default()).map_err(plain)?;
+pub fn pin(path: &Path, state: PinState) -> io::Result<()> {
+    Placeholder::from(beside(path)?).mark_pin(state, PinOptions::default()).map_err(plain)?;
     Ok(())
 }
 
@@ -284,7 +319,7 @@ pub fn fetch(path: &Path) -> io::Result<()> {
 
 /// From now on, Windows shows the folder without asking.
 pub fn complete(path: &Path) -> io::Result<()> {
-    alone(path, true)?.update(UpdateOptions::default().has_no_children(), None).map_err(plain)?;
+    Placeholder::from(beside(path)?).update(UpdateOptions::default().has_no_children(), None).map_err(plain)?;
     Ok(())
 }
 
@@ -357,7 +392,8 @@ mod tests {
 
     #[test]
     fn a_note_says_the_same_later() {
-        let note = Note { id: 7, edition: 3, parent: 1, kept: true, name: "Grüsse, 1\n2.txt".to_owned() };
+        let name = "Grüsse, 1\n2.txt".to_owned();
+        let note = Note { id: 7, edition: 3, parent: 1, kept: true, size: 5, modified: 1_700_000_000_000, name };
         assert_eq!(Note::read(&note.write()), Some(note));
         assert_eq!(Note::read(b"/Letter.txt"), None);
         assert_eq!(Note::read(b""), None);

@@ -160,7 +160,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.settings().unwrap(), Settings::default());
-        store.set_settings(&Settings { theme: Theme::Dark }).unwrap();
+        store.set_settings(&Settings { theme: Theme::Dark, ..Settings::default() }).unwrap();
         drop(store);
         assert_eq!(Store::open(dir.path()).unwrap().settings().unwrap().theme, Theme::Dark);
     }

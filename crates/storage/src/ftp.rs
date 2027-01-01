@@ -427,6 +427,7 @@ impl Connection {
         let mut rest: Bytes = source.content().clone();
         while !rest.is_empty() {
             let piece = rest.split_to(rest.len().min(PIECE));
+            progress.turn(piece.len(), || {}).await;
             soon(transfer.write_all(&piece)).await?;
             progress.add(piece.len() as u64);
         }

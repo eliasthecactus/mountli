@@ -16,7 +16,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use url::{Url, form_urlencoded};
 
-use crate::{Error, PATIENCE, Provider, Result, Secrets, Target, http};
+use crate::{Error, PATIENCE, Provider, Result, Secrets, Speed, Target, http};
 
 /// A key is replaced a little before its time, so that it does not end in the middle of a transfer.
 const EARLY: Duration = Duration::from_secs(5 * 60);
@@ -199,12 +199,14 @@ pub trait Keeper: Send + Sync {
     fn replace(&self, old: &str, new: &str) -> bool;
 }
 
-/// What a storage gets from outside, if its login can change while it is used.
+/// What a storage gets from outside, for example if its login can change while it is used.
 #[derive(Clone, Default)]
 pub struct Access {
     pub keeper: Option<Arc<dyn Keeper>>,
     /// Instead of the real one, for tests.
     pub service: Option<Service>,
+    /// For all storages together.
+    pub speed: Speed,
 }
 
 /// The keys of one storage.

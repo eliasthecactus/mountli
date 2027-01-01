@@ -183,6 +183,13 @@ export const text = {
     examples: "Show examples",
   },
   examples: { note: "These locations are made up.", hide: "Hide examples" },
+  speed: {
+    title: "Speed",
+    hint: "For all locations together, so that others can use the connection as well.",
+    upload: "Upload",
+    download: "Download",
+    none: "No limit",
+  },
   atLogin: "Start Mountli with this computer, so that the folders are always there",
   appearance: "Appearance",
   themes: { system: "Like the system", light: "Light", dark: "Dark" },

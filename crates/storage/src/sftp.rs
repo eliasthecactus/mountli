@@ -477,6 +477,7 @@ impl Connection {
             let handle = handle.clone();
             async move {
                 let end = (start + PIECE).min(source.size());
+                progress.turn((end - start) as usize, || {}).await;
                 session.write(handle, start, source.content()[start as usize..end as usize].to_vec()).await?;
                 progress.add(end - start);
                 Ok::<_, Error>(())

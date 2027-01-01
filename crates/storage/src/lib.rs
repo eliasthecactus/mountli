@@ -15,6 +15,7 @@ pub mod nextcloud;
 pub mod oauth;
 mod reader;
 mod sftp;
+mod speed;
 mod target;
 mod upload;
 
@@ -29,12 +30,13 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 
 pub use error::{Error, Result};
 pub use mark::Mark;
 pub use oauth::Access;
 pub use reader::Reader;
+pub use speed::Speed;
 pub use target::{Provider, Secrets, Target};
 pub use upload::{Progress, Source};
 
@@ -140,6 +142,7 @@ pub struct Storage {
     gone: Arc<Mutex<Option<Instant>>>,
     /// Unfinished files that somebody left behind.
     abandoned: Arc<Mutex<Vec<String>>>,
+    speed: Speed,
 }
 
 impl Storage {
@@ -155,7 +158,12 @@ impl Storage {
             Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
             _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
-        Ok(Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default() })
+        Ok(Self {
+            service: Arc::new(service),
+            gone: Arc::default(),
+            abandoned: Arc::default(),
+            speed: access.speed.clone(),
+        })
     }
 
     /// Whether a folder moves in one step, with everything in it. Without real folders, every file has to move.
@@ -215,6 +223,7 @@ impl Storage {
     pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
         progress.restart();
         self.rested()?;
+        let progress = &progress.within(&self.speed);
         self.remember(service!(self, replace(file, expect, source, progress)))
     }
 
@@ -275,7 +284,17 @@ impl Storage {
 
     /// A part of a file, piece by piece as it arrives. With a mark, only from this version.
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
-        service!(self, stream(file, range.clone(), mark))
+        let pieces = service!(self, stream(file, range.clone(), mark))?;
+        let brake = self.speed.down.clone();
+        Ok(Box::pin(pieces.then(move |piece| {
+            let brake = brake.clone();
+            async move {
+                if let Ok(piece) = &piece {
+                    brake.turn(piece.len(), || {}).await;
+                }
+                piece
+            }
+        })))
     }
 
     /// For a program that jumps around in a file. See [`Reader`].

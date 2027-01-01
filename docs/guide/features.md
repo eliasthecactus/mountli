@@ -56,7 +56,7 @@ Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with 
 | A sign in the menu bar or tray, and a start at login | Yes |
 | The same interface in a browser | On the same computer. From others in 0.3 |
 | Light and dark | Yes |
-| Limits for speed, and a schedule | 0.7 |
+| A limit for the speed of uploads and downloads | Yes, except on iPhone |
 | Updates that install themselves | 0.1 |
 | Statistics, accounts, advertising | Never |
 
@@ -68,4 +68,4 @@ Nextcloud, WebDAV, SFTP, FTP, S3, Azure and Google Cloud Storage are tried with 
 - **A save never fails in silence.** The outbox, the check before replacing and the second question afterwards are the core, not an option.
 - **It is free and completely open.** There is no licence key, and no part that you cannot read.
 
-What Mountain Duck has and Mountli does not have yet: locks, earlier versions, Cryptomator, limits for speed and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.
+What Mountain Duck has and Mountli does not have yet: locks, earlier versions, Cryptomator and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.

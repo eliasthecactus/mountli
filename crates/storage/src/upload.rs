@@ -12,23 +12,36 @@ use std::{
 
 use bytes::Bytes;
 
-use crate::{Error, Result};
+use crate::{Error, Result, Speed, speed::Brake};
 
 /// Counts the bytes that are on their way. Cheap to clone, and everybody sees the same number.
 #[derive(Clone, Debug, Default)]
-pub struct Progress(Arc<AtomicU64>);
+pub struct Progress {
+    sent: Arc<AtomicU64>,
+    brake: Arc<Brake>,
+}
 
 impl Progress {
     pub fn bytes(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.sent.load(Ordering::Relaxed)
     }
 
     pub(crate) fn add(&self, bytes: u64) {
-        self.0.fetch_add(bytes, Ordering::Relaxed);
+        self.sent.fetch_add(bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn restart(&self) {
-        self.0.store(0, Ordering::Relaxed);
+        self.sent.store(0, Ordering::Relaxed);
+    }
+
+    /// The same count, for somebody who has to keep to a limit.
+    pub(crate) fn within(&self, speed: &Speed) -> Self {
+        Self { sent: self.sent.clone(), brake: speed.up.clone() }
+    }
+
+    /// Waits until this many bytes may leave, see [`Brake::turn`].
+    pub(crate) async fn turn(&self, bytes: usize, waiting: impl Fn()) {
+        self.brake.turn(bytes, waiting).await;
     }
 }
 

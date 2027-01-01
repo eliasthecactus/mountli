@@ -290,6 +290,13 @@ main {
   margin: 0;
   accent-color: var(--blue);
 }
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 16px;
+  max-width: 460px;
+  padding-top: 10px;
+}
 .problem {
   margin: 20px 24px 0;
   color: var(--bad);

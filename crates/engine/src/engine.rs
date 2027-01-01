@@ -6,7 +6,7 @@ use std::{
 };
 
 use mountli_files::{Answer, Choice, Files, Wish};
-use mountli_storage::{Access, Provider, Secrets, Storage, Target, oauth::Keeper};
+use mountli_storage::{Access, Provider, Secrets, Speed, Storage, Target, oauth::Keeper};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -28,6 +28,7 @@ pub struct Engine {
     system: Box<dyn System>,
     vault: Arc<Mutex<Vault>>,
     logins: Logins,
+    speed: Speed,
     state: Mutex<State>,
     /// Does everything that waits for a server. Taken out at the end.
     runtime: Option<Runtime>,
@@ -62,8 +63,12 @@ impl Engine {
             .enable_all()
             .build()
             .map_err(|error| Error::System(error.to_string()))?;
+        let speed = Speed::default();
+        let settings = store.settings()?;
+        speed.set(settings.upload, settings.download);
         Ok(Self {
             data: data.to_owned(),
+            speed,
             system,
             vault: Arc::new(Mutex::new(vault)),
             logins: Logins::new(),
@@ -89,7 +94,8 @@ impl Engine {
     fn login(&self, id: &str, provider: Provider) -> Result<(Secrets, Access)> {
         let secrets = lock(&self.vault).get(id)?;
         let keeper = InVault { vault: self.vault.clone(), id: id.to_owned() };
-        Ok((secrets, self.logins.kept_by(provider, Arc::new(keeper))))
+        let access = self.logins.kept_by(provider, Arc::new(keeper));
+        Ok((secrets, Access { speed: self.speed.clone(), ..access }))
     }
 
     fn runtime(&self) -> Result<&Runtime> {
@@ -159,6 +165,7 @@ impl Engine {
             "settings.set" => {
                 let settings: Settings = read(call, "settings", params)?;
                 lock(&self.state).store.set_settings(&settings)?;
+                self.speed.set(settings.upload, settings.download);
             }
             "examples.show" => {
                 let on: bool = read(call, "on", params)?;
@@ -542,7 +549,7 @@ mod tests {
     fn each_change_returns_the_new_overview() {
         let engine = Engine::with_examples().unwrap();
         let after = engine.call("settings.set", json!({ "settings": { "theme": "dark" } })).unwrap();
-        assert_eq!(after["settings"]["theme"], "dark");
+        assert_eq!(after["settings"], json!({ "theme": "dark", "upload": 0, "download": 0 }));
     }
 
     /// `src/lib/types.ts` counts on these names.

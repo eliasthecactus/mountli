@@ -221,7 +221,7 @@ impl Logins {
     }
 
     pub fn kept_by(&self, provider: Provider, keeper: Arc<dyn Keeper>) -> Access {
-        Access { keeper: Some(keeper), service: self.services.get(&provider).cloned() }
+        Access { keeper: Some(keeper), service: self.services.get(&provider).cloned(), ..Access::default() }
     }
 }
 

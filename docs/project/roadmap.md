@@ -70,7 +70,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 ## Release 0.7: more control
 
-- Limits for the speed of uploads and downloads, and a schedule
+- A schedule for the speed limits
 - Folders and patterns that are never uploaded
 - A folder that is always there completely, for a backup
 - Several computers with the same locations, through a file that you move yourself

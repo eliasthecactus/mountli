@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { type Draft, type Found, read } from "./import";
 import { parse, type Route, toLocation, toLocations } from "./route";
-import type { Form, Listing, Login, Overview, Problem, Theme } from "./types";
+import type { Form, Listing, Login, Overview, Problem, Settings } from "./types";
 
 type Store = {
   overview: Overview | null;
@@ -60,7 +60,8 @@ async function look(): Promise<void> {
   }
 }
 
-export const setTheme = (theme: Theme) => change("settings.set", { settings: { theme } });
+export const setSettings = (some: Partial<Settings>) =>
+  change("settings.set", { settings: { ...useStore.getState().overview?.settings, ...some } });
 export const showExamples = (on: boolean) => change("examples.show", { on });
 export const pause = (id: string, paused: boolean) => change("location.pause", { id, paused });
 export const retry = (id: string) => change("location.retry", { id });

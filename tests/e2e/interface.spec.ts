@@ -69,6 +69,21 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+test("the speed has a limit, and the look stays as it was", async ({ page, address }) => {
+  await page.goto(address);
+  await page.evaluate(() => {
+    location.hash = "#/settings";
+  });
+  await page.getByLabel("Dark").click();
+  await expect(page.getByLabel("Dark")).toBeChecked();
+  await page.getByLabel("Upload").selectOption("1 MB/s");
+  await expect(page.getByLabel("Upload")).toHaveValue("1000000");
+  await page.reload();
+  await expect(page.getByLabel("Upload")).toHaveValue("1000000");
+  await expect(page.getByLabel("Download")).toHaveValue("0");
+  await expect(page.getByLabel("Dark")).toBeChecked();
+});
+
 test.describe("a new device", () => {
   test.use({ examples: false });
   test("explains itself and can show examples", async ({ page, address }) => {

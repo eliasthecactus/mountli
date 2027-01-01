@@ -231,6 +231,7 @@ impl Transport {
             request = request.body(self.pieces(body, pulse.clone()));
         } else if !body.is_empty() {
             if let Some(extra) = self.upload.as_ref().filter(|_| counts) {
+                extra.progress.turn(body.len(), || pulse.beat(PATIENCE)).await;
                 extra.progress.add(body.len() as u64);
             }
             request = request.body(body.to_bytes());
@@ -271,10 +272,12 @@ impl Transport {
                     return None;
                 }
                 let piece = body.split_to(body.len().min(PIECE)).to_bytes();
-                pulse.beat(if body.is_empty() { DIGESTION } else { PATIENCE });
                 if let Some(progress) = progress {
+                    // Whoever waits for a turn is not silent.
+                    progress.turn(piece.len(), || pulse.beat(PATIENCE)).await;
                     progress.add(piece.len() as u64);
                 }
+                pulse.beat(if body.is_empty() { DIGESTION } else { PATIENCE });
                 Some((Ok::<Bytes, std::io::Error>(piece), body))
             }
         }))

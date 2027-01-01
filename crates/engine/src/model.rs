@@ -249,4 +249,7 @@ pub enum Theme {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     pub theme: Theme,
+    /// What all locations together may send in a second, in bytes. Zero is no limit.
+    pub upload: u64,
+    pub download: u64,
 }

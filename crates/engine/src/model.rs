@@ -196,6 +196,8 @@ pub struct Location {
     /// Files that were changed here and on the server.
     pub conflicts: Vec<Conflict>,
     pub refused: Vec<Refused>,
+    /// What should always be on this device and cannot be fetched.
+    pub missing: Vec<Refused>,
     /// Documents that are open here and somewhere else as well.
     pub shared: Vec<Shared>,
     /// So many deletions at once that somebody should have a look first.

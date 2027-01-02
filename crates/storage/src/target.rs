@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{Error, Result, VAULT, VAULT_OPTIONS};
 
@@ -136,6 +138,26 @@ impl Target {
         keeps && self.get(VAULT).is_empty()
     }
 
+    /// Some people write their login into the address, as in `https://anna:secret@example.ch`. It does not stay there: an
+    /// address is shown, and goes into files for other computers. What has a field of its own counts more. Says whether
+    /// there was one.
+    pub fn take_login(&mut self, secrets: &mut Secrets) -> bool {
+        let Ok(mut address) = Url::parse(self.get("address")) else { return false };
+        let plain = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+        let (user, password) = (plain(address.username()), plain(address.password().unwrap_or_default()));
+        if user.is_empty() && password.is_empty() {
+            return false;
+        }
+        for (all, name, value) in [(&mut self.options, "user", user), (&mut secrets.0, "password", password)] {
+            if !value.is_empty() {
+                all.entry(name.to_owned()).or_insert(value);
+            }
+        }
+        let _ = address.set_password(None).and_then(|()| address.set_username(""));
+        self.options.insert("address".to_owned(), address.into());
+        true
+    }
+
     /// What a person recognises the location by. Never contains a login.
     pub fn address(&self) -> String {
         let plain = |address: &str| {
@@ -181,5 +203,13 @@ mod tests {
         assert_eq!(format!("{secrets:?}"), r#"["password"]"#);
         let target = Target::new(Provider::WebDav, &[("address", "https://anna:secret@cloud.example.ch/dav")]);
         assert_eq!(target.address(), "cloud.example.ch");
+        let mut secrets = Secrets::default();
+        let mut moved = target.clone();
+        assert!(moved.take_login(&mut secrets) && !moved.take_login(&mut secrets));
+        assert_eq!((moved.get("address"), moved.get("user")), ("https://cloud.example.ch/dav", "anna"));
+        assert_eq!(secrets.get("password"), "secret");
+        let mut typed = Target::new(Provider::WebDav, &[("address", "https://a%40b:x@example.ch/"), ("user", "ben")]);
+        assert!(typed.take_login(&mut secrets));
+        assert_eq!((typed.get("user"), secrets.get("password")), ("ben", "secret"));
     }
 }

@@ -100,8 +100,8 @@ impl Locks {
                 let Some(token) = token.filter(|token| fits(token)) else { return Ok(None) };
                 self.remember(file, &token);
                 if status == StatusCode::CREATED {
-                    // Somebody has just deleted the file, and the server made an empty one for the lock.
-                    self.unlock(file).await?;
+                    // Somebody has just moved or deleted the file, and the server made an empty one for the lock.
+                    self.take_back(file, &token).await?;
                     return Err(Error::Absent);
                 }
                 Ok(Some(token))
@@ -115,6 +115,20 @@ impl Locks {
             // Some servers say that they know locks and then take none, for example where somebody may only read.
             _ => Ok(None),
         }
+    }
+
+    /// Deletes the empty file that came with a lock. Nobody else can have written into it, because the lock is still
+    /// there. If it is not empty, the server means something else by its answer, and the file stays.
+    async fn take_back(&self, file: &str, token: &str) -> Result<()> {
+        let (_, about) = way::small(self.server.question(file, "<d:getcontentlength/>", "0")?).await?;
+        if String::from_utf8_lossy(&about).contains("getcontentlength>0<") {
+            let request = self.server.request(Method::DELETE, file)?.timeout(PATIENCE);
+            if way::small(request.header("If", format!("(<{token}>)"))).await?.0.is_success() {
+                self.forget(file);
+                return Ok(());
+            }
+        }
+        self.unlock(file).await
     }
 
     async fn renew(&self, file: &str) -> Result<Option<String>> {

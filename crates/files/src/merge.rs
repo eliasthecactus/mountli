@@ -209,9 +209,10 @@ impl Core {
                 match row {
                     Some(row) if row.folder == entry.folder => {
                         // The same version with another size: the server has changed it while it stored it.
-                        let other = row.size != entry.size || !same(row.mark.as_ref(), entry.mark.as_ref());
+                        let ours = same(row.mark.as_ref(), entry.mark.as_ref());
+                        let other = row.size != entry.size || !ours;
                         if !row.folder && other {
-                            self.newer(&row, entry, &mut changes, &mut old)?;
+                            self.newer(&row, entry, ours, &mut changes, &mut old)?;
                         } else if let (Some(known), Some(now)) = (&row.mark, &entry.mark)
                             && now.renews(known)
                         {
@@ -248,11 +249,11 @@ impl Core {
         Ok(changes)
     }
 
-    /// Somebody else has changed this file.
-    fn newer(&self, row: &Row, entry: &Entry, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
+    /// This file has other content on the server. `ours` says that it is the version from here with something that the server has added.
+    fn newer(&self, row: &Row, entry: &Entry, ours: bool, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
         // If it was deleted or changed here as well, the next step for this file notices it.
         if self.db.alive(row.id)? && !row.changed() && !self.written(row.id) {
-            self.db.adopt(row.id, entry)?;
+            self.db.adopt(row.id, entry, ours)?;
             old.push(row.clone());
             changes.push(Change::Content { id: row.id as u64 });
         }

@@ -274,6 +274,7 @@ const text: Words["text"] = {
     no: "Zurückholen",
   },
   refused: "Das nimmt der Server nicht an",
+  missing: "Das sollte auf diesem Gerät sein und lässt sich nicht holen",
   taken: (who) => `${who || "Jemand anderes"} hat die Datei offen, deshalb lässt sie sich nur lesen`,
   shared: {
     title: "An zwei Orten offen",

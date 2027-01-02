@@ -17,7 +17,7 @@ use std::{
     ops::Range,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -92,6 +92,8 @@ pub struct Control {
     listed: AtomicUsize,
     /// Who has locked a file, and the secret that belongs to it. Without it, the server knows no locks.
     locks: Mutex<Option<BTreeMap<String, (String, String)>>>,
+    /// Whoever locks a file that is not there gets an empty one, as RFC 4918 wants it.
+    makes_empty_files: AtomicBool,
     /// Nobody may look at these.
     closed: Mutex<Vec<String>>,
     /// What is free and what is used, if the server says it.
@@ -117,6 +119,12 @@ impl Control {
     /// From now on, the server knows locks.
     pub fn know_locks(&self) {
         lock(&self.locks).get_or_insert_default();
+    }
+
+    /// The same, and a lock for a file that is not there creates an empty one. Apache and others do this.
+    pub fn know_locks_and_make_empty_files(&self) {
+        self.know_locks();
+        self.makes_empty_files.store(true, Ordering::Relaxed);
     }
 
     /// Somebody else opens a file, and has it until `release`.
@@ -277,6 +285,7 @@ impl TestServer {
             sent: AtomicU64::new(0),
             listed: AtomicUsize::new(0),
             locks: Mutex::default(),
+            makes_empty_files: AtomicBool::new(false),
             closed: Mutex::default(),
             room: Mutex::default(),
             instead: Mutex::default(),
@@ -406,6 +415,14 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
     if lock(&control.closed).contains(&path) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let missing = lock(&control.files).get(&path).is_none();
+    // Whoever renews a lock that is not there gets no new one, and no file either.
+    let new = missing && method == "LOCK" && !request.headers().contains_key("if");
+    if new && control.makes_empty_files.load(Ordering::Relaxed) {
+        control.write(&path, "");
+        let answer = hold(&control, &method, path, request).await;
+        return if answer.status() == StatusCode::OK { (StatusCode::CREATED, answer).into_response() } else { answer };
+    }
     let Some(node) = lock(&control.files).get(&path).cloned() else { return StatusCode::NOT_FOUND.into_response() };
     if matches!(method.as_str(), "LOCK" | "UNLOCK") {
         return hold(&control, &method, path, request).await;
@@ -523,6 +540,9 @@ async fn change(control: Arc<Control>, method: &str, path: String, request: Requ
                 return StatusCode::NOT_FOUND.into_response();
             }
             files.throw_away(&path);
+            if let Some(locks) = lock(&control.locks).as_mut() {
+                locks.remove(&path);
+            }
             StatusCode::NO_CONTENT
         }
         "MOVE" if files.old(&path).is_some() => {

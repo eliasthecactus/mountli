@@ -273,6 +273,7 @@ const text: Words["text"] = {
     no: "Riprendile",
   },
   refused: "Il server non accetta questi",
+  missing: "Questi dovrebbero essere su questo dispositivo e non si possono scaricare",
   taken: (who) => `${who || "Qualcun altro"} ha aperto il file, quindi si può solo leggere`,
   shared: {
     title: "Aperto in due posti",

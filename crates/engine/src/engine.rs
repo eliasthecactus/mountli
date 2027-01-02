@@ -112,13 +112,31 @@ impl Engine {
 
     /// Shows all locations. Opening the vault can show a question of the system, so this may take a while.
     pub fn start(&self) -> Result<()> {
-        let all = lock(&self.state).store.locations()?;
+        let mut all = lock(&self.state).store.locations()?;
+        for saved in &mut all {
+            if let Err(error) = self.move_login(saved) {
+                tracing::warn!("a login stays in an address: {}", error.code());
+            }
+        }
         let known: Vec<&str> = all.iter().map(|saved| saved.id.as_str()).collect();
         if !self.data.as_os_str().is_empty() {
             locations::sweep(&self.data, &known);
         }
         self.system.only(&known);
         all.iter().filter(|saved| !saved.paused).try_for_each(|saved| self.run(saved))
+    }
+
+    /// Before this version, a login that somebody had written into the address stayed there.
+    fn move_login(&self, saved: &mut Saved) -> Result<()> {
+        let mut secrets = Secrets::default();
+        if saved.target.take_login(&mut secrets) {
+            let mut vault = lock(&self.vault);
+            secrets.0.extend(vault.get(&saved.id)?.0);
+            vault.set(&saved.id, Some(secrets))?;
+            drop(vault);
+            lock(&self.state).store.set_location(saved)?;
+        }
+        Ok(())
     }
 
     /// Starts a location, or starts it again with what is new about it.
@@ -399,10 +417,12 @@ impl Engine {
             secrets = known.secrets;
         }
         let mut target = Target { provider: form.provider, options };
+        target.take_login(&mut secrets);
         // A new location is not stored yet.
         let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
-        if let Some(old) = old {
+        if let Some(mut old) = old {
             let mut known = lock(&self.vault).get(&old.id)?;
+            old.target.take_login(&mut known);
             let [stored, second] = [VAULT, VAULT_SALT].map(|name| known.0.remove(name));
             if target.may_use_login_of(&old.target) {
                 // Both belong together. Whoever types the first one again also says whether there is a second one.
@@ -484,10 +504,23 @@ impl Engine {
     }
 
     fn export(&self, password: Option<&str>) -> Result<String> {
-        let all = lock(&self.state).store.locations()?;
+        let mut all = lock(&self.state).store.locations()?;
+        let written = all.iter_mut().map(|saved| {
+            let mut login = Secrets::default();
+            saved.target.take_login(&mut login);
+            login
+        });
+        let written: Vec<_> = written.collect();
         let secrets = password.map(|password| {
             let mut vault = lock(&self.vault);
-            let found: Result<Vec<_>> = all.iter().map(|saved| vault.get(&saved.id)).collect();
+            let found: Result<Vec<_>> = all
+                .iter()
+                .zip(written)
+                .map(|(saved, mut login)| {
+                    login.0.extend(vault.get(&saved.id)?.0);
+                    Ok(login)
+                })
+                .collect();
             Ok::<_, Error>((password, found?))
         });
         moving::write(all.iter().cloned().map(Place::from).collect(), secrets.transpose()?)
@@ -495,8 +528,9 @@ impl Engine {
 
     /// Adds every location that is not here yet. One without a login says itself what it needs.
     fn import(&self, text: &str, password: Option<&str>) -> Result<()> {
-        for (place, secrets) in moving::read(text, password)? {
-            let target = Target { provider: place.provider, options: place.options };
+        for (place, mut secrets) in moving::read(text, password)? {
+            let mut target = Target { provider: place.provider, options: place.options };
+            target.take_login(&mut secrets);
             let here = lock(&self.state).store.locations()?;
             if here.iter().any(|saved| saved.target.same_files(&target) && saved.target.may_use_login_of(&target)) {
                 continue;
@@ -759,6 +793,16 @@ impl From<Decision> for Choice {
     }
 }
 
+/// Whether a call brings a location in a folder of the computer that runs this. It reads the parameters with the same
+/// types as the call itself, because JSON has more than one way to write the same thing.
+pub fn asks_for_this_computer(params: &Value) -> bool {
+    let form = params.get("form").and_then(|form| Form::deserialize(form).ok());
+    let text = params.get("text").and_then(Value::as_str);
+    let file = text.and_then(|text| serde_json::from_str::<moving::File>(text).ok());
+    let places = file.iter().flat_map(|file| &file.locations).map(|place| place.provider);
+    form.map(|form| form.provider).into_iter().chain(places).any(|provider| provider == Provider::Local)
+}
+
 fn read<T: DeserializeOwned>(call: &str, name: &str, mut params: Value) -> Result<T> {
     let value = params.get_mut(name).map(Value::take).unwrap_or_default();
     serde_json::from_value(value)
@@ -964,6 +1008,35 @@ mod tests {
         let id = engine.overview().unwrap().locations.remove(0).id;
         assert_eq!(engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0]["name"], "Letter.txt");
         assert_eq!(engine.login(&id, Provider::WebDav).unwrap().0.get("password"), "secret");
+    }
+
+    /// Some people copy an address that has the login in it. An address is shown, and goes into files without logins.
+    #[test]
+    fn a_login_does_not_stay_in_an_address() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let with_login = server.address().replace("://", "://anna:hunter%402@");
+        let form = json!({ "name": "Cloud", "provider": "webdav", "options": { "address": with_login } });
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let clean = |engine: &Engine| {
+            let (all, file) = (engine.call("overview", json!({})), engine.call("locations.export", json!({})));
+            assert!(!all.unwrap().to_string().contains("hunter") && !file.unwrap().to_string().contains("hunter"));
+            let target = lock(&engine.state).store.location(&id).unwrap().target;
+            assert_eq!(target.get("user"), "anna");
+            assert_eq!(engine.login(&id, Provider::WebDav).unwrap().0.get("password"), "hunter@2");
+        };
+        clean(&engine);
+        // An earlier version has left it there.
+        let mut old = lock(&engine.state).store.location(&id).unwrap();
+        old.target.options = [("address".to_owned(), with_login)].into();
+        lock(&engine.state).store.set_location(&old).unwrap();
+        lock(&engine.vault).set(&id, None).unwrap();
+        assert!(!engine.call("locations.export", json!({})).unwrap().to_string().contains("hunter"));
+        drop(engine);
+        let engine = open(dir.path());
+        engine.start().unwrap();
+        clean(&engine);
     }
 
     #[test]

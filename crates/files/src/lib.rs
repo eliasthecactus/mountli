@@ -9,13 +9,14 @@ mod hold;
 mod listen;
 mod merge;
 mod names;
+mod photos;
 mod sync;
 mod trash;
 mod versions;
 mod wish;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, File, TryLockError},
     io::{Read, Seek, SeekFrom, Write},
     ops::Range,
@@ -35,7 +36,8 @@ use tokio::{
 
 use content::{Content, here};
 use db::{Db, ROOT, Row, millis, moment};
-pub use names::{Never, stays_here};
+pub use names::{Never, numbered, stays_here};
+pub use photos::Photo;
 pub use wish::{Answer, Look, Wish};
 
 #[derive(Clone, Debug)]
@@ -191,6 +193,9 @@ pub struct Status {
     pub conflicts: Vec<Conflict>,
     /// Path and reason of everything that the server does not take.
     pub problems: Vec<(String, String)>,
+    /// The same for what should always stay on this device and cannot be fetched.
+    #[serde(default)]
+    pub missing: Vec<(String, String)>,
     /// Path of every document that is open here and somewhere else as well, and who has it open there.
     pub shared: Vec<(String, String)>,
     /// Space on this device.
@@ -251,6 +256,16 @@ struct Upload {
     cancel: Arc<Notify>,
 }
 
+impl Upload {
+    /// As long as a part is missing, the server cannot have taken the file, and stopping is safe. After that, nobody
+    /// would know which version the server has, and the next one would look like a change of somebody else.
+    fn stop(&self) {
+        if self.progress.bytes() + (1 << 20) < self.size {
+            self.cancel.notify_one();
+        }
+    }
+}
+
 /// Everything that changes, behind one lock. Nobody waits for a server while holding it.
 struct Core {
     db: Db,
@@ -279,6 +294,8 @@ struct Core {
     link: Link,
     since: SystemTime,
     saved: VecDeque<(i64, SystemTime)>,
+    /// What should be here and cannot be fetched, and why.
+    missing: BTreeMap<i64, String>,
     again: Instant,
     pause: Duration,
     /// Folders that the server does not let go. They are deleted where they are.
@@ -349,6 +366,7 @@ impl Files {
             link: Link::Unknown,
             since: SystemTime::now(),
             saved: VecDeque::new(),
+            missing: BTreeMap::new(),
             again: Instant::now(),
             pause: Duration::ZERO,
             rooted: HashSet::new(),
@@ -1586,6 +1604,7 @@ impl Core {
             transfers,
             conflicts: self.db.conflicts()?.into_iter().map(conflict).collect(),
             problems: problems.collect(),
+            missing: self.missing.iter().map(|(id, why)| (path(*id), why.clone())).collect(),
             shared: self.shared(),
             here: self.db.space()?,
             since: self.since,
@@ -1689,10 +1708,7 @@ impl Core {
     /// The content that is not the one of the server any more. Nobody needs what is being sent now, if something is.
     fn changed_content(&mut self, shared: &Shared, id: i64) -> Result<Arc<Content>> {
         if let Some(upload) = self.uploads.get(&id) {
-            // As long as a part is missing, the server cannot have taken the file. Then stopping is safe, and saves time.
-            if upload.progress.bytes() + (1 << 20) < upload.size {
-                upload.cancel.notify_one();
-            }
+            upload.stop();
         }
         let row = self.db.get(id)?;
         let content = self.content(shared, &row)?;

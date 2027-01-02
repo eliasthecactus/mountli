@@ -214,7 +214,7 @@ impl App {
             );
         }
         // Whoever knows the password sees the locations, and not everything else on the computer that serves them.
-        if self.site != Site::Local && about_this_computer(params) {
+        if self.site != Site::Local && mountli_engine::asks_for_this_computer(params) {
             let message = "A folder of the server itself can only be added there, with the app or with mountli add.";
             return Some(
                 (StatusCode::FORBIDDEN, Json(json!({ "code": "refused", "message": message }))).into_response(),
@@ -466,14 +466,6 @@ async fn call(State(app): State<App>, Path(name): Path<String>, Json(params): Js
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
-}
-
-/// Whether a form, or a file with locations, asks for a folder of the computer that runs this.
-fn about_this_computer(params: &Value) -> bool {
-    let here = |place: &Value| place.get("provider").is_some_and(|provider| provider == "local");
-    let text = params.get("text").and_then(Value::as_str);
-    let file = text.and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_default();
-    params.get("form").is_some_and(here) || file["locations"].as_array().is_some_and(|all| all.iter().any(here))
 }
 
 fn only_looking() -> Response {

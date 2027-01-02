@@ -4,6 +4,7 @@
 //! takes the next step that is possible: first new folders, then new names, then deletions. Uploads run next to that.
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
@@ -307,7 +308,7 @@ impl Shared {
         // Somebody has changed it before it moved. If it was changed or deleted here as well, the old mark stays, and
         // the next step for this file notices that there is another version.
         if core.db.alive(row.id)? && !current.changed() && !core.written(row.id) {
-            core.db.adopt(row.id, &entry)?;
+            core.db.adopt(row.id, &entry, false)?;
             // Who has it open keeps the old version. Everybody else gets the new one.
             core.contents.remove(&row.id);
             core.discard(self, row.id, current.store);
@@ -901,7 +902,7 @@ pub async fn save_money(shared: Arc<Shared>, mut costly: watch::Receiver<bool>) 
     while costly.changed().await.is_ok() {
         if shared.saves() {
             tracing::info!("content waits, because the network costs money");
-            shared.core().uploads.values().for_each(|upload| upload.cancel.notify_one());
+            shared.core().uploads.values().for_each(Upload::stop);
         } else {
             shared.wake.notify_one();
             shared.keep.notify_one();
@@ -913,28 +914,48 @@ pub async fn save_money(shared: Arc<Shared>, mut costly: watch::Receiver<bool>) 
 impl Shared {
     async fn fetch_kept(self: &Arc<Self>) -> Result<()> {
         let mut waiting: Vec<Row> = self.core().db.kept()?;
+        let mut missing = BTreeMap::new();
         while let Some(row) = waiting.pop() {
             if self.saves() {
                 return Ok(());
             }
             if !row.folder {
-                self.fetch(row.id).await?;
+                missing.extend(self.one(row.id, self.fetch(row.id).await)?);
                 continue;
             }
-            match self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await {
-                Ok(()) | Err(Error::Absent) => {}
-                Err(error) => return Err(error),
-            }
+            let looked = self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await;
+            missing.extend(self.one(row.id, looked)?);
             let (folders, files): (Vec<_>, Vec<_>) =
                 self.core().db.children(row.id)?.into_iter().partition(|row| row.folder);
             waiting.extend(folders);
-            let missing = files.into_iter().filter(|row| row.blocks.as_ref().is_none_or(|blocks| !blocks.is_empty()));
-            let mut fetched = stream::iter(missing).map(|row| self.fetch(row.id)).buffer_unordered(4);
-            while let Some(result) = fetched.next().await {
-                result?;
+            let wanted = files.into_iter().filter(|row| row.blocks.as_ref().is_none_or(|blocks| !blocks.is_empty()));
+            let fetch = async |row: Row| (row.id, self.fetch(row.id).await);
+            let mut fetched = stream::iter(wanted).map(fetch).buffer_unordered(4);
+            while let Some((id, result)) = fetched.next().await {
+                missing.extend(self.one(id, result)?);
             }
         }
+        let mut core = self.core();
+        if core.missing != missing {
+            core.missing = missing;
+            drop(core);
+            self.announce(Change::Status);
+        }
         Ok(())
+    }
+
+    /// A file that nobody can read does not stop the others, but somebody has to hear about it.
+    fn one(&self, id: i64, result: Result<()>) -> Result<Option<(i64, String)>> {
+        match result {
+            Ok(()) | Err(Error::Absent) => Ok(None),
+            Err(error) if stops(&error) || matches!(error, Error::Unreachable(_) | Error::Full | Error::Here(_)) => {
+                Err(error)
+            }
+            Err(error) => {
+                tracing::warn!("a file cannot be kept on this device: {}", error.kind());
+                Ok(Some((id, error.to_string())))
+            }
+        }
     }
 
     async fn fetch(self: &Arc<Self>, id: i64) -> Result<()> {

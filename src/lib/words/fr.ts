@@ -277,6 +277,7 @@ const text: Words["text"] = {
     no: "Les reprendre",
   },
   refused: "Le serveur n'accepte pas ceci",
+  missing: "Ceci devrait être sur cet appareil et ne peut pas être récupéré",
   taken: (who) => `${who || "Quelqu'un d'autre"} a ouvert le fichier, il ne peut donc être que lu`,
   shared: {
     title: "Ouvert à deux endroits",

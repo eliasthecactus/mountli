@@ -50,6 +50,15 @@ pub fn document<'a>(sign: &str, names: impl IntoIterator<Item = &'a str>) -> Opt
     exact.or_else(|| found.next().filter(|_| found.next().is_none()).map(|(at, _)| at))
 }
 
+/// Another name if somebody has this one already, such as `Letter (1).txt`.
+pub fn numbered(name: &str, number: u32) -> String {
+    match name.rfind('.') {
+        _ if number == 0 => name.to_owned(),
+        Some(dot) if dot > 0 => format!("{} ({number}){}", &name[..dot], &name[dot..]),
+        _ => format!("{name} ({number})"),
+    }
+}
+
 /// Names that a person never wants on the server, such as `node_modules` or `*.tmp`. A `*` stands for any text and a `?`
 /// for one sign. Capital letters make no difference.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -140,6 +149,14 @@ pub fn second(name: &str, (day, month): (u32, u32), number: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        assert_eq!(numbered("Letter.txt", 0), "Letter.txt");
+        assert_eq!(numbered("Letter.txt", 1), "Letter (1).txt");
+        assert_eq!(numbered(".profile", 2), ".profile (2)");
+        assert_eq!(numbered("Letters", 3), "Letters (3)");
+    }
 
     #[test]
     fn the_second_version_keeps_its_ending() {

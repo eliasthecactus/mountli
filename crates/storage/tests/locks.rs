@@ -97,6 +97,21 @@ async fn a_lock_that_the_server_has_forgotten_is_taken_again() {
     assert_eq!(server.control.read("/a.docx").unwrap(), "three");
 }
 
+/// Anna has moved the document away while the laptop of Ben was asleep. Nobody may find an empty one in its place.
+#[tokio::test]
+async fn a_lock_leaves_no_empty_file_behind() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Plan.docx", "one");
+    server.control.know_locks_and_make_empty_files();
+    let storage = connect(&server, "");
+    storage.lock("/Plan.docx").await.unwrap().unwrap();
+    server.control.release("/Plan.docx");
+    server.control.remove("/Plan.docx");
+    assert_eq!(storage.lock("/Plan.docx").await, Err(Error::Absent));
+    assert!(server.control.all().is_empty() && server.control.locked().is_empty());
+    assert_eq!(storage.lock_of("/Plan.docx"), None);
+}
+
 #[tokio::test]
 async fn a_locked_file_says_nothing_about_the_server() {
     let server = TestServer::empty().unwrap();

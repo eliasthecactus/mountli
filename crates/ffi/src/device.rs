@@ -19,7 +19,7 @@ use std::{
 
 use futures_util::FutureExt;
 use mountli_engine::{Engine, Provider};
-use mountli_files::{Change, Files, Handle, Item, Link};
+use mountli_files::{Change, Files, Handle, Item, Link, numbered};
 use mountli_storage::Error;
 use mountli_system::documents::{DOCUMENTS, Documents, News, Place};
 use tokio::{
@@ -470,15 +470,6 @@ fn describe(place: &Place, item: Item) -> Document {
     }
 }
 
-/// `Letter.txt` becomes `Letter (1).txt`.
-fn numbered(name: &str, number: u32) -> String {
-    match name.rfind('.') {
-        _ if number == 0 => name.to_owned(),
-        Some(dot) if dot > 0 => format!("{} ({number}){}", &name[..dot], &name[dot..]),
-        _ => format!("{name} ({number})"),
-    }
-}
-
 fn service(provider: Provider) -> &'static str {
     match provider {
         Provider::WebDav => "WebDAV",
@@ -569,7 +560,7 @@ mod tests {
 
         fn bring_photos(&self, server: &TestServer, folder: &str) {
             let options = json!({ "address": server.address() });
-            let form = json!({ "name": "Cloud", "provider": "webdav", "options": options, "photos": folder });
+            let form = json!({ "name": "Cloud", "provider": "webdav", "options": options, "photos": folder, "never": ["*.mp4"] });
             let params = json!({ "id": self.location, "form": form }).to_string();
             self.device.call("location.change".to_owned(), params).unwrap();
         }
@@ -624,6 +615,8 @@ mod tests {
         }
         server.control.write("/Phone/Camera/2027/01/1.jpg", "another sea");
         server.control.write("/Phone/Camera/2027/01/2.jpg", "a lake");
+        // Some cameras make every file the same size.
+        server.control.write("/Phone/Camera/2027/01/3.dng", "a tree");
         let phone = phone(&server, false);
         let (device, location) = (&phone.device, || phone.location.clone());
         let photo = |number: i64, name: &str, content: &str| Photo {
@@ -638,16 +631,21 @@ mod tests {
             photo.clone()
         };
         let (sea, lake) = (photo(1, "1.jpg", "the sea"), photo(2, "2.jpg", "a lake"));
+        let (hill, film) = (photo(3, "3.dng", "a hill"), photo(4, "4.mp4", "a film"));
         assert!(device.photo_places().unwrap().is_empty());
         assert_eq!(device.add_photos(location(), vec![bring(&sea, "the sea")]), Err(Failure::Absent));
         phone.bring_photos(&server, " Phone / Camera/");
         assert_eq!(device.photo_places().unwrap(), [PhotoPlace { location: location(), saving: false }]);
-        let all = vec![sea.clone(), lake.clone()];
-        assert_eq!(device.new_photos(location(), all.clone()).unwrap(), all);
-        device.add_photos(location(), vec![bring(&sea, "the sea"), bring(&lake, "a lake")]).unwrap();
+        // Nobody copies what is never uploaded, and nobody notes that it has arrived.
+        let mut all = vec![sea.clone(), lake.clone(), hill.clone(), film.clone()];
+        assert_eq!(device.new_photos(location(), all.clone()).unwrap(), all[..3]);
+        assert_eq!(all.pop(), Some(film.clone()));
+        let copies = vec![bring(&sea, "the sea"), bring(&lake, "a lake"), bring(&hill, "a hill")];
+        device.add_photos(location(), copies).unwrap();
         let there = server.control.all();
         let there: Vec<_> = there.keys().filter_map(|path| path.strip_prefix("/Phone/Camera/2027/01/")).collect();
-        assert_eq!(there, ["1 (1).jpg", "1.jpg", "2.jpg"]);
+        assert_eq!(there, ["1 (1).jpg", "1.jpg", "2.jpg", "3 (1).dng", "3.dng"]);
+        assert_eq!(server.control.read("/Phone/Camera/2027/01/3 (1).dng").unwrap(), "a hill");
         assert_eq!(server.control.read("/Phone/Camera/2027/01/1 (1).jpg").unwrap(), "the sea");
         // Deleted there is deleted there. The phone needs no copy of what it has already.
         server.control.remove("/Phone/Camera/2027/01/1 (1).jpg");
@@ -808,13 +806,5 @@ mod tests {
         assert_eq!(recent().into_iter().map(|document| document.name).collect::<Vec<_>>(), ["Letter.txt", "New.txt"]);
         phone.device.remove(phone.location.clone(), new.id).unwrap();
         assert_eq!(recent().len(), 1);
-    }
-
-    #[test]
-    fn a_number_goes_in_front_of_the_ending() {
-        assert_eq!(numbered("Letter.txt", 0), "Letter.txt");
-        assert_eq!(numbered("Letter.txt", 1), "Letter (1).txt");
-        assert_eq!(numbered(".profile", 2), ".profile (2)");
-        assert_eq!(numbered("Letters", 3), "Letters (3)");
     }
 }

@@ -376,13 +376,16 @@ impl Db {
         Ok(())
     }
 
-    /// Takes what the server has. The old content here is worth nothing any more.
-    pub fn adopt(&self, id: i64, entry: &Entry) -> Result<()> {
+    /// Takes what the server has. The old content here is worth nothing any more. If the new one is still `ours`, a
+    /// program that goes on with the old one has not missed anything.
+    pub fn adopt(&self, id: i64, entry: &Entry, ours: bool) -> Result<()> {
         self.run(
             "UPDATE item SET size = :size, modified = :modified, mark = :mark, sent = version, edition = edition + 1,
-                outside = edition + 1, store = 0, blocks = NULL, here = 0, problem = NULL WHERE id = :id",
+                outside = iif(:ours, outside, edition + 1), store = 0, blocks = NULL, here = 0, problem = NULL
+             WHERE id = :id",
             named_params! {
                 ":id": id,
+                ":ours": ours,
                 ":size": entry.size,
                 ":modified": entry.modified.map_or(0, millis),
                 ":mark": entry.mark.as_ref().map(Mark::as_str),

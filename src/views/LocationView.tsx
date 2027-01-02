@@ -121,18 +121,8 @@ export function LocationView({ location, can, narrow }: Props) {
           </ul>
         </section>
       )}
-      {location.refused.length > 0 && (
-        <section className="notice">
-          <b>{text.refused}</b>
-          <ul>
-            {location.refused.map(({ name, reason }) => (
-              <li key={name}>
-                {name}: {say(reason)}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <Unable title={text.refused} files={location.refused} />
+      <Unable title={text.missing} files={location.missing} />
       <fieldset className="tabs" aria-label={location.name}>
         {all.map((name) => (
           <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}>
@@ -144,6 +134,23 @@ export function LocationView({ location, can, narrow }: Props) {
       {tab === "files" && !paused && <FilesView location={location} can={can} />}
       {tab === "here" && <Kept location={location} can={can} />}
     </article>
+  );
+}
+
+/** Files that something did not work with, and why. */
+function Unable({ title, files }: { title: string; files: Location["refused"] }) {
+  if (files.length === 0) return null;
+  return (
+    <section className="notice">
+      <b>{title}</b>
+      <ul>
+        {files.map(({ name, reason }) => (
+          <li key={name}>
+            {name}: {say(reason)}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

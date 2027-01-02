@@ -66,6 +66,8 @@ export type Location = {
   waiting: { changes: number; bytes: number; saving: boolean };
   conflicts: Conflict[];
   refused: { name: string; reason: string }[];
+  /** What should always be on this device and cannot be fetched. */
+  missing: { name: string; reason: string }[];
   /** Documents that are open here and somewhere else as well. */
   shared: { name: string; who: string }[];
   deletions: number;

@@ -43,6 +43,25 @@ impl From<Error> for Fault {
     }
 }
 
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
+/// Whether somewhere in this folder is something that no list shows. Nobody who deletes the folder knows about it.
+fn hides_something(folder: &Path) -> io::Result<bool> {
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if item.file_name().to_str().is_none() || !(kind.is_dir() || kind.is_file() || kind.is_symlink()) {
+            return Ok(true);
+        }
+        if kind.is_dir() && hides_something(&item.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The texts of the system contain paths, so none of them is passed on.
 impl From<Fault> for Error {
     fn from(fault: Fault) -> Self {
@@ -135,12 +154,20 @@ impl Local {
             for item in fs::read_dir(local.path(&folder)?)? {
                 let item = item?;
                 let name = item.file_name();
-                // A link that leads nowhere, or something that is neither a file nor a folder.
-                let Ok(about) = fs::metadata(item.path()) else { continue };
+                let about = match fs::metadata(item.path()) {
+                    Ok(about) => about,
+                    // A link that leads nowhere, or something that has just been deleted. Every other error says nothing
+                    // about the file, and whoever leaves it out would take it for deleted.
+                    Err(error) if item.file_type().is_ok_and(|kind| kind.is_symlink()) || gone(&error) => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                // The others are neither files nor folders.
                 if let Some(name) = name.to_str().filter(|_| about.is_dir() || about.is_file()) {
                     found.push(Self::entry(name, &about));
                 }
             }
+            // The disk may have been pulled out in the middle.
+            fs::metadata(local.path(&folder)?)?;
             Ok(found)
         })
         .await
@@ -289,6 +316,10 @@ impl Local {
             if fs::symlink_metadata(&path)?.is_symlink() {
                 return Ok(fs::remove_file(path)?);
             }
+            if hides_something(&path)? {
+                let why = "there are files in this folder that Mountli cannot show";
+                return Err(Error::Refused(why.to_owned()).into());
+            }
             Ok(fs::remove_dir_all(path)?)
         })
         .await
@@ -349,6 +380,51 @@ mod tests {
         assert!(matches!(local.list("/").await, Err(Error::Unreachable(_))));
         assert!(matches!(local.look("/a.txt", false).await, Err(Error::Unreachable(_))));
         assert!(matches!(local.create_folder("/New").await, Err(Error::Unreachable(_))));
+    }
+
+    /// A list without some of the files would mean that they were deleted, and a second copy of them would go as well.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_cannot_be_looked_at_is_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Work");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "one").unwrap();
+        // The names can be read, and nothing else.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o400)).unwrap();
+        let looked = fs::metadata(folder.join("a.txt"));
+        let local = Local::new(&target(dir.path().to_str().unwrap())).unwrap();
+        let listed = local.list("/Work").await;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        // The administrator may do everything.
+        assert!(looked.is_ok() || listed.is_err(), "{listed:?}");
+        assert_eq!(local.list("/Work").await.unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_with_something_that_nobody_was_shown_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Old/Deep")).unwrap();
+        fs::write(dir.path().join("Old/a.txt"), "one").unwrap();
+        let hidden = dir.path().join("Old/Deep/s");
+        let _socket = std::os::unix::net::UnixListener::bind(&hidden).unwrap();
+        let local = Local::new(&target(dir.path().to_str().unwrap())).unwrap();
+        assert!(matches!(local.delete_folder("/Old").await, Err(Error::Refused(_))));
+        assert!(dir.path().join("Old/a.txt").is_file());
+        fs::remove_file(hidden).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            let old = dir.path().join("Old/Deep").join(OsStr::from_bytes(b"Gr\xfcsse.txt"));
+            fs::write(&old, "from long ago").unwrap();
+            assert!(local.list("/Old/Deep").await.unwrap().is_empty());
+            assert!(matches!(local.delete_folder("/Old").await, Err(Error::Refused(_))));
+            fs::remove_file(old).unwrap();
+        }
+        local.delete_folder("/Old").await.unwrap();
+        assert!(!dir.path().join("Old").exists());
     }
 
     #[tokio::test]

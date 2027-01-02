@@ -37,6 +37,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         waiting: Waiting::default(),
         conflicts: Vec::new(),
         refused: Vec::new(),
+        missing: Vec::new(),
         shared: Vec::new(),
         deletions: 0,
         unreachable_since: None,

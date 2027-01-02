@@ -12,9 +12,13 @@ use std::{
 
 use common::{Device, device_with, on_server, quick, texts};
 use mountli_files::{Files, Item, Options, State};
-use mountli_storage::Error;
+use mountli_storage::{
+    Error, Provider, Secrets, Storage, Target,
+    oauth::{Access, Service},
+};
 use mountli_testserver::{
     Fault, TestServer,
+    accounts::Accounts,
     content::{self, BIG, BIG_SIZE},
 };
 use tempfile::TempDir;
@@ -105,6 +109,35 @@ async fn a_copy_goes_although_its_upload_took_long() {
         assert!(start.elapsed() < Duration::from_secs(8), "the copy is still here{}", device.rows());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// SharePoint writes something into every document. Whoever saves twice in a row has not seen that, and is still alone.
+#[tokio::test]
+async fn what_sharepoint_adds_to_a_document_is_no_change_of_somebody_else() {
+    let (accounts, desk, dir) = (Accounts::start().unwrap(), Desk::new(), tempfile::tempdir().unwrap());
+    let mut service = Service::of(Provider::OneDrive).unwrap();
+    (service.keys, service.files) = (format!("{}/keys", accounts.address()), Some(accounts.address()));
+    let site = "https://contoso.sharepoint.com/sites/Team";
+    let target = Target::new(Provider::OneDrive, &[("client", "mountli"), ("site", site)]);
+    let login = Secrets([("refresh".to_owned(), accounts.sign_in())].into());
+    let access = Access { service: Some(service), ..Access::default() };
+    let files = Files::open(dir.path(), Storage::with(&target, &login, &access).unwrap(), options()).unwrap();
+    let letter = files.at("/Letter.txt").await.unwrap();
+    let start = Instant::now();
+    let first = files.take_if(letter.id, letter.edition, &desk.file("PK, the first"), time(0), || true).await.unwrap();
+    while files.about(letter.id).unwrap().edition == first.edition {
+        assert!(start.elapsed() < Duration::from_secs(20), "nobody has noticed it");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The program still has what it has saved itself.
+    files.take_if(letter.id, first.edition, &desk.file("PK, the second"), time(9), || true).await.unwrap();
+    while files.status().unwrap().waiting_changes > 0 {
+        assert!(start.elapsed() < Duration::from_secs(40), "{:?}", files.status());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(accounts.letter().last().unwrap().starts_with("PK, the second"));
+    assert!(files.status().unwrap().conflicts.is_empty());
+    assert_eq!(files.list(Files::ROOT).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

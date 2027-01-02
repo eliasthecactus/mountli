@@ -17,7 +17,7 @@ mod store;
 pub mod system;
 pub mod vault;
 
-pub use engine::Engine;
+pub use engine::{Engine, asks_for_this_computer};
 pub use error::{Error, Result};
 pub use language::Language;
 pub use model::*;

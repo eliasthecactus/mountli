@@ -401,9 +401,11 @@ async fn everything_can_be_kept_here() {
     for folder in ["/Work", "/Work/Deep"] {
         server.control.create_folder(folder);
     }
-    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt"] {
+    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt", "/Work/Outlook.pst"] {
         server.control.write(name, "text");
     }
+    // One of them cannot be read. The others come nevertheless, and somebody hears about it.
+    server.control.close("/Work/Outlook.pst");
     let device = device(&server);
     device.files.keep(Files::ROOT, true).unwrap();
     let start = Instant::now();
@@ -415,6 +417,9 @@ async fn everything_can_be_kept_here() {
         }
     }
     assert!(device.files.stays(device.files.at("/Work/Deep/c.txt").await.unwrap().id).unwrap());
+    eventually(|| !device.files.status().unwrap().missing.is_empty()).await;
+    let missing = device.files.status().unwrap().missing;
+    assert_eq!(missing.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/Work/Outlook.pst"]);
 }
 
 #[tokio::test]
@@ -475,7 +480,8 @@ async fn an_upload_stops_when_the_network_begins_to_cost_money() {
     let server = TestServer::empty().unwrap();
     let (network, costly) = tokio::sync::watch::channel(true);
     let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
-    device.write("/film.mp4", "a long film").await.unwrap();
+    let film = "a long film ".repeat(1 << 20);
+    device.write("/film.mp4", &film).await.unwrap();
     server.control.fall_silent();
     network.send_replace(false);
     eventually(|| !device.files.status().unwrap().transfers.is_empty()).await;
@@ -486,7 +492,28 @@ async fn an_upload_stops_when_the_network_begins_to_cost_money() {
     assert!(server.control.read("/film.mp4").is_none());
     network.send_replace(false);
     device.finish().await;
-    assert_eq!(server.control.read("/film.mp4").unwrap(), "a long film");
+    assert_eq!(server.control.read("/film.mp4").unwrap(), film);
+}
+
+/// The server has the whole file and is about to say so. Whoever stops then does not know which version is there, and
+/// the next change looks like one of somebody else.
+#[tokio::test]
+async fn an_upload_that_may_have_arrived_goes_on_when_the_network_begins_to_cost_money() {
+    let server = TestServer::empty().unwrap();
+    let (network, costly) = tokio::sync::watch::channel(false);
+    let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
+    device.write("/Letter.txt", "one").await.unwrap();
+    device.finish().await;
+    server.control.fail([Fault::Busy(Duration::from_secs(1))]);
+    device.write("/Letter.txt", "two").await.unwrap();
+    eventually(|| !device.files.status().unwrap().transfers.is_empty()).await;
+    network.send_replace(true);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    device.write("/Letter.txt", "three").await.unwrap();
+    network.send_replace(false);
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "three")]));
+    assert!(device.files.status().unwrap().conflicts.is_empty());
 }
 
 #[tokio::test]

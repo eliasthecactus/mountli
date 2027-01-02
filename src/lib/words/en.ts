@@ -270,6 +270,7 @@ const text = {
     no: "Bring them back",
   },
   refused: "The server does not take these",
+  missing: "These should be on this device and cannot be fetched",
   taken: (who: string) => `${who || "Somebody else"} has it open, so it can only be read`,
   shared: {
     title: "Open in two places",

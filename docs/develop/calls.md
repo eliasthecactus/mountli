@@ -176,6 +176,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
   "waiting": { "changes": 2, "bytes": 214000000, "saving": false },
   "conflicts": [{ "id": 12, "mine": "Plan (from this device, 1 Jan).dwg", "other": "Plan.dwg", "at": 1798761600 }],
   "refused": [{ "name": "Film.mov", "reason": "The storage is full." }],
+  "missing": [],
   "shared": [{ "name": "/Offer.docx", "who": "ben" }],
   "deletions": 0,
   "unreachableSince": null,
@@ -190,7 +191,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 - `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive`, `onedrive` or `local`.
 - `place` is where the files are: `both`, `sending`, `server`, `conflict` or `unreachable`. The interface draws it as [two dots](/guide/two-dots).
 - `folder` is where it is on this device, `null` if the system shows it in another way.
-- `problem` is what keeps the whole location from working, `refused` single changes that the server does not take. `shared` are documents that are [open here and somewhere else](/guide/locks), each with its `name` and `who` has it open there.
+- `problem` is what keeps the whole location from working, `refused` single changes that the server does not take, and `missing` files that should always be on this device and cannot be fetched. `shared` are documents that are [open here and somewhere else](/guide/locks), each with its `name` and `who` has it open there.
 - `deletions` is not zero when so many files were deleted that a person has to agree first.
 - `kind` is `file`, `folder` or `image`.
 - Sizes are in bytes, times in seconds since 1970.

@@ -256,6 +256,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         waiting: Waiting::default(),
         conflicts: Vec::new(),
         refused: Vec::new(),
+        missing: Vec::new(),
         shared: Vec::new(),
         deletions: 0,
         unreachable_since: None,
@@ -316,7 +317,8 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
             at: seconds(found.time),
         })
         .collect();
-    location.refused = status.problems.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
+    let named = |all: Vec<(String, String)>| all.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
+    (location.refused, location.missing) = (named(status.problems), named(status.missing));
     location.shared = status.shared.into_iter().map(|(name, who)| Shared { name, who }).collect();
     location.kept = kept
         .into_iter()

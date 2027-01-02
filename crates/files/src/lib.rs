@@ -1402,6 +1402,8 @@ impl Shared {
         }
         let sending: HashSet<i64> = core.uploads.keys().copied().collect();
         core.db.change(|db| {
+            // What the server did not take does not matter any more.
+            below.iter().chain([&row]).try_for_each(|item| db.set_problem(item.id, None))?;
             for item in &below {
                 match &item.there {
                     // Goes together with the folder above it.
@@ -1598,7 +1600,12 @@ impl Core {
             other_path: path(other),
             time: moment(time),
         };
-        let problems = self.db.troubled()?.into_iter().map(|row| (path(row.id), row.problem.unwrap_or_default()));
+        // What is deleted here has no place any more, and people know it by the one that it had.
+        let place = |row: &Row| match (&row.parent, &row.there) {
+            (None, Some((above, _))) => sync::join(&self.db.server_path(*above).unwrap_or_default(), &row.name),
+            _ => path(row.id),
+        };
+        let problems = self.db.troubled()?.into_iter().map(|row| (place(&row), row.problem.unwrap_or_default()));
         let next = waiting.iter().filter(|row| !self.uploads.contains_key(&row.id)).take(SOME);
         let past = |row: Row, time| Past { path: path(row.id), time, state: self.state(&row) };
         // Deleted in the meantime: nothing to say about it any more.

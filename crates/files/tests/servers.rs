@@ -101,7 +101,6 @@ async fn a_deletion_stays_in_its_folder() {
             files.remove(item.id, true).unwrap();
             let begun = Instant::now();
             let gone = loop {
-                files.wake();
                 let status = files.status().unwrap();
                 if status.problems.len() > before.problems.len() {
                     break false;

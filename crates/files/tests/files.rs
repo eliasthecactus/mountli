@@ -314,6 +314,24 @@ async fn a_change_is_worth_more_than_a_deletion() {
 }
 
 #[tokio::test]
+async fn a_refused_deletion_keeps_no_other_waiting() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Keep");
+    server.control.write("/Keep/Stays.txt", "x");
+    server.control.write("/Keep/Goes.txt", "x");
+    let device = device(&server);
+    assert_eq!(device.names("/Keep").await.len(), 2);
+    server.control.fail([Fault::Refused(403)]);
+    device.remove("/Keep/Stays.txt").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let problems = device.files.status().unwrap().problems;
+    assert_eq!(problems.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/Keep/Stays.txt"]);
+    device.remove("/Keep/Goes.txt").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(on_server(&server), texts(&[("/Keep/", ""), ("/Keep/Stays.txt", "x")]));
+}
+
+#[tokio::test]
 async fn many_deletions_need_a_yes() {
     let server = TestServer::empty().unwrap();
     server.control.create_folder("/Many");

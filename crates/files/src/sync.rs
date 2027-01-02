@@ -699,7 +699,7 @@ impl Step {
     }
 }
 
-fn join(folder: &str, name: &str) -> String {
+pub fn join(folder: &str, name: &str) -> String {
     format!("{}/{name}", folder.trim_end_matches('/'))
 }
 
@@ -843,7 +843,8 @@ impl Core {
         for row in self.db.deleted()? {
             if let Some(more) = self.not_yet(row.id) {
                 *wait = (*wait).min(more);
-                settled = false;
+                // One that the server refuses waits for long, and the others do not wait for it.
+                settled &= row.problem.is_some();
                 continue;
             }
             // Goes together with the folder that it is in.

@@ -66,6 +66,7 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 | [English, German, French and Italian](./control#the-language) | Yes. The command line and this documentation are English |
 | A limit for the speed of uploads and downloads, always or [at certain times](./control#a-limit-for-the-speed-and-when) | Yes, except on iPhone |
 | [Saving mobile data](./control#saving-mobile-data): changes wait for Wi-Fi or a cable | Yes |
+| [Photos and videos of the phone](/systems/android#photos-of-the-phone) go to a location by themselves | Android. Not yet on iPhone |
 | [Names that are never uploaded](./control#names-that-are-never-uploaded) | Yes |
 | [All locations in a file](./control#another-computer) for another computer, with or without the logins | Yes |
 | Updates that install themselves | 0.1 |

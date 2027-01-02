@@ -59,6 +59,9 @@ pub struct Form {
     /// Changes wait as long as the network costs money, and so does what is fetched ahead.
     #[serde(default)]
     pub save_money: bool,
+    /// The folder that gets the photos and videos of this phone. Empty if they stay where they are.
+    #[serde(default)]
+    pub photos: String,
 }
 
 fn usual_limit() -> u64 {
@@ -183,6 +186,7 @@ pub struct Location {
     /// All files are always on this device as well.
     pub everything: bool,
     pub save_money: bool,
+    pub photos: String,
     /// A person has disconnected it.
     pub paused: bool,
     pub problem: Option<Problem>,
@@ -289,6 +293,8 @@ pub struct Abilities {
     pub local: bool,
     /// This system says when the network costs money, as mobile data does.
     pub save_money: bool,
+    /// There is a camera, and its photos can go into a location by themselves.
+    pub photos: bool,
 }
 
 /// Everything the first screen needs.

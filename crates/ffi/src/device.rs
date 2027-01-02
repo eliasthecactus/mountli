@@ -3,6 +3,8 @@
 //!
 //! A file is known by its location and its number in there. The number stays the same when the file gets another name.
 
+mod photos;
+
 use std::{
     cmp::Reverse,
     collections::BTreeSet,
@@ -31,7 +33,7 @@ use tokio::{
 /// Android ends an app that keeps the Files app waiting for 20 seconds.
 const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 /// If nothing moves for this long, there is no use in waiting any longer.
-const STILL: Duration = Duration::from_secs(60);
+const STILL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 /// Nobody reads a longer list of files that were found.
 const SOME: usize = 50;
 
@@ -499,14 +501,17 @@ fn service(provider: Provider) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{fs, slice, sync::Mutex};
 
     use mountli_engine::vault::KeyFile;
     use mountli_testserver::{TestServer, content::fill};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::*;
+    use super::{
+        photos::{Photo, PhotoPlace},
+        *,
+    };
 
     /// Writes down what it hears.
     #[derive(Clone, Default)]
@@ -562,6 +567,13 @@ mod tests {
             self.device.open_file(self.location.clone(), id, write, empty)
         }
 
+        fn bring_photos(&self, server: &TestServer, folder: &str) {
+            let options = json!({ "address": server.address() });
+            let form = json!({ "name": "Cloud", "provider": "webdav", "options": options, "photos": folder });
+            let params = json!({ "id": self.location, "form": form }).to_string();
+            self.device.call("location.change".to_owned(), params).unwrap();
+        }
+
         fn pause(&self, paused: bool) {
             let params = json!({ "id": self.location, "paused": paused }).to_string();
             self.device.call("location.pause".to_owned(), params).unwrap();
@@ -601,6 +613,77 @@ mod tests {
         {
             assert!(notes.contains(&note), "{note} is missing in {notes:?}");
         }
+    }
+
+    #[test]
+    fn photos_go_into_their_folder_once() {
+        let server = TestServer::empty().unwrap();
+        // One of them is there from before, and another one only has the same name.
+        for folder in ["/Phone", "/Phone/Camera", "/Phone/Camera/2027", "/Phone/Camera/2027/01"] {
+            server.control.create_folder(folder);
+        }
+        server.control.write("/Phone/Camera/2027/01/1.jpg", "another sea");
+        server.control.write("/Phone/Camera/2027/01/2.jpg", "a lake");
+        let phone = phone(&server, false);
+        let (device, location) = (&phone.device, || phone.location.clone());
+        let photo = |number: i64, name: &str, content: &str| Photo {
+            number,
+            name: name.to_owned(),
+            size: content.len() as u64,
+            taken: SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_800_000 + number as u64),
+            month: "2027/01".to_owned(),
+        };
+        let bring = |photo: &Photo, content: &str| {
+            fs::write(device.photo_copy(location(), photo.clone()).unwrap(), content).unwrap();
+            photo.clone()
+        };
+        let (sea, lake) = (photo(1, "1.jpg", "the sea"), photo(2, "2.jpg", "a lake"));
+        assert!(device.photo_places().unwrap().is_empty());
+        assert_eq!(device.add_photos(location(), vec![bring(&sea, "the sea")]), Err(Failure::Absent));
+        phone.bring_photos(&server, " Phone / Camera/");
+        assert_eq!(device.photo_places().unwrap(), [PhotoPlace { location: location(), saving: false }]);
+        let all = vec![sea.clone(), lake.clone()];
+        assert_eq!(device.new_photos(location(), all.clone()).unwrap(), all);
+        device.add_photos(location(), vec![bring(&sea, "the sea"), bring(&lake, "a lake")]).unwrap();
+        let there = server.control.all();
+        let there: Vec<_> = there.keys().filter_map(|path| path.strip_prefix("/Phone/Camera/2027/01/")).collect();
+        assert_eq!(there, ["1 (1).jpg", "1.jpg", "2.jpg"]);
+        assert_eq!(server.control.read("/Phone/Camera/2027/01/1 (1).jpg").unwrap(), "the sea");
+        // Deleted there is deleted there. The phone needs no copy of what it has already.
+        server.control.remove("/Phone/Camera/2027/01/1 (1).jpg");
+        assert!(device.new_photos(location(), all.clone()).unwrap().is_empty());
+        let changed = photo(1, "1.jpg", "the sea at night");
+        assert_eq!(device.new_photos(location(), vec![changed.clone(), sea]).unwrap(), [changed]);
+        let place = device.place(&phone.location).unwrap();
+        assert_eq!(place.files.status().unwrap().here, 0);
+        let left = fs::read_dir(place.files.dir()).unwrap().flatten();
+        assert!(left.into_iter().all(|entry| !entry.file_name().to_string_lossy().starts_with(".photo-")));
+    }
+
+    #[test]
+    fn a_photo_that_did_not_arrive_comes_again() {
+        let server = TestServer::empty().unwrap();
+        let phone = phone(&server, false);
+        phone.bring_photos(&server, "Photos");
+        let (device, location) = (&phone.device, || phone.location.clone());
+        let sea = Photo { number: 1, name: "1.jpg".into(), size: 7, taken: SystemTime::now(), month: "2027/01".into() };
+        let bring = || {
+            fs::write(device.photo_copy(location(), sea.clone()).unwrap(), "the sea").unwrap();
+            device.add_photos(location(), vec![sea.clone()])
+        };
+        phone.device.list(location(), Files::ROOT).unwrap();
+        server.control.fall_silent();
+        assert_eq!(bring(), Err(Failure::Unreachable));
+        assert_eq!(device.new_photos(location(), vec![sea.clone()]).unwrap(), slice::from_ref(&sea));
+        server.control.come_back();
+        // The first try may still be on its way, and is not there twice.
+        let end = Instant::now() + Duration::from_secs(30);
+        while let Err(error) = bring() {
+            assert!(error == Failure::Unreachable && Instant::now() < end, "{error}");
+        }
+        assert!(device.new_photos(location(), vec![sea.clone()]).unwrap().is_empty());
+        let there: Vec<_> = server.control.all().into_keys().collect();
+        assert_eq!(there, ["/Photos", "/Photos/2027", "/Photos/2027/01", "/Photos/2027/01/1.jpg"]);
     }
 
     #[test]

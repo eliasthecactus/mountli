@@ -246,6 +246,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         never: saved.never.clone(),
         everything: saved.everything,
         save_money: saved.save_money,
+        photos: saved.photos.clone(),
         versions: saved.target.keeps_versions(),
         trash: saved.target.has_trash(),
         folder: None,

@@ -104,6 +104,11 @@ const text: Words["text"] = {
       "Tieni tutto su questo dispositivo, anche quello che nessuno ha ancora aperto. È una seconda copia di tutti i file.",
     saveMoney:
       "Risparmia dati mobili. Le modifiche aspettano il Wi-Fi o un cavo, e viene scaricato solo quello che apri.",
+    photos: "Portare qui le foto e i video di questo telefono, anche quelli di prima. Non viene mai eliminato niente.",
+    photosFolder: "Cartella per le foto",
+    photosHint: "Ogni mese riceve lì una cartella propria.",
+    photosDenied: "Android non lascia vedere a Mountli le foto di questo telefono.",
+    photosAllow: "Consentire",
     readOnly: "Sola lettura. Mountli non modifica mai niente sul server.",
     space: "Spazio su questo dispositivo",
     spaceHint: "Per i file che hai aperto. Le modifiche e i file che tieni non contano.",

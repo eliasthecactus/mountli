@@ -369,3 +369,55 @@ password2 = YmJiYmJiYmJiYmJiYmJiYp3gcEWbAw
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Everything is on the server")).toBeVisible();
 });
+
+test("the photos of a phone go into a folder if somebody wants that, and Android allows it", async ({
+  page,
+  address,
+}) => {
+  const sent: { form: { photos: string } }[] = [];
+  await page.route("**/api/call/overview", async (route) => {
+    const answer = await route.fetch();
+    const overview = await answer.json();
+    await route.fulfill({ response: answer, json: { ...overview, can: { ...overview.can, photos: true } } });
+  });
+  await page.route("**/api/call/location.test", async (route) => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({ status: 400, json: { code: "login", message: "The server does not accept the login." } });
+  });
+  // What the app on Android offers to its window.
+  await page.addInitScript(() => {
+    let allowed = false;
+    window.android = {
+      paint: () => {},
+      photos: () => allowed,
+      askForPhotos: () => {
+        allowed = document.querySelector('[role="alert"]') !== null;
+        window.dispatchEvent(new Event("photos"));
+      },
+    };
+  });
+  await page.goto(address);
+  await page.getByRole("link", { name: "Add a location" }).last().click();
+  await page.getByRole("link", { name: "WebDAV" }).click();
+  await page.getByLabel("Address").fill("https://a.example");
+  const wanted = page.getByLabel("Bring the photos and videos of this phone here");
+  const connect = page.getByRole("button", { name: "Connect" });
+  await connect.click();
+  await expect.poll(() => sent.at(-1)?.form.photos).toBe("");
+
+  // The first answer is no. Then the window says so, and asks again.
+  await wanted.check();
+  await expect(page.getByText("Android does not let Mountli see the photos")).toBeVisible();
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
+  await page.getByRole("button", { name: "Allow it" }).click();
+  await expect(page.getByText("Android does not let Mountli see the photos")).toBeHidden();
+  await expect(page.getByLabel("Folder for the photos")).toHaveValue("/Photos");
+  await page.getByLabel("Folder for the photos").fill("/Family/Anna");
+  await connect.click();
+  await expect.poll(() => sent.at(-1)?.form.photos).toBe("/Family/Anna");
+
+  // Nothing can go into a location that is read only.
+  await page.getByLabel("Read only").check();
+  await expect(wanted).toBeHidden();
+});

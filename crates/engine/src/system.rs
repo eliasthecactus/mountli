@@ -63,6 +63,11 @@ pub trait System: Send + Sync {
         self.costly().is_some()
     }
 
+    /// Whether the photos of this device can go into a location by themselves.
+    fn has_photos(&self) -> bool {
+        false
+    }
+
     /// Whether a folder can be disconnected and come back later.
     fn can_pause(&self) -> bool {
         true

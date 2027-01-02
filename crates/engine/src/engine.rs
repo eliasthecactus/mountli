@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -156,6 +156,7 @@ impl Engine {
                 manage: true,
                 local: !cfg!(any(target_os = "ios", target_os = "android")),
                 save_money: self.system.knows_costs(),
+                photos: self.system.has_photos(),
             },
             settings: state.store.settings()?,
             sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },
@@ -359,6 +360,17 @@ impl Engine {
         }
     }
 
+    /// The folder in a location that gets the photos of this phone, and the photos that it has got already.
+    pub fn photos(&self, id: &str) -> Result<(String, HashSet<String>)> {
+        let store = &lock(&self.state).store;
+        Ok((store.location(id)?.photos, store.photos(id)?))
+    }
+
+    /// From now on, the location has this photo.
+    pub fn add_photo(&self, id: &str, photo: &str) -> Result<()> {
+        lock(&self.state).store.add_photo(id, photo)
+    }
+
     fn ask(&self, id: &str, wish: Wish) -> Result<Answer> {
         self.source(id)?.ask(wish, self.runtime()?.handle())
     }
@@ -493,7 +505,9 @@ impl Engine {
             let name = self.free_name(&id, &place.name, &target)?;
             let never = names(&place.never)?;
             let Place { read_only, limit, everything, save_money, .. } = place;
-            let saved = Saved { id, name, target, read_only, paused: false, limit, never, everything, save_money };
+            // Another device has other photos.
+            let (paused, photos) = (false, String::new());
+            let saved = Saved { id, name, target, read_only, paused, limit, never, everything, save_money, photos };
             lock(&self.vault).set(&saved.id, Some(secrets))?;
             lock(&self.state).store.set_location(&saved)?;
             self.run(&saved)?;
@@ -526,6 +540,7 @@ impl Engine {
             never,
             everything: form.everything,
             save_money: form.save_money,
+            photos: if form.read_only { String::new() } else { folder(&form.photos)? },
         };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
@@ -647,6 +662,20 @@ fn new_id() -> Result<String> {
     let mut number = [0_u8; 8];
     getrandom::fill(&mut number).map_err(|error| Error::System(error.to_string()))?;
     Ok(number.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A folder in a location, as its whole path. Nothing stays nothing.
+fn folder(typed: &str) -> Result<String> {
+    let names = typed.split('/').map(str::trim).filter(|name| !name.is_empty());
+    let mut path = String::new();
+    for name in names {
+        if matches!(name, "." | "..") {
+            return Err(mountli_storage::Error::Refused("this name is not possible".to_owned()).into());
+        }
+        path.push('/');
+        path.push_str(name);
+    }
+    Ok(path)
 }
 
 /// The names that a person never wants to upload, without empty lines and repetitions.
@@ -1135,14 +1164,18 @@ mod tests {
         drop(files.create_folder(Files::ROOT, "Taxes").unwrap());
         drop(files.create_file(Files::ROOT, "Letter.txt").unwrap());
         let sealed = |path: &String| path.len() == 27 && !path.contains("Letter");
+        // The two do not have to arrive in this order.
+        let arrived = || {
+            let there = server.control.all();
+            there.contains_key("/Taxes") && there.keys().any(sealed)
+        };
         for _ in 0..200 {
-            if server.control.all().keys().any(sealed) {
+            if arrived() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let there = server.control.all();
-        assert!(there.contains_key("/Taxes") && there.keys().any(sealed), "{there:?}");
+        assert!(arrived(), "{:?}", server.control.all());
 
         // Whoever types the first password again also says whether there is a second one.
         let test = |secrets: Value| {

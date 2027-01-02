@@ -52,6 +52,8 @@ export type Location = {
   everything: boolean;
   /** Changes wait as long as the network costs money, and so does what is fetched ahead. */
   saveMoney: boolean;
+  /** The folder that gets the photos and videos of this phone. Empty if they stay where they are. */
+  photos: string;
   /** Whether the storage may have earlier versions of a file. */
   versions: boolean;
   /** Whether what was deleted there can come back. */
@@ -85,6 +87,7 @@ export type Form = {
   never: string[];
   everything: boolean;
   saveMoney: boolean;
+  photos: string;
 };
 
 /** What the engine says about a login in the browser. */
@@ -157,6 +160,8 @@ export type Abilities = {
   local: boolean;
   /** This system says when the network costs money, as mobile data does. */
   saveMoney: boolean;
+  /** There is a camera, and its photos can go into a location by themselves. */
+  photos: boolean;
 };
 
 /** A browser that is signed in. Times are seconds since 1970. */

@@ -8,6 +8,7 @@ import { detail, happened, placeOf, say, summary, text } from "../lib/text";
 import type { Abilities, Conflict, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
 import { FilesView, icons } from "./FilesView";
+import { PhotoAccess } from "./PhotoAccess";
 
 const tabs = { activity: text.activity, files: text.files.tab, here: text.onThisDevice } as const;
 type Tab = keyof typeof tabs;
@@ -85,6 +86,7 @@ export function LocationView({ location, can, narrow }: Props) {
         )}
       </div>
       {removing && <Removal location={location} onClose={() => setRemoving(false)} />}
+      {location.photos && <PhotoAccess />}
       {location.deletions > 0 && (
         <section className="notice">
           <b>{text.deletions.title(location.deletions)}</b>

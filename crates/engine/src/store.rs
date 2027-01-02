@@ -3,6 +3,7 @@
 //! Only one process may write it. Whoever opens the store holds a lock on `mountli.lock` until it is dropped.
 
 use std::{
+    collections::HashSet,
     fs::{self, File, TryLockError},
     path::Path,
     time::Duration,
@@ -28,7 +29,14 @@ const STEPS: &[&str] = &[
     ) STRICT;",
     "ALTER TABLE location ADD COLUMN never TEXT NOT NULL DEFAULT '[]';
      ALTER TABLE location ADD COLUMN everything INTEGER NOT NULL DEFAULT 0;",
-    "ALTER TABLE location ADD COLUMN save_money INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE location ADD COLUMN save_money INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE location ADD COLUMN photos TEXT NOT NULL DEFAULT '';
+     -- What a location has got already. It never gets the same photo twice, also if somebody deletes it there.
+     CREATE TABLE photo (
+        location TEXT NOT NULL REFERENCES location (id) ON DELETE CASCADE,
+        photo TEXT NOT NULL,
+        PRIMARY KEY (location, photo)
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 /// A location as it is stored.
@@ -46,6 +54,8 @@ pub struct Saved {
     pub everything: bool,
     /// No content goes over a network that costs money, unless somebody asks for it.
     pub save_money: bool,
+    /// The folder that gets the photos of this phone, such as `/Photos`, or nothing.
+    pub photos: String,
 }
 
 pub struct Store {
@@ -111,7 +121,8 @@ impl Store {
     /// In the order in which they were added.
     pub fn locations(&self) -> Result<Vec<Saved>> {
         let mut query = self.db.prepare(
-            "SELECT id, name, target, read_only, paused, space, never, everything, save_money FROM location ORDER BY rowid",
+            "SELECT id, name, target, read_only, paused, space, never, everything, save_money, photos
+             FROM location ORDER BY rowid",
         )?;
         let rows = query.query_map([], |row| {
             let (target, never): (String, String) = (row.get(2)?, row.get(6)?);
@@ -127,6 +138,7 @@ impl Store {
                 never: serde_json::from_str(&never).map_err(wrong)?,
                 everything: row.get(7)?,
                 save_money: row.get(8)?,
+                photos: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -141,10 +153,10 @@ impl Store {
         let (target, never) = (serde_json::json!(saved.target).to_string(), serde_json::json!(saved.never).to_string());
         self.db.execute(
             "INSERT INTO location (id, name, target, read_only, paused, space, never, everything,
-                 save_money)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 save_money, photos)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (id) DO UPDATE SET name = ?2, target = ?3, read_only = ?4, paused = ?5, space = ?6,
-                 never = ?7, everything = ?8, save_money = ?9",
+                 never = ?7, everything = ?8, save_money = ?9, photos = ?10",
             params![
                 saved.id,
                 saved.name,
@@ -154,7 +166,8 @@ impl Store {
                 saved.limit,
                 never,
                 saved.everything,
-                saved.save_money
+                saved.save_money,
+                saved.photos
             ],
         )?;
         Ok(())
@@ -162,6 +175,18 @@ impl Store {
 
     pub fn remove_location(&self, id: &str) -> Result<()> {
         self.db.execute("DELETE FROM location WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// The photos that this location has got already.
+    pub fn photos(&self, id: &str) -> Result<HashSet<String>> {
+        let mut query = self.db.prepare("SELECT photo FROM photo WHERE location = ?1")?;
+        let photos = query.query_map([id], |row| row.get(0))?;
+        Ok(photos.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_photo(&self, id: &str, photo: &str) -> Result<()> {
+        self.db.execute("INSERT OR IGNORE INTO photo (location, photo) VALUES (?1, ?2)", [id, photo])?;
         Ok(())
     }
 
@@ -189,6 +214,37 @@ mod tests {
         store.set_settings(&Settings { theme: Theme::Dark, ..Settings::default() }).unwrap();
         drop(store);
         assert_eq!(Store::open(dir.path()).unwrap().settings().unwrap().theme, Theme::Dark);
+    }
+
+    #[test]
+    fn a_location_remembers_its_photos() {
+        let store = Store::in_memory().unwrap();
+        let place = |id: &str| Saved {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            target: Target { provider: mountli_storage::Provider::WebDav, options: [].into() },
+            read_only: false,
+            paused: false,
+            limit: 0,
+            never: Vec::new(),
+            everything: false,
+            save_money: true,
+            photos: "/Photos".to_owned(),
+        };
+        for id in ["a", "b"] {
+            store.set_location(&place(id)).unwrap();
+        }
+        assert_eq!(store.locations().unwrap(), [place("a"), place("b")]);
+        for _ in 0..2 {
+            store.add_photo("a", "1").unwrap();
+        }
+        // They stay known when the location changes, and not when it is removed.
+        store.set_location(&Saved { photos: String::new(), ..place("a") }).unwrap();
+        assert_eq!(store.photos("a").unwrap(), ["1".to_owned()].into());
+        assert!(store.photos("b").unwrap().is_empty());
+        store.remove_location("a").unwrap();
+        store.set_location(&place("a")).unwrap();
+        assert!(store.photos("a").unwrap().is_empty());
     }
 
     #[test]

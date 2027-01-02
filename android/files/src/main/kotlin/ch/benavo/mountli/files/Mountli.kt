@@ -36,7 +36,10 @@ internal object Mountli {
     private class News(private val context: Context) : Observer {
         private val authority = authority(context)
 
-        override fun locations() = tell(DocumentsContract.buildRootsUri(authority))
+        override fun locations() {
+            tell(DocumentsContract.buildRootsUri(authority))
+            PhotoJob.plan(context)
+        }
 
         override fun folder(location: String, folder: ULong?) = tell(
             if (folder == null) {

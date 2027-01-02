@@ -10,8 +10,11 @@ import { createVault, save, used } from "../lib/store";
 import { text } from "../lib/text";
 import type { Abilities, Form, Location, Problem, SignIn } from "../lib/types";
 import { Link } from "../ui/Link";
+import { askForPhotos, PhotoAccess } from "./PhotoAccess";
 
 const GB = 1_000_000_000;
+/** Where the photos of a phone go if nobody wants something else. */
+const PHOTOS = "/Photos";
 const limits = [1, 5, 10, 20, 50, 100, 500].map((count) => count * GB);
 
 type Props = {
@@ -35,6 +38,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
   const [everything, setEverything] = useState(location?.everything ?? false);
   const [never, setNever] = useState((location?.never ?? []).join("\n"));
   const [saveMoney, setSaveMoney] = useState(location?.saveMoney ?? false);
+  const [photos, setPhotos] = useState(location?.photos || null);
   const [limit, setLimit] = useState(location?.space.limit ?? 10 * GB);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -84,6 +88,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
       limit,
       everything,
       saveMoney,
+      photos: photos ?? "",
       never: never.split("\n"),
     };
   }
@@ -189,6 +194,30 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
             <input type="checkbox" checked={saveMoney} onChange={(event) => setSaveMoney(event.target.checked)} />
             {text.add.saveMoney}
           </label>
+        )}
+        {can.photos && !readOnly && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={photos !== null}
+              onChange={(event) => {
+                setPhotos(event.target.checked ? PHOTOS : null);
+                if (event.target.checked) askForPhotos();
+              }}
+            />
+            {text.add.photos}
+          </label>
+        )}
+        {can.photos && !readOnly && photos !== null && (
+          <>
+            <Input
+              field={{ name: "photos", label: text.add.photosFolder, hint: text.add.photosHint, example: PHOTOS }}
+              known={false}
+              value={photos}
+              onChange={setPhotos}
+            />
+            <PhotoAccess />
+          </>
         )}
         <label className="check">
           <input type="checkbox" checked={readOnly} onChange={(event) => setReadOnly(event.target.checked)} />

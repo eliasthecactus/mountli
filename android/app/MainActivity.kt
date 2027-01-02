@@ -1,17 +1,22 @@
 package ch.benavo.mountli
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsCompat.Type
+import ch.benavo.mountli.files.PhotoJob
 
 /**
  * The window of the app. `scripts/android-app.sh` puts it in the place of the one that Tauri makes.
@@ -21,6 +26,19 @@ import androidx.core.view.WindowInsetsCompat.Type
  */
 class MainActivity : TauriActivity() {
     private val frame: View get() = findViewById(android.R.id.content)
+    private var page: WebView? = null
+
+    /** Android asks a person only twice. Afterwards it says no at once, and only its settings can change that. */
+    private var asked = false
+    private val question = registerForActivityResult(RequestMultiplePermissions()) {
+        if (PhotoJob.allowed(this)) {
+            PhotoJob.plan(applicationContext)
+        } else if (!asked && !mayAsk()) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+
+    private fun mayAsk(): Boolean = shouldShowRequestPermissionRationale(PhotoJob.permissions().first())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -35,7 +53,28 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    override fun onWebViewCreate(webView: WebView) = webView.addJavascriptInterface(this, "android")
+    override fun onWebViewCreate(webView: WebView) {
+        page = webView
+        webView.addJavascriptInterface(this, "android")
+    }
+
+    /** Somebody may come back from the settings. */
+    override fun onResume() {
+        super.onResume()
+        if (PhotoJob.allowed(this)) PhotoJob.plan(applicationContext)
+        page?.evaluateJavascript("dispatchEvent(new Event('photos'))", null)
+    }
+
+    /** Whether Mountli may read the photos of this phone. */
+    @JavascriptInterface
+    fun photos(): Boolean = PhotoJob.allowed(this)
+
+    /** Asks for that. The page hears about the answer when it is in front again. */
+    @JavascriptInterface
+    fun askForPhotos() = runOnUiThread {
+        asked = mayAsk()
+        question.launch(PhotoJob.permissions())
+    }
 
     /** The page tells its colour, such as "rgb(28, 32, 36)", because Mountli can be dark while the system is light. */
     @JavascriptInterface

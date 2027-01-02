@@ -37,7 +37,7 @@ iPhone and iPad through TestFlight, Android as a download.
 
 - Uploads that continue when nobody has the app open
 - Only over Wi-Fi, for each location. Done, and for computers as well.
-- Photos of the phone to a location, if you want that
+- [Photos of the phone](/systems/android#photos-of-the-phone) to a location, if you want that. Done for Android. On an iPhone, this has to wait for uploads that continue without the app.
 
 **Done when** a photo saved in the Files app survives flight mode and a restart.
 

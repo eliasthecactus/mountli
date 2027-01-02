@@ -27,6 +27,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         never: Vec::new(),
         everything: false,
         save_money: false,
+        photos: String::new(),
         versions: matches!(provider, Provider::WebDav | Provider::S3),
         trash: provider == Provider::WebDav,
         folder: None,

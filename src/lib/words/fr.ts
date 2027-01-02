@@ -104,6 +104,11 @@ const text: Words["text"] = {
       "Tout garder sur cet appareil, même ce que personne n'a encore ouvert. C'est une deuxième copie de tous les fichiers.",
     saveMoney:
       "Économiser les données mobiles. Les modifications attendent le Wi-Fi ou un câble, et seul ce que vous ouvrez est téléchargé.",
+    photos: "Apporter ici les photos et vidéos de ce téléphone, y compris les anciennes. Rien n'est jamais supprimé.",
+    photosFolder: "Dossier pour les photos",
+    photosHint: "Chaque mois y reçoit son propre dossier.",
+    photosDenied: "Android ne laisse pas Mountli voir les photos de ce téléphone.",
+    photosAllow: "Autoriser",
     readOnly: "Lecture seule. Mountli ne modifie jamais rien sur le serveur.",
     space: "Place sur cet appareil",
     spaceHint:

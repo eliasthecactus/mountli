@@ -1061,12 +1061,16 @@ impl Shared {
     async fn copy_in(&self, from: &Path, same: impl FnOnce() -> bool) -> Result<(i64, u64)> {
         let store = self.core().db.next_store()?;
         let path = self.content_path(store);
+        // What lies in the folder of this location was only put there for this. A film would need its space twice.
+        let own = from.parent() == Some(&self.dir);
         let (from, to) = (from.to_owned(), path.clone());
         let size = tokio::task::spawn_blocking(move || {
-            let copied = fs::copy(from, &to).and_then(|size| {
+            let moved = if own { fs::rename(from, &to) } else { fs::copy(from, &to).map(drop) };
+            let copied = moved.and_then(|()| {
                 writable(&to)?;
-                File::options().write(true).open(&to)?.sync_data()?;
-                Ok(size)
+                let file = File::options().write(true).open(&to)?;
+                file.sync_data()?;
+                Ok(file.metadata()?.len())
             });
             copied.inspect_err(|_| drop(fs::remove_file(&to)))
         });

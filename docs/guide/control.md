@@ -51,6 +51,10 @@ The system decides which network costs money, so this also works for Wi-Fi that 
 
 On an iPhone, what waits leaves as soon as somebody uses the location in the Files app again. iOS does not wake Mountli up for it.
 
+## Photos of the phone
+
+On Android, a location can get the photos and videos of the camera by itself, sorted by month. [How that works](/systems/android#photos-of-the-phone)
+
 ## A limit for the speed, and when
 
 Under **Settings**, all locations together get a limit for uploads and one for downloads. With **Only at certain times**, the limits count from one time to another, for example during working hours, and only from Monday to Friday if you like. From 22:00 until 6:00 is one night. At all other times there is no limit.

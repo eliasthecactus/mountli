@@ -87,6 +87,10 @@ impl Documents {
 }
 
 impl System for Documents {
+    fn has_photos(&self) -> bool {
+        true
+    }
+
     fn costly(&self) -> Option<watch::Receiver<bool>> {
         Some(self.0.costly.subscribe())
     }

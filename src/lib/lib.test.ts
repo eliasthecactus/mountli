@@ -143,6 +143,7 @@ describe("sentences", () => {
     never: [],
     everything: false,
     saveMoney: false,
+    photos: "",
     versions: false,
     trash: false,
     folder: null,

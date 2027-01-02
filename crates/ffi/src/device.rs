@@ -3,7 +3,7 @@
 //!
 //! A file is known by its location and its number in there. The number stays the same when the file gets another name.
 
-mod photos;
+pub mod photos;
 
 use std::{
     cmp::Reverse,

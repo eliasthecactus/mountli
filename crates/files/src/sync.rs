@@ -14,7 +14,7 @@ use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source
 use tokio::sync::{Notify, watch};
 
 use crate::{
-    Change, Core, Link, SOME, Shared, Upload,
+    Change, Core, DEEPEST, Link, SOME, Shared, Upload,
     content::blocks,
     db::{ROOT, Row, moment},
 };
@@ -915,11 +915,16 @@ pub async fn save_money(shared: Arc<Shared>, mut costly: watch::Receiver<bool>) 
 
 impl Shared {
     async fn fetch_kept(self: &Arc<Self>) -> Result<()> {
-        let mut waiting: Vec<Row> = self.core().db.kept()?;
+        let mut waiting: Vec<(Row, usize)> = self.core().db.kept()?.into_iter().map(|row| (row, 0)).collect();
         let mut missing = BTreeMap::new();
-        while let Some(row) = waiting.pop() {
+        while let Some((row, deep)) = waiting.pop() {
             if self.saves() {
                 return Ok(());
+            }
+            if deep > DEEPEST {
+                tracing::warn!("a folder is too deep to be kept on this device");
+                missing.insert(row.id, "The folders in it have no end.".to_owned());
+                continue;
             }
             if !row.folder {
                 missing.extend(self.one(&row, self.bring(&row).await).await?);
@@ -928,7 +933,7 @@ impl Shared {
             missing.extend(self.one(&row, self.bring(&row).await).await?);
             let (folders, files): (Vec<_>, Vec<_>) =
                 self.core().db.children(row.id)?.into_iter().partition(|row| row.folder);
-            waiting.extend(folders);
+            waiting.extend(folders.into_iter().map(|row| (row, deep + 1)));
             let wanted = files.into_iter().filter(|row| row.blocks.as_ref().is_none_or(|blocks| !blocks.is_empty()));
             let fetch = async |row: Row| {
                 let answer = self.bring(&row).await;

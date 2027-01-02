@@ -40,7 +40,7 @@ pub(crate) struct Book {
     asked: Vec<String>,
     /// Every version of the only file, the oldest first.
     pub(crate) letter: Vec<String>,
-    pub(crate) port: u16,
+    pub(crate) elsewhere: u16,
     /// What somebody else saves while the next upload is on its way.
     pub(crate) rival: Option<String>,
     /// A big file that is not complete yet.
@@ -66,7 +66,9 @@ impl Accounts {
         let files = files.layer(middleware::from_fn_with_state(book.clone(), with_key));
         let router = Router::new().route("/keys", post(keys)).merge(files).merge(drives::open());
         let address = run(([127, 0, 0, 1], 0).into(), router.with_state(book.clone()))?;
-        lock(&book).port = address.port();
+        // The real services send people to other addresses for some files. This one knows no key.
+        let elsewhere = run(([127, 0, 0, 1], 0).into(), drives::open().with_state(book.clone()))?;
+        lock(&book).elsewhere = elsewhere.port();
         Ok(Self { book, address })
     }
 

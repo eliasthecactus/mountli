@@ -242,6 +242,9 @@ impl fmt::Debug for Tokens {
     }
 }
 
+/// Where the three services have their files.
+const OWN: [&str; 3] = ["dropboxapi.com", "googleapis.com", "graph.microsoft.com"];
+
 impl Tokens {
     pub fn new(target: &Target, secrets: &Secrets, access: &Access) -> Result<Arc<Self>> {
         let service = access.service.clone().or_else(|| Service::of(target.provider));
@@ -263,6 +266,14 @@ impl Tokens {
                 until: SystemTime::UNIX_EPOCH,
             }),
         }))
+    }
+
+    /// Nobody else gets the key, whatever an answer of the service says.
+    pub fn belong_to(url: &Url) -> bool {
+        let own = |host: &str| {
+            OWN.iter().any(|own| host.strip_suffix(own).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+        };
+        url.scheme() == "https" && url.host_str().is_some_and(own)
     }
 
     /// Where the files really are. Only a test has something else here.
@@ -378,6 +389,22 @@ fn url_safe(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_only_goes_to_the_service_itself() {
+        for (address, own) in [
+            ("https://www.googleapis.com/upload/drive/v3/files/a?upload_id=1", true),
+            ("https://content.dropboxapi.com/2/files/download", true),
+            ("https://graph.microsoft.com/v1.0/me/drive", true),
+            ("http://www.googleapis.com/", false),
+            ("https://googleapis.com.evil.example/", false),
+            ("https://evilgoogleapis.com/", false),
+            ("https://evil.example/www.googleapis.com", false),
+            ("https://192.168.1.1/", false),
+        ] {
+            assert_eq!(Tokens::belong_to(&Url::parse(address).unwrap()), own, "{address}");
+        }
+    }
 
     /// The documentation tells people to register exactly these addresses.
     #[test]

@@ -17,7 +17,7 @@ use std::{
 };
 
 use cloud_filter::placeholder::PinState;
-use mountli_files::{Files, Item, State, stays_here};
+use mountli_files::{DEEPEST, Files, Item, State, stays_here};
 use mountli_storage::Error;
 use tokio::{runtime::Handle, sync::Semaphore};
 
@@ -434,7 +434,7 @@ impl Keeper {
             disk::remember(&self.shared.at(&entry.path), &note)?;
         }
         if folder && kept && !base.kept {
-            self.bring_all(id)?;
+            self.bring_all(id, 0)?;
         }
         if folder && !kept && base.kept && !self.shared.index().is_kept_above(id) {
             self.let_go(id);
@@ -829,7 +829,7 @@ impl Keeper {
         self.shared.index().set(Note::of(item), item.folder);
         let kept = item.kept || self.shared.index().is_kept_above(item.id);
         if kept {
-            self.keep(item.id, item.folder)?;
+            self.keep(item.id, item.folder, 0)?;
         }
         Ok(())
     }
@@ -886,12 +886,12 @@ impl Keeper {
         Ok(kept)
     }
 
-    fn keep(&mut self, id: u64, folder: bool) -> Result<()> {
+    fn keep(&mut self, id: u64, folder: bool, deep: usize) -> Result<()> {
         let Some(path) = self.path(id) else { return Ok(()) };
         let path = self.shared.at(&path);
         disk::pin(&path, PinState::Pinned)?;
         if folder {
-            return self.bring_all(id);
+            return self.bring_all(id, deep);
         }
         self.fetch(path);
         Ok(())
@@ -925,7 +925,7 @@ impl Keeper {
             self.let_go(Files::ROOT);
         }
         self.memory.everything = kept;
-        let done = if kept { self.bring_all(Files::ROOT) } else { Ok(()) };
+        let done = if kept { self.bring_all(Files::ROOT, 0) } else { Ok(()) };
         self.everything = done.is_err().then(|| Instant::now() + LONGEST_PAUSE);
         if let Err(trouble) = done {
             tracing::warn!("not everything can be brought here yet: {trouble}");
@@ -933,7 +933,11 @@ impl Keeper {
     }
 
     /// A folder is kept with everything in it, also what nobody has looked at yet.
-    fn bring_all(&mut self, folder: u64) -> Result<()> {
+    fn bring_all(&mut self, folder: u64, deep: usize) -> Result<()> {
+        if deep > DEEPEST {
+            tracing::warn!("a folder is too deep to be kept on this device");
+            return Ok(());
+        }
         let filled = self.shared.index().is_filled(folder);
         if !filled {
             let Some(path) = self.path(folder) else { return Ok(()) };
@@ -948,7 +952,7 @@ impl Keeper {
                 return Err(Trouble::Ending);
             }
             let Some(seen) = self.seen(id) else { continue };
-            self.keep(id, seen.folder)?;
+            self.keep(id, seen.folder, deep + 1)?;
         }
         Ok(())
     }

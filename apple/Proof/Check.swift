@@ -71,11 +71,12 @@ struct Check {
         try await step("an encrypted folder") { try await encrypted("Encrypted-\(UUID().uuidString.prefix(8))") }
     }
 
-    /// The first question starts the extension. On a slow computer, the system loses its patience with it.
+    /// The first question starts the extension. On a slow computer, the system loses its patience with it. Hidden names
+    /// belong to the system, such as its own trash.
     private func names(in folder: URL) async throws -> [String] {
         for attempt in 1... {
             do {
-                return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+                return try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }
             } catch where attempt < 20 {
                 try await Task.sleep(nanoseconds: 3_000_000_000)
             }
@@ -93,7 +94,8 @@ struct Check {
         let target = #"{"provider":"webdav","options":{"address":"\#(address)","vault":"rclone"}}"#
         let place = Shared.Place(target: target, secrets: #"{"vaultKey":"\#(key)"}"#)
         try await folder(place) { folder in
-            guard try await names(in: folder).isEmpty else { throw Failed(description: "a new folder is not empty") }
+            let found = try await names(in: folder)
+            guard found.isEmpty else { throw Failed(description: "a new folder is not empty: \(found)") }
             try write(folder.appendingPathComponent("Secret.txt")) { try text.write(to: $0) }
             try await arrives {
                 let list = String(decoding: await ask("\(name)/", "PROPFIND").1, as: UTF8.self)
@@ -107,7 +109,8 @@ struct Check {
             }
         }
         try await folder(place) { folder in
-            guard try await names(in: folder) == ["Secret.txt"] else { throw Failed(description: "the name is different") }
+            let found = try await names(in: folder)
+            guard found == ["Secret.txt"] else { throw Failed(description: "the name is different: \(found)") }
             guard try read(folder.appendingPathComponent("Secret.txt")) == text else {
                 throw Failed(description: "the content is different")
             }

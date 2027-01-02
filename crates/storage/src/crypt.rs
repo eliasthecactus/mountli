@@ -32,6 +32,8 @@ use crate::{
     sealed::{Contents, Format, Shape, apart, split},
 };
 
+/// Nobody has so many folders in each other. A link that leads back has no end.
+const DEEPEST: usize = 1000;
 /// Questions at the same time.
 const MANY: usize = 8;
 /// Nobody waits longer for a proof of the password than it takes to look into this many folders and files.
@@ -475,7 +477,12 @@ impl Crypt {
         }
         let top = open.names.path(folder, true);
         let mut folders = vec![top.clone()];
+        let mut deep = 0;
         while !folders.is_empty() {
+            deep += 1;
+            if deep > DEEPEST {
+                return Err(Error::Refused("the folders in it have no end".to_owned()));
+            }
             let asks = folders.iter().map(|folder| self.inner.list(folder));
             let answers: Vec<_> = stream::iter(asks.collect::<Vec<_>>()).buffered(MANY).collect().await;
             let mut next = Vec::new();

@@ -57,6 +57,16 @@ The interface in a browser cannot ask for a file with logins. A browser that som
 | File names, certificates and answers from servers | No | They are checked before they are used |
 | The network | No | Connections are encrypted, and a changed key or certificate stops everything |
 
+### A server that is broken or hostile
+
+A server can answer anything. Mountli therefore has limits that no honest server reaches:
+
+- **Deleting stays inside.** A folder on the server can be a link to another one. Only the link is deleted.
+- **Nothing has no end.** A folder has at most a million files, its list takes at most 15 minutes, and what should stay on this device goes at most 100 folders deep.
+- **A wrong size stops one file**, and not the others.
+- **A server cannot send Mountli anywhere it likes.** It follows to another address only over HTTPS, and within the same server also without it. A connection with HTTPS never goes on without.
+- **Keys stay with their service.** The key of Dropbox, Google Drive, OneDrive and SharePoint only goes to addresses of that service, whatever an answer says.
+
 ## What it cannot protect
 
 - A device on which somebody else has your account, or on which malware runs

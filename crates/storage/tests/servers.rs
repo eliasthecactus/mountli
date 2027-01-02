@@ -259,6 +259,7 @@ async fn check(server: Server) {
     storage.delete_file(&other, mark.as_ref()).await.unwrap();
     assert_eq!(storage.look(&other, false).await, Err(Error::Absent));
 
+    a_link_goes_without_its_target(&storage, &name).await;
     if name == "Nextcloud" {
         the_trash_gives_everything_back(&storage, &format!("{top}/Trash & more")).await;
     } else {
@@ -351,6 +352,30 @@ async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, n
 }
 
 /// Only a real server shows that the names, the places and the numbers are what Mountli takes them for.
+/// Somebody else can put a link into a shared folder. Whoever deletes it must not delete what it leads to. The links are
+/// made by `servers/start.sh`.
+async fn a_link_goes_without_its_target(storage: &Storage, name: &str) {
+    let top = format!("/Links of {name}");
+    let found = match storage.list(&top).await {
+        Err(Error::Absent) => return,
+        found => found.unwrap(),
+    };
+    let is_folder = |entries: &[Entry], name: &str| entries.iter().any(|entry| entry.name == name && entry.folder);
+    let inside = storage.list(&format!("{top}/Folder")).await.unwrap();
+    println!("{name}: {:?} {:?}", names(found.clone()), names(inside.clone()));
+    // This server shows a link as a folder. Others show it as a file, or not at all.
+    if is_folder(&found, "Linked") {
+        let answer = storage.delete_folder(&format!("{top}/Linked")).await;
+        println!("{name}: a link: {answer:?}");
+        assert!(matches!(answer, Ok(()) | Err(Error::Refused(_))), "{name}: {answer:?}");
+    }
+    let answer = storage.delete_folder(&format!("{top}/Folder")).await;
+    println!("{name}: a folder with links in it: {answer:?}");
+    assert!(matches!(answer, Ok(()) | Err(Error::Refused(_))), "{name}: {answer:?}");
+    let left = storage.look(&format!("{top}/Other/Deep/File.txt"), false).await;
+    assert_eq!(left.unwrap().size, 6, "{name}: what a link leads to has to stay");
+}
+
 async fn the_trash_gives_everything_back(storage: &Storage, top: &str) {
     let (folder, file) = (format!("{top}/Grüsse 100% <1>"), format!("{top}/Plan & {{2}}.txt"));
     let inside = format!("{folder}/日本語 #1.txt");

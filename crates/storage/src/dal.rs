@@ -12,7 +12,7 @@ use opendal::{Buffer, EntryMode, ErrorKind, HttpTransporter, Metadata, Operator,
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AWAY, Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target,
+    AWAY, Entry, Error, Expect, Guard, MOST, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target,
     beside, cloud, documents,
     drive::Drive,
     http::{Extra, LATER, Transport, base64},
@@ -21,6 +21,7 @@ use crate::{
     onedrive,
     properties::Properties,
     sharepoint::Library,
+    too_many,
     trash::{self, Bin, Trash},
     versions::{self, History, Version},
     watch::Watch,
@@ -257,6 +258,9 @@ impl Dal {
         if target.provider == Provider::OneDrive && !target.get("site").is_empty() {
             transport = transport.inside(Library::new(target.get("site"))?);
         }
+        if target.provider == Provider::Swift {
+            transport = transport.staying()?;
+        }
         let drive = by_browser.then(|| Drive::new(target.provider, transport.clone(), folder));
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
         Ok(Self {
@@ -369,6 +373,8 @@ impl Dal {
             // A server lists the folder itself as well.
             if entry.path().trim_matches('/') == folder.trim_matches('/') {
                 exists = true;
+            } else if entries.len() >= MOST {
+                return Err(too_many());
             } else {
                 entries.push(self.entry(entry.name(), entry.metadata()));
             }

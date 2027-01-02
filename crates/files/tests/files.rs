@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
-use mountli_files::{Answer, Change, Choice, Files, Link, Never, Options, State, Wish};
+use mountli_files::{Answer, Change, Choice, DEEPEST, Files, Link, Never, Options, State, Wish};
 use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
@@ -1350,4 +1350,59 @@ async fn a_killed_program_leaves_no_encrypted_copy_behind() {
     assert!(!copy.exists());
     tokio::time::timeout(Duration::from_secs(30), files.finished()).await.unwrap().unwrap();
     assert_eq!(on_storage(&encrypted(&server, false)).await, texts(&[("/Letter.txt", &text)]));
+}
+
+/// A broken server can say any size. One such file must not take the others with it.
+#[tokio::test]
+async fn a_size_that_cannot_be_stops_only_this_file() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "one");
+    let device = device(&server);
+    for size in ["4611686018427387904", "18446744073709551615"] {
+        let file = |name: &str, size: &str| {
+            format!(
+                "<d:response><d:href>/{name}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>{size}\
+                 </d:getcontentlength><d:getetag>&quot;{size}&quot;</d:getetag><d:getlastmodified>Fri, 01 Jan 2027 \
+                 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        };
+        let top = "<d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+                   </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>";
+        server.control.list_once(&format!(
+            "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{top}{}{}</d:multistatus>",
+            file("Huge.iso", size),
+            file("Letter.txt", "3")
+        ));
+        let found = device.files.list(Files::ROOT).await.unwrap();
+        let huge = found.iter().find(|item| item.name == "Huge.iso").unwrap();
+        assert!(huge.size >= 1 << 40);
+        // Some disks take even such a file. Then it is the server that has nothing.
+        if let Ok(handle) = device.files.open_file(huge.id, false) {
+            assert!(device.files.read(&handle, 0..10).await.is_err());
+        }
+        assert_eq!(device.read("/Letter.txt").await.unwrap(), "one");
+    }
+}
+
+/// On an SSH server, a link can lead to the folder that it is in.
+#[tokio::test]
+async fn folders_without_an_end_are_not_kept_forever() {
+    let server = TestServer::empty().unwrap();
+    let mut path = String::new();
+    for _ in 0..DEEPEST + 20 {
+        path += "/a";
+        server.control.create_folder(&path);
+    }
+    server.control.write(&format!("{path}/Letter.txt"), "one");
+    server.control.write("/a/a/Letter.txt", "two");
+    let device = device(&server);
+    device.files.keep(Files::ROOT, true).unwrap();
+    while device.files.status().unwrap().missing.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let missing = device.files.status().unwrap().missing;
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!(missing[0].0.matches("/a").count(), DEEPEST + 1);
+    server.control.fall_silent();
+    assert_eq!(device.read("/a/a/Letter.txt").await.unwrap(), "two");
 }

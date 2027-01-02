@@ -296,6 +296,13 @@ impl Ftp {
                 soon(borrowed.connection.stream.rmdir(folder)).await?;
                 continue;
             }
+            // Some servers show a link as the folder that it leads to. As a file, only the link goes, and every real
+            // folder refuses that.
+            match soon(borrowed.connection.stream.rm(&folder)).await {
+                Ok(()) => continue,
+                Err(error @ Error::Unreachable(_)) => return Err(error),
+                Err(_) => {}
+            }
             waiting.push((folder.clone(), true));
             for entry in borrowed.connection.list(&folder).await? {
                 let path = format!("{folder}/{}", entry.name);

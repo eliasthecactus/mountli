@@ -216,5 +216,13 @@
   "Somebody else": "Jemand anderes",
   "If both of you save it, both versions stay.": "Wenn ihr beide speichert, bleiben beide Versionen.",
   "Delete {} files in {}?": "{} Dateien in {} löschen?",
-  "They are still on the server. Open Mountli to decide.": "Sie sind noch auf dem Server. Öffne Mountli, um zu entscheiden."
+  "They are still on the server. Open Mountli to decide.": "Sie sind noch auf dem Server. Öffne Mountli, um zu entscheiden.",
+  "there are too many files in one folder": "in einem Ordner sind zu viele Dateien",
+  "a link can only be deleted on the server": "eine Verknüpfung lässt sich nur auf dem Server löschen",
+  "this folder has two names, and one of them is a link": "dieser Ordner hat zwei Namen, und einer davon ist eine Verknüpfung",
+  "the folders in it have no end": "die Ordner darin haben kein Ende",
+  "The folders in it have no end.": "Die Ordner darin haben kein Ende.",
+  "the list of files has no end": "die Liste der Dateien hat kein Ende",
+  "the list of files is too long": "die Liste der Dateien ist zu lang",
+  "the service names an address that is not its own": "der Dienst nennt eine Adresse, die nicht ihm gehört"
 }

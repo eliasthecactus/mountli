@@ -40,6 +40,7 @@ If somebody has the file open for reading, such as a film, they can go on. If a 
 
 - **Changes** are recognised by size and time.
 - **Files that Windows protects**, such as the recycle bin of a disk, are left out.
+- **Links on the server** look like ordinary folders, as most servers do not say that they are links. Mountli compares the numbers that the server gives its folders. If you delete a link, only the link goes, or Mountli refuses it. What it leads to stays.
 - **Names** with signs that Windows does not allow, such as `?` or `:`, are stored in the same way as by a Mac. Both show them correctly.
 - **Folders that lead to another server** (DFS) work if your location begins there. Mountli does not follow such a folder in the middle, because it would have to show your password to a server that you have not named.
 - **Without a password**, leave the user name empty. That works for folders that are open to everybody.

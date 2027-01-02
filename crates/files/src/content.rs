@@ -75,12 +75,13 @@ impl Content {
         let file = File::options().read(true).write(true).create(fresh).truncate(fresh).open(&path)?;
         let (whole, bits) = match bits {
             Some(bits) if bits.is_empty() => (true, bits),
-            Some(bits) => (false, bits),
-            None => (false, vec![0; blocks(size).div_ceil(8) as usize]),
+            bits => (false, bits.unwrap_or_default()),
         };
         if !whole && file.metadata()?.len() != size {
             file.set_len(size)?;
         }
+        // Only now, because a size that no disk can hold does not come this far.
+        let bits = if fresh { vec![0; blocks(size).div_ceil(8) as usize] } else { bits };
         let parts = Parts { whole: whole || size == 0, bits, ..Parts::default() };
         Ok(Self {
             store,

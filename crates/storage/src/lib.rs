@@ -80,6 +80,12 @@ pub const AWAY: &str = ".mountli-away-";
 const LONG: usize = 240;
 /// Whoever moved it away does not come back. After this time everybody sees it again.
 const LOST: Duration = Duration::from_secs(60 * 60);
+/// A broken server can say anything. No real file is larger than 140 TB, and numbers above would stop more than this file.
+const LARGEST: u64 = 1 << 47;
+/// So many files in one folder are possible. Without an end, a broken server would fill the memory.
+const MOST: usize = 1_000_000;
+/// Long enough for a million files, and not for a server that always has one more.
+const LISTING: Duration = Duration::from_secs(15 * 60);
 
 /// The secret with the password of an encrypted folder, and the option that says that it is one, with its format.
 pub const VAULT: &str = "vault";
@@ -279,11 +285,16 @@ impl Storage {
     /// Everything in a folder. Tries once more after a problem with the connection, and only then.
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
         self.rested()?;
-        let answer = match service!(self, list(folder)) {
-            Err(Error::Unreachable(_)) => service!(self, list(folder)),
-            answer => answer,
+        let ask = async {
+            match service!(self, list(folder)) {
+                Err(Error::Unreachable(_)) => service!(self, list(folder)),
+                answer => answer,
+            }
         };
-        let mut entries = self.remember(answer)?;
+        let answer = tokio::time::timeout(LISTING, ask).await;
+        let endless = |_| Err(Error::Unreachable("the list of files has no end".to_owned()));
+        let mut entries = self.remember(answer.unwrap_or_else(endless))?;
+        entries.iter_mut().for_each(|entry| entry.size = entry.size.min(LARGEST));
         entries.retain(|entry| {
             let age = || age(&entry.name).unwrap_or_default();
             let away = entry.name.starts_with(AWAY);
@@ -309,7 +320,7 @@ impl Storage {
             Err(Error::Unreachable(_)) => service!(self, look(path, folder)),
             answer => answer,
         };
-        self.remember(answer)
+        self.remember(answer.map(|entry| Entry { size: entry.size.min(LARGEST), ..entry }))
     }
 
     /// Puts a file onto the server, completely or not at all, and answers with what is there now.
@@ -594,6 +605,15 @@ fn away_from(name: &str) -> String {
     if away.len() + name.len() < LONG { format!("{away}-{name}") } else { away }
 }
 
+fn too_many() -> Error {
+    Error::Refused("there are too many files in one folder".to_owned())
+}
+
+/// Nothing for a time that a broken server has made up and that no clock can show.
+fn moment(seconds: u64) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
+}
+
 /// How long ago Mountli chose this name. The time of the file itself says something else: when a person changed it.
 fn age(name: &str) -> Option<Duration> {
     // Only the one that left its place may have its old name at the end.
@@ -610,6 +630,12 @@ fn age(name: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_that_cannot_be_is_no_time() {
+        assert_eq!(moment(1), Some(UNIX_EPOCH + Duration::from_secs(1)));
+        assert_eq!(moment(u64::MAX), None);
+    }
 
     #[test]
     fn a_name_for_a_moment_says_how_old_it_is() {

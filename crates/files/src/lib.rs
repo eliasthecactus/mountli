@@ -81,6 +81,9 @@ impl Default for Options {
     }
 }
 
+/// What is deeper is never fetched by itself. On some servers, a folder can be in itself, and then there is no end.
+pub const DEEPEST: usize = 100;
+
 /// Where a file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {

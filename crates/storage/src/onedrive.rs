@@ -13,7 +13,7 @@ use url::Url;
 use crate::{
     Error, Expect, Mark, Progress, Result, Source,
     drive::{Drive, ONEDRIVE, interrupted, nonsense},
-    http::Extra,
+    http::{Extra, LATER},
     properties::extend,
 };
 
@@ -30,6 +30,32 @@ impl Drive {
         let mut url = Url::parse(&format!("{ONEDRIVE}/root:")).map_err(|_| nonsense())?;
         extend(&mut url, &self.names(file).join("/"))?;
         Url::parse(&format!("{url}{question}")).map_err(|_| nonsense())
+    }
+
+    /// OpenDAL could do this as well, but at work, Microsoft writes something into every document of Office while it
+    /// stores it. OpenDAL sees another size in the answer then, and takes the whole upload for broken.
+    ///
+    /// Answers with the mark of the new version, if Microsoft says it.
+    pub async fn save_small(
+        &self,
+        file: &str,
+        expect: &Expect,
+        source: &Source,
+        progress: &Progress,
+    ) -> Result<Option<Mark>> {
+        let conflict = if *expect == Expect::Absent { "fail" } else { "replace" };
+        let question = format!(":/content?@microsoft.graph.conflictBehavior={conflict}");
+        let mut request = Request::put(self.onedrive_address(file, &question)?.as_str())
+            .header(header::AUTHORIZATION, format!("Bearer {LATER}"))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, source.size());
+        if let Expect::Same(mark) = expect {
+            request = request.header(header::IF_MATCH, mark.quoted());
+        }
+        let way = self.with(Extra { progress: progress.clone(), ..Extra::default() });
+        let item = way.ask_with(request.body(source.content().clone().into())).await;
+        let item = item.map_err(|error| expect.meant(error))?;
+        Ok(item["eTag"].as_str().and_then(Mark::server))
     }
 
     /// Answers with the mark of the new version, if Microsoft says it.

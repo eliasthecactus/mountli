@@ -6,11 +6,11 @@ You can sign in and use the files in the app on a computer. So far, this has onl
 
 </Status>
 
-OneDrive, Google Drive and Dropbox are opened with a login in your browser. Mountli never sees your password, only a permission that you can withdraw in your account at any time.
+OneDrive, SharePoint, Google Drive and Dropbox are opened with a login in your browser. Mountli never sees your password, only a permission that you can withdraw in your account at any time.
 
 ## Add one
 
-1. In Mountli, choose **Dropbox**, **Google Drive** or **OneDrive**.
+1. In Mountli, choose **Dropbox**, **Google Drive**, **OneDrive** or **SharePoint**.
 2. Enter the key of your own app, as described below. Mountli is not registered with the three services yet.
 3. Press **Sign in with the browser**, and agree on the page that opens.
 4. Go back to Mountli. It continues by itself.
@@ -73,9 +73,29 @@ Microsoft wants a directory for this, which comes with every Azure account. A fr
 
 With an account from work or school, somebody there may have to allow the app first.
 
+### SharePoint {#sharepoint}
+
+A library of SharePoint is a location of its own, and so is the OneDrive of somebody at work that you can open.
+
+1. Register an app as described for [OneDrive](#onedrive), or take the one that you have already. Add two more permissions in step 4: `Files.ReadWrite.All` and `Sites.Read.All`. They are needed because a library does not belong to you alone. You still see only what you could open in the browser as well.
+2. Open the library in your browser and copy the address from there into Mountli. All of these work:
+
+   ```
+   https://contoso.sharepoint.com/sites/Team/Shared Documents/Forms/AllItems.aspx
+   https://contoso.sharepoint.com/sites/Team/Shared Documents
+   https://contoso.sharepoint.com/sites/Team
+   ```
+
+   With the last one, Mountli takes the library that the site calls its own, usually **Documents**. A link that somebody made for sharing does not work.
+3. To see only one folder of the library, enter it under **Only this folder**.
+
+::: info Documents that change while they arrive
+SharePoint and OneDrive at work write something into every document of Office while they store it, for example to which library it belongs. So the document has another size afterwards. Mountli knows that, and loads the new one the next time somebody opens it.
+:::
+
 ## What to expect
 
-| | OneDrive | Google Drive | Dropbox |
+| | OneDrive, SharePoint | Google Drive | Dropbox |
 |---|---|---|---|
 | Replace only if unchanged | Yes | Look right before | Yes |
 | [Earlier versions](/guide/versions) | Yes | Yes | Yes |
@@ -92,7 +112,7 @@ With an account from work or school, somebody there may have to allow the app fi
 |---|---|
 | Dropbox | Until you withdraw it |
 | Google Drive | Until you withdraw it, or until Mountli has not used it for 6 months |
-| OneDrive | 90 days without use. Each use starts the time again, because Mountli gets a new key and stores it. |
+| OneDrive, SharePoint | 90 days without use. Each use starts the time again, because Mountli gets a new key and stores it. |
 
 When a login is over, Mountli says so and keeps your changes. Open the location and press **Sign in again**.
 

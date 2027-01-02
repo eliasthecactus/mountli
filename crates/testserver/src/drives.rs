@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, RawQuery, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
     routing::{get, patch, post, put},
 };
@@ -21,20 +21,19 @@ const TOP: &str = "Letter.txt";
 /// What Dropbox takes at once.
 const DROPBOX_LIMIT: usize = 150 << 20;
 const DOCUMENT: &str = "application/vnd.google-apps.document";
+/// The number of a library of SharePoint. It has the same files as the OneDrive.
+const LIBRARY: &str = "b!plans-1_2";
 
 type Shared = State<Arc<Mutex<Book>>>;
 
 pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
     Router::new()
-        .route("/v1.0/me/drive/root", get(onedrive_top))
-        .route("/v1.0/me/drive/root/children", get(onedrive_list))
-        .route("/v1.0/me/drive/root:/{*path}", get(onedrive_look).put(onedrive_save).post(onedrive_begin))
-        .route("/v1.0/me/drive/items/letter/versions", get(onedrive_versions))
-        .route("/v1.0/me/drive/items/letter/versions/{version}/content", get(onedrive_version))
+        .merge(onedrive("/v1.0/me/drive"))
+        .merge(onedrive(&format!("/v1.0/drives/{LIBRARY}")))
+        .route("/v1.0/sites/{*path}", get(sharepoint))
         .route("/2/files/list_folder", post(dropbox_list))
         .route("/2/files/list_folder/get_latest_cursor", post(dropbox_latest))
         .route("/2/files/list_folder/continue", post(dropbox_news))
-        .route("/v1.0/me/drive/root/delta", get(onedrive_news))
         .route("/drive/v3/changes/startPageToken", get(google_latest))
         .route("/drive/v3/changes", get(google_news))
         .route("/2/files/get_metadata", post(dropbox_look))
@@ -48,6 +47,16 @@ pub(crate) fn router() -> Router<Arc<Mutex<Book>>> {
         .route("/drive/v3/files/letter/revisions/{version}", get(google_version))
         .route("/upload/drive/v3/files/letter", patch(google_save).put(google_piece).delete(onedrive_cancel))
         .layer(DefaultBodyLimit::disable())
+}
+
+fn onedrive(top: &str) -> Router<Arc<Mutex<Book>>> {
+    Router::new()
+        .route(&format!("{top}/root"), get(onedrive_top))
+        .route(&format!("{top}/root/children"), get(onedrive_list))
+        .route(&format!("{top}/root/delta"), get(onedrive_news))
+        .route(&format!("{top}/root:/{{*path}}"), get(onedrive_look).put(onedrive_save).post(onedrive_begin))
+        .route(&format!("{top}/items/letter/versions"), get(onedrive_versions))
+        .route(&format!("{top}/items/letter/versions/{{version}}/content"), get(onedrive_version))
 }
 
 /// The addresses that carry their permission in themselves.
@@ -118,13 +127,53 @@ async fn onedrive_top() -> Json<Value> {
     Json(onedrive_item("root", "folder", &json!({ "childCount": 1 })))
 }
 
-async fn onedrive_list(State(book): Shared) -> Json<Value> {
+async fn onedrive_list(State(book): Shared, asked: Uri) -> Json<Value> {
     // Real ones have such things between the files.
     let notebook = onedrive_item("Notebook", "package", &json!({ "type": "oneNote" }));
-    Json(json!({ "value": [notebook, onedrive_letter(&lock(&book))] }))
+    let mut letter = onedrive_letter(&lock(&book));
+    if asked.path().contains(LIBRARY) {
+        letter["parentReference"]["path"] = json!(format!("/drives/{LIBRARY}/root:"));
+    }
+    Json(json!({ "value": [notebook, letter] }))
 }
 
-async fn onedrive_look(State(book): Shared, Path(path): Path<String>, RawQuery(query): RawQuery) -> Response {
+/// One site with another one in it. The libraries do not all fit on one page.
+async fn sharepoint(Path(path): Path<String>, RawQuery(query): RawQuery) -> Response {
+    let top = "https://contoso.sharepoint.com/sites/Team";
+    let library = |id: &str, place: &str| json!({ "id": id, "webUrl": format!("{top}/{place}") });
+    Json(match (path.as_str(), query.as_deref()) {
+        ("contoso.sharepoint.com:/sites/Team", _) => json!({ "id": "contoso.sharepoint.com,1,1" }),
+        ("contoso.sharepoint.com:/sites/Team/Office", _) => json!({ "id": "contoso.sharepoint.com,1,2" }),
+        ("contoso.sharepoint.com,1,1/drive" | "contoso.sharepoint.com,1,2/drive", _) => json!({ "id": LIBRARY }),
+        ("contoso.sharepoint.com,1,1/drives", Some("$skiptoken=2")) => {
+            json!({ "value": [library(LIBRARY, "Our%20plans")] })
+        }
+        ("contoso.sharepoint.com,1,1/drives", _) => json!({
+            "value": [library("b!other", "Shared%20Documents"), library("b!other", "Our")],
+            "@odata.nextLink": format!("https://graph.microsoft.com/v1.0/sites/{}?$skiptoken=2", path),
+        }),
+        ("contoso.sharepoint.com,1,2/drives", _) => json!({ "value": [library(LIBRARY, "Office/Keys")] }),
+        (other, _) if other.starts_with("contoso.") => return nothing(),
+        _ => return bad("Invalid hostname for this tenancy"),
+    })
+    .into_response()
+}
+
+/// At work, Microsoft writes something into every document of Office.
+fn stored(content: &Bytes) -> Bytes {
+    if content.starts_with(b"PK") { [content, &b" and where it belongs"[..]].concat().into() } else { content.clone() }
+}
+
+async fn onedrive_look(
+    State(book): Shared,
+    Path(path): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if path.strip_suffix(":/content").is_some_and(known) {
+        let book = lock(&book);
+        return book.content(book.now()).map_or_else(nothing, |text| part_of(text, &headers));
+    }
     if !known(&path) {
         return nothing();
     }
@@ -136,7 +185,16 @@ async fn onedrive_look(State(book): Shared, Path(path): Path<String>, RawQuery(q
     }
 }
 
-async fn onedrive_save(State(book): Shared, Path(path): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
+async fn onedrive_save(
+    State(book): Shared,
+    Path(path): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if query.is_some_and(|query| query.contains("conflictBehavior=fail")) {
+        return StatusCode::CONFLICT.into_response();
+    }
     if !path.strip_suffix(":/content").is_some_and(known) {
         return nothing();
     }
@@ -145,7 +203,7 @@ async fn onedrive_save(State(book): Shared, Path(path): Path<String>, headers: H
     if wanted.is_some_and(|mark| mark != format!("\"{}\"", book.now())) {
         return StatusCode::PRECONDITION_FAILED.into_response();
     }
-    book.save(&body);
+    book.save(&stored(&body));
     Json(onedrive_letter(&book)).into_response()
 }
 
@@ -187,7 +245,7 @@ async fn onedrive_piece(State(book): Shared, headers: HeaderMap, body: Bytes) ->
     }
     parts.extend_from_slice(&body);
     if size == parts.len().to_string() {
-        book.save(&parts.into());
+        book.save(&stored(&parts.into()));
         return Json(onedrive_letter(&book)).into_response();
     }
     if !body.len().is_multiple_of(320 << 10) || body.len() >= 60 << 20 {
@@ -326,12 +384,15 @@ async fn dropbox_read(State(book): Shared, headers: HeaderMap) -> Response {
         Some(version) if version.len() >= 9 => usize::from_str_radix(version, 16).ok(),
         _ => known(path).then(|| book.now()),
     };
-    let Some(text) = version.and_then(|version| book.content(version)) else { return dropbox_absent() };
+    version.and_then(|version| book.content(version)).map_or_else(dropbox_absent, |text| part_of(text, &headers))
+}
+
+fn part_of(text: &str, headers: &HeaderMap) -> Response {
     let range =
         headers.get(header::RANGE).and_then(|range| range.to_str().ok()?.strip_prefix("bytes=")?.split_once('-'));
     let range = range.and_then(|(from, to)| Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?)));
     match range {
-        None => text.clone().into_response(),
+        None => text.to_owned().into_response(),
         Some((from, _)) if from >= text.len() => StatusCode::RANGE_NOT_SATISFIABLE.into_response(),
         Some((from, to)) => {
             let part = text.as_bytes()[from..text.len().min(to + 1)].to_vec();

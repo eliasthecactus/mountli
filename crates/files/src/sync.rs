@@ -591,7 +591,14 @@ impl Shared {
                 core.db.change(|db| {
                     db.set_there(id, Some((place.0, &place.1)))?;
                     db.set_sent(id, version, entry.mark.as_ref())
-                })
+                })?;
+                // SharePoint writes something into a document while it stores it. What is here is the older one then.
+                let older = core.db.get(id).is_ok_and(|row| !row.changed() && row.size != entry.size);
+                drop(guard);
+                if older {
+                    self.look_again(place.0);
+                }
+                Ok(())
             }
             Some(Ok(Sent::Conflict(entry))) if alive => {
                 tracing::info!("a file was changed in two places, both versions are kept");

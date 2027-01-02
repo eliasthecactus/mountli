@@ -89,8 +89,15 @@ const webdav = (id: string, name: string, address: string, note?: string): Choic
 });
 
 /** A service with a page of its own for the login. */
-const service = (id: string, name: string, provider: Provider, client: Partial<Field>, secret?: Partial<Field>) => {
-  const fields: Field[] = [{ name: "client", label: "", ownApp: true, ...client }];
+const service = (
+  id: string,
+  name: string,
+  provider: Provider,
+  client: Partial<Field>,
+  secret?: Partial<Field> | null,
+  first: Field[] = [],
+) => {
+  const fields: Field[] = [...first, { name: "client", label: "", ownApp: true, ...client }];
   if (secret) fields.push({ name: "clientSecret", label: "", as: "client", ownApp: true, secret: true, ...secret });
   return { id, name, group: "clouds", provider, browser: "service", fields: [...fields, folder] } satisfies Choice;
 };
@@ -230,6 +237,14 @@ const plainChoices: Choice[] = [
     { label: "Client secret", hint: "Google shows it next to the client ID." },
   ),
   service("onedrive", "OneDrive", "onedrive", { label: "Application (client) ID" }),
+  service("sharepoint", "SharePoint", "onedrive", { label: "Application (client) ID" }, null, [
+    {
+      name: "site",
+      label: "Address of the library",
+      example: "https://contoso.sharepoint.com/sites/Team/Shared Documents",
+      hint: "Open the library in your browser and copy the address from there.",
+    },
+  ]),
   {
     id: "owncloud",
     name: "ownCloud",

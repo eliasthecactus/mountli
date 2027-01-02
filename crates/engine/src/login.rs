@@ -135,7 +135,7 @@ impl Logins {
                     .block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, service.port)))
                     .map_err(|_| Error::Port(service.port))?;
                 let port = listener.local_addr().map_err(|_| Error::Port(service.port))?.port();
-                let attempt = Arc::new(Attempt::new(service.clone(), client, secret, port)?);
+                let attempt = Arc::new(Attempt::new(service.clone().for_target(target), client, secret, port)?);
                 let options = BTreeMap::from([("client".to_owned(), client.to_owned())]);
                 let address = attempt.address()?;
                 let work = async move {

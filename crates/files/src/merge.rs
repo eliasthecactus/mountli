@@ -208,7 +208,9 @@ impl Core {
                 }
                 match row {
                     Some(row) if row.folder == entry.folder => {
-                        if !row.folder && !same(row.mark.as_ref(), entry.mark.as_ref()) {
+                        // The same version with another size: the server has changed it while it stored it.
+                        let other = row.size != entry.size || !same(row.mark.as_ref(), entry.mark.as_ref());
+                        if !row.folder && other {
                             self.newer(&row, entry, &mut changes, &mut old)?;
                         } else if let (Some(known), Some(now)) = (&row.mark, &entry.mark)
                             && now.renews(known)

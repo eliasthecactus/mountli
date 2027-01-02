@@ -58,7 +58,7 @@ impl Secrets {
 }
 
 /// The options that say which files of a server belong to a location.
-const PLACE: [&str; 6] = ["folder", "share", "bucket", "container", "library", VAULT];
+const PLACE: [&str; 7] = ["folder", "share", "bucket", "container", "library", "site", VAULT];
 
 impl Target {
     pub fn new(provider: Provider, options: &[(&str, &str)]) -> Self {
@@ -101,7 +101,9 @@ impl Target {
     pub fn may_use_login_of(&self, other: &Self) -> bool {
         let inside = |name: &str| PLACE.contains(&name) || ["fingerprint", "preset"].contains(&name);
         let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !inside(name));
-        self.provider == other.provider && names.all(|name| self.get(name) == other.get(name))
+        // For a library of SharePoint, a person has to allow more than for the own OneDrive.
+        let allowed = self.get("site").is_empty() == other.get("site").is_empty();
+        self.provider == other.provider && allowed && names.all(|name| self.get(name) == other.get(name))
     }
 
     /// Whether both show the same files. A server with a new address still has them, but another folder has others.
@@ -145,6 +147,7 @@ impl Target {
             Provider::PCloud => "pcloud.com".to_owned(),
             Provider::Dropbox => "dropbox.com".to_owned(),
             Provider::GoogleDrive => "drive.google.com".to_owned(),
+            Provider::OneDrive if !self.get("site").is_empty() => plain(self.get("site")),
             Provider::OneDrive => "onedrive.com".to_owned(),
             Provider::Local => self.get("folder").to_owned(),
         }

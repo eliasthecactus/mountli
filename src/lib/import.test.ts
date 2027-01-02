@@ -163,6 +163,14 @@ token = {"access_token":"x"}
   });
 });
 
+it("knows a library of SharePoint, but not its address", async () => {
+  const text = "[team]\ntype = onedrive\nclient_id = me\ndrive_id = b!1\ndrive_type = documentLibrary";
+  const { drafts } = await read([file("rclone.conf", text)]);
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]).toMatchObject({ choice: "sharepoint", typed: { client: "me" } });
+  expect(drafts[0]?.note).toContain("address");
+});
+
 it("fills in only what the form of each choice has", async () => {
   const kinds = [
     "sftp",

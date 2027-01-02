@@ -21,7 +21,7 @@ Mountli speaks the languages of storage. Most services use one of them, so the f
 | [Seafile](./more#seafile) | Address, library, password | Not yet |
 | [Koofr](./more#koofr) | Email address, app password | Not yet |
 | [pCloud](./more#pcloud) | Email address, password | Not yet |
-| [OneDrive, Google Drive, Dropbox](./cloud-accounts) | Your account | Not yet |
+| [OneDrive, SharePoint, Google Drive, Dropbox](./cloud-accounts) | Your account | Not yet |
 | [Folder of this computer](./local) | The path | Yes, on Mac and Linux |
 | [Encrypted folders](./encrypted) | A password. Works over all of the above | Yes, in the format of Cryptomator |
 
@@ -43,7 +43,7 @@ The dangerous moment is when Mountli replaces a file that somebody else has just
 
 | Storage | Protection |
 |---|---|
-| Nextcloud, ownCloud, S3, Azure, Google Cloud Storage, OneDrive, Dropbox | **By the server.** It refuses to replace the file if it has changed. |
+| Nextcloud, ownCloud, S3, Azure, Google Cloud Storage, OneDrive, SharePoint, Dropbox | **By the server.** It refuses to replace the file if it has changed. |
 | Other WebDAV servers, SFTP, FTP, network shares, folders of this computer | **By a look right before.** The new version is complete next to the old one by then, and takes its place in one step. A tiny gap remains. |
 | Google Drive | **By a look right before.** With big files, Mountli looks again before the last piece. Google keeps the older version for 30 days. |
 | Swift, Seafile, Koofr, pCloud | **By a look right before.** Most of these services keep the older version in their trash or history. |

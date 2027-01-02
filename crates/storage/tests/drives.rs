@@ -56,6 +56,60 @@ async fn earlier_versions_are_found_by_every_name() {
     }
 }
 
+/// Signed in, with a library of SharePoint in place of the own OneDrive.
+fn library(accounts: &Accounts, site: &str) -> Storage {
+    let mut service = Service::of(Provider::OneDrive).unwrap();
+    service.keys = format!("{}/keys", accounts.address());
+    service.files = Some(accounts.address());
+    let mut secrets = Secrets::default();
+    secrets.0.insert("refresh".to_owned(), accounts.sign_in());
+    let target = Target::new(Provider::OneDrive, &[("client", "mountli"), ("site", site)]);
+    Storage::with(&target, &secrets, &Access { service: Some(service), ..Access::default() }).unwrap()
+}
+
+#[tokio::test]
+async fn a_library_of_sharepoint_is_found_by_its_address() {
+    let top = "https://contoso.sharepoint.com/sites/Team";
+    for place in ["", "/Our%20plans", "/our%20plans/Forms/AllItems.aspx?id=1", "/Our plans/2026", "/Office/Keys"] {
+        let accounts = Accounts::start().unwrap();
+        let storage = library(&accounts, &format!("{top}{place}"));
+        let names = storage.list("/").await;
+        let names = names.unwrap_or_else(|error| panic!("{place}: {error}, {:?}", accounts.asked()));
+        assert_eq!(names.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["Letter.txt"], "{place}");
+        assert_eq!(read(&storage, "/Letter.txt").await.unwrap(), b"Hello");
+        let now = Expect::Same(storage.look("/Letter.txt", false).await.unwrap().mark.unwrap());
+        let sent = storage.replace("/Letter.txt", &now, &Source::bytes("New"), &Progress::default()).await;
+        assert_eq!(sent.unwrap().size, 3);
+        assert_eq!(storage.versions("/Letter.txt").await.unwrap().len(), 2);
+        let asked = accounts.asked();
+        assert!(!asked.iter().any(|each| each.contains("/me/drive")), "{asked:?}");
+        let sites = asked.iter().filter(|each| each.contains("/sites/")).count();
+        assert!(sites <= 5, "once is enough: {asked:?}");
+    }
+    for wrong in
+        [format!("{top}/Gone"), "https://contoso.sharepoint.com/sites/Gone".to_owned(), "https://a.ch".to_owned()]
+    {
+        let accounts = Accounts::start().unwrap();
+        let found = library(&accounts, &wrong).list("/").await;
+        assert!(matches!(found, Err(Error::Address(_))), "{wrong}: {found:?}");
+    }
+}
+
+#[tokio::test]
+async fn sharepoint_may_change_a_document_while_it_stores_it() {
+    let accounts = Accounts::start().unwrap();
+    let storage = library(&accounts, "https://contoso.sharepoint.com/sites/Team");
+    for document in ["PK, a short one".to_owned(), "PK, a long one".repeat(400_000)] {
+        let now = Expect::Same(storage.look("/Letter.txt", false).await.unwrap().mark.unwrap());
+        let source = Source::bytes(document.clone());
+        let sent = storage.replace("/Letter.txt", &now, &source, &Progress::default()).await.unwrap();
+        let stored = accounts.letter().last().unwrap().clone();
+        assert!(stored.starts_with(&document) && stored.len() > document.len());
+        assert_eq!(sent.size, stored.len() as u64, "it is complete, and this is how long it is now");
+        assert_eq!(storage.look("/Letter.txt", false).await.unwrap(), sent);
+    }
+}
+
 async fn read(storage: &Storage, file: &str) -> Result<Vec<u8>> {
     let now = storage.look(file, false).await?;
     Ok(storage.open(file, now.size, now.mark).read(0..now.size).await?.to_vec())

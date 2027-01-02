@@ -18,7 +18,13 @@ pub fn concerns(url: &Url) -> bool {
     path.ends_with("/v3/files")
         || path.contains("/files/list_folder")
         // Content and versions are behind the number of an item, or behind a colon, which no name can have.
-        || (path.contains("/me/drive/") && !path.contains("/me/drive/items/") && !path.ends_with(":/content"))
+        || in_onedrive(path).is_some_and(|rest| !rest.starts_with("items/") && !rest.ends_with(":/content"))
+}
+
+/// The own OneDrive, or a library with a number.
+fn in_onedrive(path: &str) -> Option<&str> {
+    let path = path.strip_prefix("/v1.0/")?;
+    path.strip_prefix("me/drive/").or_else(|| Some(path.strip_prefix("drives/")?.split_once('/')?.1))
 }
 
 /// `None` if nothing has to change, or if this is something else.
@@ -52,7 +58,9 @@ fn complete(item: &mut Map<String, Value>) {
         file.entry("mimeType").or_insert_with(|| json!("application/octet-stream"));
     }
     if let Some(Value::String(path)) = item.get_mut("parentReference").and_then(|parent| parent.get_mut("path")) {
-        *path = percent_decode_str(path).decode_utf8_lossy().into_owned();
+        let full = percent_decode_str(path).decode_utf8_lossy();
+        // A library has its number in there, and `OpenDAL` only knows the own OneDrive. No name can have a colon.
+        *path = full.find("/root:").map_or_else(|| full.to_string(), |at| format!("/drive{}", &full[at..]));
     }
 }
 
@@ -96,6 +104,9 @@ mod tests {
         for path in ["root:/Plans/Letter.txt:/content", "items/1/versions", "items/1/versions/2/content"] {
             assert!(!about(path), "{path}");
         }
+        let library = |path: &str| concerns(&Url::parse(&format!("https://graph.microsoft.com/v1.0/{path}")).unwrap());
+        assert!(library("drives/b!1/root:/Plans:/children"));
+        assert!(!library("drives/b!1/root:/Plans/Letter.txt:/content") && !library("sites/1/drives"));
     }
 
     #[test]
@@ -115,5 +126,8 @@ mod tests {
         let tidy: Value = serde_json::from_slice(&only_files(notebook.to_string().as_bytes()).unwrap()).unwrap();
         assert!(tidy["file"]["mimeType"].is_string());
         assert_eq!(tidy["parentReference"]["path"], "/drive/root:/Café 100%");
+        let inside = json!({ "file": {}, "parentReference": { "path": "/drives/b!1/root:/Plans" } });
+        let tidy: Value = serde_json::from_slice(&only_files(inside.to_string().as_bytes()).unwrap()).unwrap();
+        assert_eq!(tidy["parentReference"]["path"], "/drive/root:/Plans");
     }
 }

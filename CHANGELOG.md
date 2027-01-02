@@ -7,7 +7,7 @@ What is new for people who use Mountli. The format follows [Keep a Changelog](ht
 Mountli starts again from scratch, for computers, phones and browsers. There is no finished download yet.
 
 - **Your storage as ordinary folders**, in Finder, Explorer, the Files app of iPhone and iPad, the file picker of Android, and under `~/Mountli` on Linux.
-- **Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet.
+- **Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage**, tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive, OneDrive and SharePoint are built, and nobody has used them with a real account yet.
 - **Files come when you open them** and stay as local copies, within a limit that you set. **Keep on this device** is for files and folders that you always need.
 - **Changes never get lost in silence.** They wait on your device until the server has confirmed them, also without a network, through a crash and through a restart. If a file was changed in two places, both versions stay.
 - **Encrypted folders** in the format of Cryptomator can be opened, changed and created, over every kind of storage.
@@ -17,7 +17,7 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **Earlier versions** of a file come back with one click, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox.
 - **The trash of the server** in the app and in the browser: what was deleted comes back to where it was, for Nextcloud, Google Drive and Dropbox. Nothing is ever replaced.
 - **A search** for the names of files and folders, in the app, in a browser and on Android.
-- **Signing in with the browser** for Nextcloud, Dropbox, Google Drive and OneDrive.
+- **Signing in with the browser** for Nextcloud, Dropbox, Google Drive, OneDrive and SharePoint.
 - **A limit for the speed** of uploads and downloads, for all locations together.
 - **More control:** names that are never uploaded, a second copy of everything in a location, limits for the speed only at certain times, and all locations in one file for another computer.
 - **Your files in a browser**, from a NAS or home server: look, download, upload, rename, move and delete, with a password, HTTPS and a list of who is signed in. Mountli does not start for other devices without protection.

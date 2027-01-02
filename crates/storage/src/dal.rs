@@ -20,6 +20,7 @@ use crate::{
     oauth::{Access, Tokens},
     onedrive,
     properties::Properties,
+    sharepoint::Library,
     trash::{self, Bin, Trash},
     versions::{self, History, Version},
     watch::Watch,
@@ -234,7 +235,10 @@ impl Dal {
         };
         let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
-        let transport = Transport::new(tokens)?;
+        let mut transport = Transport::new(tokens)?;
+        if target.provider == Provider::OneDrive && !target.get("site").is_empty() {
+            transport = transport.inside(Library::new(target.get("site"))?);
+        }
         let drive = by_browser.then(|| Drive::new(target.provider, transport.clone(), folder));
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
         Ok(Self {
@@ -612,8 +616,17 @@ impl Dal {
             }
             result?;
             None
-        } else if let Some(drive) = self.onedrive().filter(|_| source.size() > onedrive::AT_ONCE) {
-            drive.save_big(file, expect, source, progress).await?
+        } else if let Some(drive) = self.onedrive() {
+            let sent = if source.size() > onedrive::AT_ONCE {
+                drive.save_big(file, expect, source, progress).await
+            } else {
+                drive.save_small(file, expect, source, progress).await
+            };
+            if sent == Err(Error::Changed) {
+                // The same answer stands for "it is another one" and for "it is gone".
+                self.look(file, false).await?;
+            }
+            sent?
         } else if let Some(drive) = self.google().filter(|_| source.size() > onedrive::AT_ONCE)
             // Two new files with the same name stay next to each other, so nothing can be replaced there.
             && matches!(expect, Expect::Same(_))
@@ -639,7 +652,16 @@ impl Dal {
                 By::Time => None,
             }
         };
-        let mut entry = self.arrived(file, source).await?;
+        let mut entry = match &written {
+            Some(mark) if self.onedrive().is_some() => {
+                let now = self.look(file, false).await?;
+                // At work, Microsoft writes something into every document of Office while it stores it. The file is
+                // complete, and has another size from then on.
+                let ours = now.mark.as_ref().is_some_and(|now| now.bare() == mark.bare());
+                Entry { size: if ours { now.size } else { source.size() }, ..now }
+            }
+            _ => self.arrived(file, source).await?,
+        };
         // Somebody may already have replaced it again. Then their mark must not be taken for ours.
         if let Some(mark) = written.filter(Mark::strong)
             && entry.mark.as_ref().is_none_or(|found| found.bare() != mark.bare())

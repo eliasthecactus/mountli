@@ -48,7 +48,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 
 ## Storage
 
-Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
+Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive, OneDrive and SharePoint are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
 
 ## Around it
 

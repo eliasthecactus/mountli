@@ -1281,6 +1281,47 @@ mod tests {
     }
 
     #[test]
+    fn a_library_of_sharepoint_needs_more_than_the_own_onedrive() {
+        let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open_with(&accounts, dir.path());
+        let scope = |form: &Value| {
+            let begun = engine.call("login.begin", json!({ "form": form })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            ended(&engine, &begun["login"]);
+            (begun["address"].as_str().unwrap().contains("Sites.Read.All"), begun["login"].clone())
+        };
+        let own = service_form("onedrive");
+        assert!(!scope(&own).0);
+        let mut library = own.clone();
+        library["options"]["site"] = json!("https://contoso.sharepoint.com/sites/Team/Our%20plans");
+        let (more, login) = scope(&library);
+        assert!(more);
+        let added = engine.call("location.add", with_login(library, &login)).unwrap();
+        assert_eq!(added["locations"][0]["address"], "contoso.sharepoint.com");
+        let id = added["locations"][0]["id"].clone();
+        let letter = || engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0].clone();
+        assert_eq!(letter()["name"], "Letter.txt");
+
+        // What SharePoint made out of it comes back, and nobody gets a second version.
+        let path = dir.path().join("new.docx");
+        std::fs::write(&path, "PK, a letter").unwrap();
+        let files = engine.files(id.as_str().unwrap()).unwrap();
+        for _ in 0..3 {
+            engine.runtime.as_ref().unwrap().block_on(async {
+                let now = files.find(Files::ROOT, "Letter.txt").await.unwrap();
+                files.take(now.id, now.edition, &path, std::time::SystemTime::now()).await.unwrap();
+                files.finished().await.unwrap();
+            });
+            let start = std::time::Instant::now();
+            while letter()["size"] != 33 {
+                assert!(start.elapsed() < Duration::from_secs(20), "{}", letter());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(accounts.letter().len(), 5, "sent once each time: {:?}", accounts.letter());
+    }
+
+    #[test]
     fn an_earlier_version_comes_back_from_every_service() {
         for provider in ["onedrive", "dropbox", "googledrive"] {
             let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());

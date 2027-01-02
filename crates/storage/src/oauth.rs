@@ -97,6 +97,14 @@ impl Service {
             _ => return None,
         })
     }
+
+    /// What this location needs of it. A library of SharePoint belongs to others as well, which is more to ask for.
+    pub fn for_target(mut self, target: &Target) -> Self {
+        if target.provider == Provider::OneDrive && !target.get("site").is_empty() {
+            self.scope = "offline_access Files.ReadWrite.All Sites.Read.All";
+        }
+        self
+    }
 }
 
 /// What the browser brings back.

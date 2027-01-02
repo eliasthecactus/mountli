@@ -51,6 +51,7 @@ With `--browser`, you sign in on the page of the service instead. Mountli prints
 ```bash
 mountli add Cloud webdav address=https://cloud.example.ch --browser
 mountli add Drive onedrive client=<your client ID> --browser
+mountli add Team onedrive client=<your client ID> site=https://contoso.sharepoint.com/sites/Team --browser
 ```
 
 For a Nextcloud, the browser can be on any device, which is handy for a server. For Dropbox, Google Drive and OneDrive, it has to be on the same computer.

@@ -213,7 +213,12 @@ impl Drive {
     }
 
     pub async fn ask(&self, request: Builder, question: Buffer) -> Result<Value> {
-        let answer = self.send(request, question).await?.into_body().to_buffer().await?;
+        self.ask_with(request.header(header::AUTHORIZATION, format!("Bearer {LATER}")).body(question)).await
+    }
+
+    /// Without adding a key.
+    pub async fn ask_with(&self, request: http::Result<Request<Buffer>>) -> Result<Value> {
+        let answer = self.fetch(request).await?.into_body().to_buffer().await?;
         serde_json::from_slice(&answer.to_bytes()).map_err(|_| nonsense())
     }
 

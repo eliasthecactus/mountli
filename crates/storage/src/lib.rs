@@ -23,6 +23,7 @@ mod onedrive;
 mod properties;
 mod reader;
 mod sftp;
+mod sharepoint;
 mod smb;
 mod speed;
 mod target;

@@ -210,8 +210,12 @@ async function remote(values: Values): Promise<Answer> {
         typed: { client: values.client_id ?? "", clientSecret: values.client_secret ?? "" },
       };
     case "dropbox":
-    case "onedrive":
       return { choice: type, typed: { client: values.client_id ?? "" } };
+    case "onedrive": {
+      const typed = { client: values.client_id ?? "" };
+      if (values.drive_type !== "documentLibrary") return { choice: type, typed };
+      return { choice: "sharepoint", typed, note: "rclone does not say the address of the library." };
+    }
     case "crypt":
       return "Folders that are encrypted with rclone crypt cannot be opened yet.";
     default:

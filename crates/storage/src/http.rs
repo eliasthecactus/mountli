@@ -13,7 +13,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use http::{HeaderName, HeaderValue, Method, Request, Response, header};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, Result};
 
-use crate::{PATIENCE, Progress, items, oauth::Tokens};
+use crate::{PATIENCE, Progress, items, oauth::Tokens, sharepoint::Library};
 
 /// What is sent at once.
 const PIECE: usize = 128 * 1024;
@@ -34,6 +34,8 @@ pub struct Transport {
     client: reqwest::Client,
     upload: Option<Arc<Extra>>,
     tokens: Option<Arc<Tokens>>,
+    /// Instead of the OneDrive of the person who signed in.
+    library: Option<Arc<Library>>,
 }
 
 /// What belongs to one single upload or move.
@@ -110,11 +112,15 @@ pub fn base64(bytes: &[u8]) -> String {
 impl Transport {
     pub fn new(tokens: Option<Arc<Tokens>>) -> crate::Result<Self> {
         let client = client().build().map_err(|error| crate::Error::Here(error.to_string()))?;
-        Ok(Self { client, upload: None, tokens })
+        Ok(Self { client, upload: None, tokens, library: None })
     }
 
     pub fn with(&self, extra: Extra) -> Self {
-        Self { client: self.client.clone(), upload: Some(Arc::new(extra)), tokens: self.tokens.clone() }
+        Self { upload: Some(Arc::new(extra)), ..self.clone() }
+    }
+
+    pub fn inside(self, library: Library) -> Self {
+        Self { library: Some(Arc::new(library)), ..self }
     }
 
     fn headers(&self, request: &mut http::request::Parts) {
@@ -198,6 +204,18 @@ fn no_key(error: crate::Error) -> Error {
     }
 }
 
+/// Nothing in there can be found or lost before the library itself is known.
+fn no_library(error: crate::Error) -> Error {
+    match error {
+        crate::Error::Absent => {
+            Error::new(ErrorKind::ConfigInvalid, "there is no library of SharePoint at this address that you can open")
+        }
+        crate::Error::Address(why) => Error::new(ErrorKind::ConfigInvalid, why),
+        crate::Error::Refused(why) => Error::new(ErrorKind::Unsupported, why),
+        error => no_key(error),
+    }
+}
+
 impl HttpTransport for Transport {
     async fn fetch(&self, request: Request<Buffer>) -> Result<Response<HttpBody>> {
         let (mut parts, body) = request.into_parts();
@@ -208,6 +226,9 @@ impl HttpTransport for Transport {
             url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
         }
         let Some(tokens) = &self.tokens else { return self.send(parts, url, body).await };
+        if let Some(library) = &self.library {
+            url = library.aim(url, self).await.map_err(no_library)?;
+        }
         let url = tokens.aim(url);
         // Some addresses carry their permission in themselves, and a key would be wrong there.
         let signed = parts.headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()?.split(' ').nth(1));

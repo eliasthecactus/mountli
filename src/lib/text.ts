@@ -92,7 +92,7 @@ export const text = {
     intro: "Where are your files?",
     groups: { servers: "Servers", clouds: "Clouds", buckets: "Buckets" },
     elsewhere:
-      "Dropbox, Google Drive and OneDrive can only be added in the Mountli app on a computer, because the browser has to find its way back after the login.",
+      "Dropbox, Google Drive, OneDrive and SharePoint can only be added in the Mountli app on a computer, because the browser has to find its way back after the login.",
     name: "Name",
     nameHint: "The folder on this device gets this name.",
     optional: "optional",

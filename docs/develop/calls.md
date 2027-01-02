@@ -97,7 +97,7 @@ The stored login only belongs to the server it was entered for. If the address o
 | `koofr` | `address`, `user`, `folder` | `password` |
 | `pcloud` | `region`, `user`, `folder` | `password` |
 | `local` | `folder`, the whole path | |
-| `dropbox`, `googledrive`, `onedrive` | `client`, `folder` | `client`, only for Google. The lasting key comes from the login. |
+| `dropbox`, `googledrive`, `onedrive` | `client`, `folder`. For a library of SharePoint, `onedrive` with its address in `site` | `client`, only for Google. The lasting key comes from the login. |
 
 ## Encrypted folders
 

@@ -8,6 +8,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/test-servers"
 names=(mountli-test-classic mountli-test-rustfs mountli-test-seaweed mountli-test-azure mountli-test-gcs mountli-test-nextcloud)
+# Versions of Alpine with another Samba than the one of Ubuntu.
+read -ra alpines <<<"${MOUNTLI_TEST_ALPINE:-3.21 3.23}"
+for version in "${alpines[@]}"; do names+=("mountli-test-samba-$version"); done
 stop() { docker rm --force --volumes "${names[@]}" >/dev/null 2>&1 || true; }
 if [ "${1:-}" = stop ]; then stop; exit; fi
 
@@ -50,6 +53,16 @@ servers='
   {"name": "Samba, always encrypted", "provider": "smb",
    "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files", "encryption": "always"},
    "secrets": {"password": "public"}}'
+
+port=8725
+for version in "${alpines[@]}"; do
+  port=$((port + 1))
+  docker build --quiet --tag "mountli-test-samba-$version" --build-arg "ALPINE=$version" --file servers/samba.Dockerfile servers >/dev/null
+  docker run --detach --name "mountli-test-samba-$version" -e "ALPINE=$version" -p "127.0.0.1:$port:8725" "mountli-test-samba-$version" >/dev/null
+  servers+=',
+  {"name": "Samba of Alpine '"$version"'", "provider": "smb",
+   "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files"}, "secrets": {"password": "public"}}'
+done
 
 if [ "${1:-}" = all ]; then
   docker run --detach --name mountli-test-rustfs -p 127.0.0.1:8731:9000 \

@@ -27,7 +27,7 @@ use self::{
     names::{Found, Names, Way},
 };
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Result, Secrets, Source, Space, Storage, Target, VAULT,
+    Entry, Error, Expect, Guard, MOST, Mark, Pieces, Progress, Result, Secrets, Source, Space, Storage, Target, VAULT,
     VAULT_KEY, VAULT_SALT, Version, Watch,
     sealed::{Contents, Format, Shape, apart, split},
 };
@@ -480,7 +480,7 @@ impl Crypt {
         let mut deep = 0;
         while !folders.is_empty() {
             deep += 1;
-            if deep > DEEPEST {
+            if deep > DEEPEST || folders.len() > MOST {
                 return Err(Error::Refused("the folders in it have no end".to_owned()));
             }
             let asks = folders.iter().map(|folder| self.inner.list(folder));

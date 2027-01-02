@@ -127,6 +127,8 @@ pub struct Keeper {
     fetches: Arc<Semaphore>,
     /// When to bring everything here, if the whole folder is kept.
     everything: Option<Instant>,
+    /// In how many folders it is right now while it brings everything here. New folders are brought from several places.
+    deep: usize,
     /// Whether this is still about what happened before the start.
     starting: bool,
     blind: bool,
@@ -159,6 +161,7 @@ impl Keeper {
             touched: HashSet::new(),
             fetches: Arc::new(Semaphore::new(FETCHES)),
             everything: Some(Instant::now()),
+            deep: 0,
             starting: true,
             blind: false,
         }
@@ -434,7 +437,7 @@ impl Keeper {
             disk::remember(&self.shared.at(&entry.path), &note)?;
         }
         if folder && kept && !base.kept {
-            self.bring_all(id, 0)?;
+            self.bring_all(id)?;
         }
         if folder && !kept && base.kept && !self.shared.index().is_kept_above(id) {
             self.let_go(id);
@@ -829,7 +832,7 @@ impl Keeper {
         self.shared.index().set(Note::of(item), item.folder);
         let kept = item.kept || self.shared.index().is_kept_above(item.id);
         if kept {
-            self.keep(item.id, item.folder, 0)?;
+            self.keep(item.id, item.folder)?;
         }
         Ok(())
     }
@@ -886,12 +889,12 @@ impl Keeper {
         Ok(kept)
     }
 
-    fn keep(&mut self, id: u64, folder: bool, deep: usize) -> Result<()> {
+    fn keep(&mut self, id: u64, folder: bool) -> Result<()> {
         let Some(path) = self.path(id) else { return Ok(()) };
         let path = self.shared.at(&path);
         disk::pin(&path, PinState::Pinned)?;
         if folder {
-            return self.bring_all(id, deep);
+            return self.bring_all(id);
         }
         self.fetch(path);
         Ok(())
@@ -925,7 +928,7 @@ impl Keeper {
             self.let_go(Files::ROOT);
         }
         self.memory.everything = kept;
-        let done = if kept { self.bring_all(Files::ROOT, 0) } else { Ok(()) };
+        let done = if kept { self.bring_all(Files::ROOT) } else { Ok(()) };
         self.everything = done.is_err().then(|| Instant::now() + LONGEST_PAUSE);
         if let Err(trouble) = done {
             tracing::warn!("not everything can be brought here yet: {trouble}");
@@ -933,11 +936,18 @@ impl Keeper {
     }
 
     /// A folder is kept with everything in it, also what nobody has looked at yet.
-    fn bring_all(&mut self, folder: u64, deep: usize) -> Result<()> {
-        if deep > DEEPEST {
+    fn bring_all(&mut self, folder: u64) -> Result<()> {
+        if self.deep > DEEPEST {
             tracing::warn!("a folder is too deep to be kept on this device");
             return Ok(());
         }
+        self.deep += 1;
+        let done = self.bring_inside(folder);
+        self.deep -= 1;
+        done
+    }
+
+    fn bring_inside(&mut self, folder: u64) -> Result<()> {
         let filled = self.shared.index().is_filled(folder);
         if !filled {
             let Some(path) = self.path(folder) else { return Ok(()) };
@@ -952,7 +962,7 @@ impl Keeper {
                 return Err(Trouble::Ending);
             }
             let Some(seen) = self.seen(id) else { continue };
-            self.keep(id, seen.folder, deep + 1)?;
+            self.keep(id, seen.folder)?;
         }
         Ok(())
     }

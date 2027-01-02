@@ -76,7 +76,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 - A schedule for the speed limits. Done.
 - Folders and patterns that are never uploaded. Done.
-- A location that is always there completely, for a backup. Done.
+- A location that is always there completely, as a second copy. Done. What is deleted on the server also goes from this copy, so it is no backup.
 - Several computers with the same locations, through a file that you move yourself. Done.
 - German, French and Italian. Done. This documentation stays English.
 

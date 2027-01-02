@@ -1,6 +1,6 @@
 //! Shared folders of a NAS, of Windows and of Samba.
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use bytes::Bytes;
 use futures_util::{
@@ -17,7 +17,7 @@ use smb2::{
 use tokio::sync::Mutex;
 
 use crate::{
-    Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside,
+    Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, away, beside,
     too_many,
     watch::{Heard, folders},
 };
@@ -494,6 +494,9 @@ impl Share {
     /// A file that somebody is reading keeps its name until they are done. So it gets another name first, and the old
     /// one is free at once.
     async fn delete(&self, file: &str) -> Result<()> {
+        if self.is_elsewhere(file).await? {
+            return Err(only_there());
+        }
         let old = self.aside(file).await?;
         if let Err(error) = self.tree.delete_file(&mut self.connection(), &old).await {
             self.tree.rename(&mut self.connection(), &old, file).await?;
@@ -502,61 +505,178 @@ impl Share {
         Ok(())
     }
 
-    /// Only the sign goes, and never what it points to.
-    async fn delete_link(&self, path: &str) -> Result<()> {
-        self.tree.delete_link(&mut self.connection(), path).await.map_err(|error| match error.status() {
-            // Samba before 4.23 opens the folder behind the link, whatever it is asked.
-            Some(NtStatus::DIRECTORY_NOT_EMPTY) => {
-                Error::Refused("a link can only be deleted on the server".to_owned())
+    /// The number of a folder, without reading all of it. Servers name the folder itself first.
+    async fn number_of(&self, folder: &str) -> Result<Option<u64>> {
+        let options = ListOptions::new().index_numbers(true);
+        let mut reader = self.tree.open_directory_reader_with(self.connection(), folder, options).await?;
+        let first = reader.next_batch().await?.unwrap_or_default();
+        let _ = reader.close().await;
+        Ok(number(&first, "."))
+    }
+
+    /// Whether the server says the truth about the way up. If it does not do so for a new folder, its numbers say
+    /// nothing about links, and nobody could delete a folder any more.
+    async fn knows_the_way_up(&self, around: &str, above: Option<u64>) -> bool {
+        let path = format!("{around}/{}", away()).trim_start_matches('/').to_owned();
+        if self.tree.create_directory(&mut self.connection(), &path).await.is_err() {
+            return true;
+        }
+        let found = self.everything(&path, ListOptions::new().index_numbers(true)).await;
+        let _ = self.tree.delete_directory(&mut self.connection(), &path).await;
+        found.is_ok_and(|found| number(&found, "..") == above)
+    }
+
+    async fn is_link(&self, path: &str) -> Result<bool> {
+        Ok(self.tree.stat(&mut self.connection(), path).await?.is_link())
+    }
+
+    /// Whether the server takes another file for this one. Samba 4.20 and 4.21 do so with a link to a file: they show it
+    /// as a file of its own, and would delete the one behind it.
+    async fn is_elsewhere(&self, file: &str) -> Result<bool> {
+        let found = match self.tree.resolve(&mut self.connection(), file).await.map_err(Error::from) {
+            Ok(found) => found.path,
+            Err(error @ Error::Unreachable(_)) => return Err(error),
+            // An older server does not say it, or the file has gone in the meantime.
+            Err(_) => return Ok(false),
+        };
+        let same = |one: &str, other: &str| one.to_lowercase() == other.to_lowercase();
+        let found = found.trim_start_matches('/');
+        if same(found, file) {
+            return Ok(false);
+        }
+        let apart = |path: &str| {
+            path.rsplit_once('/').map_or((String::new(), path.to_owned()), |(a, b)| (a.to_owned(), b.to_owned()))
+        };
+        let ((above, name), (real, other)) = (apart(file), apart(found));
+        // The whole folder can have been opened through a link, and then the file is where it should be.
+        let here = self.number_of(&above).await?;
+        let elsewhere = !same(&name, &other) || here.is_none() || here != self.number_of(&real).await?;
+        // A server that knows its links only deletes the link.
+        Ok(elsewhere && !self.is_link(file).await?)
+    }
+
+    async fn all_are_here(&self, files: &[String]) -> Result<()> {
+        for some in files.chunks(AT_ONCE) {
+            let asks: Vec<_> = some.iter().map(|file| self.is_elsewhere(file)).collect();
+            if future::try_join_all(asks).await?.contains(&true) {
+                return Err(only_there());
             }
-            _ => error.into(),
-        })
+        }
+        Ok(())
+    }
+
+    /// What is in a folder that is really there, and its number. If it is a link, only the sign goes, and never what it
+    /// points to.
+    async fn inside(&self, path: &str, way: Way) -> Result<Option<(Vec<DirectoryEntry>, Option<u64>)>> {
+        let found = self.everything(path, ListOptions::new().index_numbers(true)).await?;
+        let here = number(&found, ".");
+        // Most versions of Samba show a link as the folder that it leads to. But from there, the way up is another one.
+        if way.leads_away(here, number(&found, "..")) || (here.is_none() && self.is_link(path).await?) {
+            self.delete_link(path).await?;
+            return Ok(None);
+        }
+        Ok(Some((found.into_iter().filter(inside).collect(), here)))
+    }
+
+    /// Some servers do not know that this is a link. They would delete what it leads to.
+    async fn delete_link(&self, path: &str) -> Result<()> {
+        if !self.is_link(path).await? {
+            return Err(only_there());
+        }
+        Ok(self.tree.delete_link(&mut self.connection(), path).await?)
     }
 
     async fn delete_folder(&self, folder: String) -> Result<()> {
-        let connection = &mut self.connection();
-        if self.tree.stat(connection, &folder).await?.is_link() {
+        if self.is_link(&folder).await? {
             return self.delete_link(&folder).await;
         }
-        let numbers = ListOptions::new().index_numbers(true);
         let (around, name) = folder.rsplit_once('/').unwrap_or(("", &folder));
-        let around = self.everything(around, numbers).await?;
-        if twice(&around, name) {
-            return Err(Error::Refused("this folder has two names, and one of them is a link".to_owned()));
+        let found = self.everything(around, ListOptions::new().index_numbers(true)).await?;
+        for other in twins(&found, name) {
+            if !self.is_link(format!("{around}/{other}").trim_start_matches('/')).await? {
+                return Err(Error::Refused("this folder has two names, and one of them is a link".to_owned()));
+            }
         }
-        // Without calling itself: a folder can be deeper than the memory of a small device allows.
-        let mut waiting = vec![(folder, number(&around, "."), false)];
-        while let Some((folder, above, empty)) = waiting.pop() {
-            if empty {
-                if let Err(error) = self.tree.delete_directory(connection, &folder).await {
-                    // A link to a folder next to it, which is empty by now.
-                    self.tree.delete_link(connection, &folder).await.map_err(|_| error)?;
-                }
+        let mut way = Way { top: self.number_of("").await?, above: number(&found, ".") };
+        let start = self.everything(&folder, ListOptions::new().index_numbers(true)).await?;
+        if way.leads_away(number(&start, "."), number(&start, "..")) && !self.knows_the_way_up(around, way.above).await
+        {
+            way = Way::default();
+        }
+        self.look_for_links(&folder, way).await?;
+        self.delete_all(folder, way).await
+    }
+
+    /// Goes through everything before anything is deleted, so that nobody ends with half a folder.
+    async fn look_for_links(&self, folder: &str, way: Way) -> Result<()> {
+        let mut seen = HashMap::new();
+        let mut waiting = vec![(folder.to_owned(), way)];
+        while let Some((folder, way)) = waiting.pop() {
+            let (found, here) = match self.inside(&folder, way).await {
+                Ok(Some(found)) => found,
+                Ok(None) | Err(Error::Absent) => continue,
+                Err(error) => return Err(error),
+            };
+            if seen.len() > MOST {
+                return Err(too_many());
+            }
+            // Two names for the same folder. The one that is a link goes.
+            if let Some(other) = way.below(here).above.and_then(|here| seen.insert(here, folder.clone())) {
+                let link = if self.is_link(&folder).await? { &folder } else { &other };
+                self.delete_link(link).await?;
                 continue;
             }
-            let mut found = self.everything(&folder, numbers).await?;
-            let here = number(&found, ".");
-            // Samba shows a link as the folder that it leads to. But from there, the way up leads somewhere else.
-            if let (Some(above), Some(up)) = (above, number(&found, ".."))
-                && up != above
-                && Some(up) != here
-            {
-                self.delete_link(&folder).await?;
-                continue;
-            }
-            found.retain(inside);
-            waiting.push((folder.clone(), None, true));
             let mut files = Vec::new();
             for found in found {
                 let path = format!("{folder}/{}", found.name);
                 if found.is_link() {
                     self.delete_link(&path).await?;
                 } else if found.is_directory {
-                    waiting.push((path, here, false));
+                    waiting.push((path, way.below(here)));
                 } else {
                     files.push(path);
                 }
             }
+            self.all_are_here(&files).await?;
+        }
+        Ok(())
+    }
+
+    /// Without calling itself: a folder can be deeper than the memory of a small device allows.
+    async fn delete_all(&self, folder: String, way: Way) -> Result<()> {
+        let connection = &mut self.connection();
+        let mut waiting = vec![(folder, way, false)];
+        while let Some((folder, way, empty)) = waiting.pop() {
+            if empty {
+                self.tree.delete_directory(connection, &folder).await.map_err(|error| match error.status() {
+                    // A link that leads nowhere, for example.
+                    Some(NtStatus::DIRECTORY_NOT_EMPTY) => {
+                        Error::Refused("something is in this folder that the server does not show".to_owned())
+                    }
+                    _ => error.into(),
+                })?;
+                continue;
+            }
+            // Somebody can have changed something since the first look.
+            let (found, here) = match self.inside(&folder, way).await {
+                Ok(Some(found)) => found,
+                Ok(None) => continue,
+                Err(Error::Absent) if !waiting.is_empty() => continue,
+                Err(error) => return Err(error),
+            };
+            waiting.push((folder.clone(), way, true));
+            let mut files = Vec::new();
+            for found in found {
+                let path = format!("{folder}/{}", found.name);
+                if found.is_link() {
+                    self.delete_link(&path).await?;
+                } else if found.is_directory {
+                    waiting.push((path, way.below(here), false));
+                } else {
+                    files.push(path);
+                }
+            }
+            self.all_are_here(&files).await?;
             let files: Vec<_> = files.iter().map(String::as_str).collect();
             for answer in self.tree.delete_files(connection, &files).await {
                 match answer.map_err(Error::from) {
@@ -570,6 +690,30 @@ impl Share {
     }
 }
 
+/// The numbers of the share itself and of the folder above, if the server has such numbers.
+#[derive(Clone, Copy, Default)]
+struct Way {
+    top: Option<u64>,
+    above: Option<u64>,
+}
+
+impl Way {
+    /// For what is in the folder with this number.
+    fn below(self, here: Option<u64>) -> Self {
+        Self { above: self.top.and(here), ..self }
+    }
+
+    /// Whether a folder with this number, and this one above it, is somewhere else than its name says. The share itself
+    /// is in no folder, and servers do not say what is above it.
+    fn leads_away(self, here: Option<u64>, up: Option<u64>) -> bool {
+        (here.is_some() && here == self.top) || self.above.zip(up).is_some_and(|(above, up)| above != up)
+    }
+}
+
+fn only_there() -> Error {
+    Error::Refused("a link can only be deleted on the server".to_owned())
+}
+
 /// Servers also name the folder itself and the one above it.
 fn inside(found: &DirectoryEntry) -> bool {
     !["", ".", ".."].contains(&found.name.as_str()) && !found.name.contains('/')
@@ -578,14 +722,21 @@ fn inside(found: &DirectoryEntry) -> bool {
 /// What the server calls a folder by itself, whatever name leads to it. Not every server says it, and a disk of Windows
 /// without such numbers says the highest one.
 fn number(found: &[DirectoryEntry], name: &str) -> Option<u64> {
-    let same = |found: &&DirectoryEntry| found.name.to_lowercase() == name.to_lowercase();
-    found.iter().find(same)?.index_number.filter(|number| *number != u64::MAX)
+    let lower = name.to_lowercase();
+    let same = found.iter().find(|found| found.name == name);
+    let same = same.or_else(|| found.iter().find(|found| found.name.to_lowercase() == lower));
+    same?.index_number.filter(|number| *number != u64::MAX)
 }
 
-/// Whether another name next to this one leads to the same folder.
-fn twice(around: &[DirectoryEntry], name: &str) -> bool {
-    let Some(number) = number(around, name) else { return false };
-    around.iter().filter(|found| inside(found) && found.is_directory && found.index_number == Some(number)).count() > 1
+/// Other names next to this one that lead to the same folder.
+fn twins<'a>(around: &'a [DirectoryEntry], name: &str) -> Vec<&'a str> {
+    let Some(number) = number(around, name) else { return Vec::new() };
+    let same = around.iter().filter(|found| inside(found) && found.is_directory && found.index_number == Some(number));
+    let mut names: Vec<_> = same.map(|found| found.name.as_str()).collect();
+    let own = names.iter().position(|found| *found == name);
+    let own = own.or_else(|| names.iter().position(|found| found.to_lowercase() == name.to_lowercase()));
+    own.map(|own| names.remove(own));
+    names
 }
 
 #[cfg(test)]

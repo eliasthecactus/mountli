@@ -23,7 +23,9 @@ use tokio::{
 };
 use tokio_rustls::{TlsConnector, rustls::ClientConfig};
 
-use crate::{Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Target, beside};
+use crate::{
+    Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Target, beside, too_many,
+};
 
 const PIECE: usize = 64 * 1024;
 /// Every transfer needs a connection of its own, and many servers allow only a few.
@@ -296,9 +298,14 @@ impl Ftp {
                 soon(borrowed.connection.stream.rmdir(folder)).await?;
                 continue;
             }
-            // Some servers show a link as the folder that it leads to. As a file, only the link goes, and every real
-            // folder refuses that.
-            match soon(borrowed.connection.stream.rm(&folder)).await {
+            // Some servers show a link as the folder that it leads to. As a file, only the link goes, and on Windows as
+            // an empty folder. Every real folder refuses the first, and the second as long as something is in it.
+            let gone = match soon(borrowed.connection.stream.rm(&folder)).await {
+                Err(Error::Unreachable(why)) => return Err(Error::Unreachable(why)),
+                Err(_) => soon(borrowed.connection.stream.rmdir(&folder)).await,
+                gone => gone,
+            };
+            match gone {
                 Ok(()) => continue,
                 Err(error @ Error::Unreachable(_)) => return Err(error),
                 Err(_) => {}
@@ -385,7 +392,7 @@ impl Connection {
     async fn list_once(&mut self, folder: &str) -> Result<Vec<Entry>> {
         if self.exact() {
             let lines = soon(self.stream.mlsd(Some(folder))).await?;
-            return Ok(lines.iter().filter_map(|line| facts(line)).collect());
+            return if lines.len() > MOST { Err(too_many()) } else { Ok(all_facts(&lines)) };
         }
         // Without going there first, a folder that does not exist looks like an empty one. It also avoids the many
         // ways in which servers understand spaces in this command.
@@ -395,9 +402,12 @@ impl Connection {
         if lines.is_empty() {
             lines = soon(self.stream.list(None)).await?;
         }
+        if lines.len() > MOST {
+            return Err(too_many());
+        }
         let parse = |line: &String| ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line)).ok();
         let found = lines.iter().filter_map(parse);
-        let found = found.filter(|file| file.name() != "." && file.name() != "..");
+        let found = found.filter(|file| possible(file.name()));
         Ok(found
             .map(|file| {
                 let (folder, size) = (file.is_directory(), file.size() as u64);
@@ -471,6 +481,15 @@ impl Connection {
         let _ = soon(self.stream.rm(&old)).await;
         Ok(())
     }
+}
+
+/// Whether it is the name of something in this folder, and not a way out of it.
+fn possible(name: &str) -> bool {
+    !["", ".", ".."].contains(&name) && !name.contains('/')
+}
+
+fn all_facts(lines: &[String]) -> Vec<Entry> {
+    lines.iter().filter_map(|line| facts(line)).filter(|entry| possible(&entry.name)).collect()
 }
 
 /// One line of the newer commands: `type=file;size=5;modify=20270101093000; Name of the file`.
@@ -551,5 +570,10 @@ mod tests {
         assert!(facts("type=dir;modify=20270101093000; Notes").unwrap().folder);
         assert_eq!(facts("type=cdir;modify=20270101093000; ."), None);
         assert_eq!(facts("nonsense"), None);
+        // A name of a file with a new line in it looks like this, and it would lead out of the folder.
+        let lines =
+            ["type=dir; ..", "type=dir; .", "type=dir; ", "type=file;size=1; ../a", "type=dir; /a", "type=dir; a"];
+        let found = all_facts(&lines.map(str::to_owned));
+        assert_eq!(found.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["a"]);
     }
 }

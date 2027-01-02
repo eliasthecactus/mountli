@@ -28,7 +28,7 @@ Some servers refuse to put a file in the place of another. Then Mountli gives th
 
 - FTP says little about a file. Changes are recognised by size and time.
 - Mountli uses a few connections at the same time. If your server allows only one, folders open slowly while something is being sent.
-- If you delete a link to a folder, only the link goes, and what it leads to stays.
+- If you delete a link to a folder, only the link goes, and what it leads to stays. Some servers do not show links at all. Then a folder with one in it cannot be deleted completely, and Mountli says that it is not empty.
 - A very old server without the command `MLSD` gives its times without seconds or years. Changes are noticed a bit later there.
 
 ## On the command line

@@ -224,5 +224,7 @@
   "The folders in it have no end.": "Le cartelle al suo interno non hanno fine.",
   "the list of files has no end": "l'elenco dei file non ha fine",
   "the list of files is too long": "l'elenco dei file è troppo lungo",
-  "the service names an address that is not its own": "il servizio indica un indirizzo che non è il suo"
+  "the service names an address that is not its own": "il servizio indica un indirizzo che non è il suo",
+  "the disk does not take files of this size": "il disco non accetta file di queste dimensioni",
+  "something is in this folder that the server does not show": "in questa cartella c'è qualcosa che il server non mostra"
 }

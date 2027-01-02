@@ -1080,7 +1080,12 @@ const SOME: usize = 20;
 const LOOK: Duration = Duration::from_millis(250);
 
 fn here_or_full(error: std::io::Error) -> Error {
-    if error.kind() == std::io::ErrorKind::StorageFull { Error::Full } else { here(error) }
+    match error.kind() {
+        std::io::ErrorKind::StorageFull => Error::Full,
+        // This is about one file, and the others can still come.
+        std::io::ErrorKind::FileTooLarge => Error::Refused("the disk does not take files of this size".to_owned()),
+        _ => here(error),
+    }
 }
 
 impl Shared {

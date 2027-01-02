@@ -352,28 +352,47 @@ async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, n
 }
 
 /// Only a real server shows that the names, the places and the numbers are what Mountli takes them for.
-/// Somebody else can put a link into a shared folder. Whoever deletes it must not delete what it leads to. The links are
-/// made by `servers/start.sh`.
+/// Somebody else can put a link into a shared folder. Whoever deletes it must not delete what it leads to. Every folder
+/// in here has one link and a file of its own, made by `servers/links.sh`. Some servers show links as files or not at
+/// all, and some do not know themselves that it is one. Then Mountli has to say no before anything is gone.
 async fn a_link_goes_without_its_target(storage: &Storage, name: &str) {
     let top = format!("/Links of {name}");
     let found = match storage.list(&top).await {
         Err(Error::Absent) => return,
         found => found.unwrap(),
     };
-    let is_folder = |entries: &[Entry], name: &str| entries.iter().any(|entry| entry.name == name && entry.folder);
-    let inside = storage.list(&format!("{top}/Folder")).await.unwrap();
-    println!("{name}: {:?} {:?}", names(found.clone()), names(inside.clone()));
-    // This server shows a link as a folder. Others show it as a file, or not at all.
-    if is_folder(&found, "Linked") {
-        let answer = storage.delete_folder(&format!("{top}/Linked")).await;
-        println!("{name}: a link: {answer:?}");
-        assert!(matches!(answer, Ok(()) | Err(Error::Refused(_))), "{name}: {answer:?}");
+    let size = async |path: &str| storage.look(path, false).await.map(|entry| entry.size);
+    let others = async |after: &str| {
+        for path in
+            [format!("{top}/Other/File.txt"), format!("{top}/Other/Deep/File.txt"), format!("/Stays of {name}.txt")]
+        {
+            assert_eq!(size(&path).await, Ok(6), "{name}: {path} after {after}");
+        }
+        assert!(storage.look(&format!("{top}/Empty"), true).await.is_ok(), "{name}: the empty folder after {after}");
+    };
+    others("nothing").await;
+    let mut wrong = Vec::new();
+    for entry in found.iter().filter(|entry| !["Other", "Empty"].contains(&entry.name.as_str())) {
+        let (path, link) = (format!("{top}/{}", entry.name), entry.name.starts_with("Link"));
+        let inside = if entry.folder { names(storage.list(&path).await.unwrap()) } else { Vec::new() };
+        let answer = match entry.folder {
+            true => storage.delete_folder(&path).await,
+            false => storage.delete_file(&path, None).await,
+        };
+        println!("{name}: {} {inside:?}: {answer:?}", entry.name);
+        let fine = match &answer {
+            Ok(()) => storage.look(&path, entry.folder).await == Err(Error::Absent),
+            // Nobody hears of a link that the server does not show, until the folder is not empty at the end.
+            Err(Error::Refused(_)) if name.contains("ProFTPD") || entry.name == "To nowhere" => true,
+            Err(Error::Refused(_)) => link || size(&format!("{path}/Own.txt")).await == Ok(6),
+            Err(_) => false,
+        };
+        if !fine || (answer.is_err() && name.contains("SSH")) {
+            wrong.push(format!("{}: {answer:?}", entry.name));
+        }
+        others(&entry.name).await;
     }
-    let answer = storage.delete_folder(&format!("{top}/Folder")).await;
-    println!("{name}: a folder with links in it: {answer:?}");
-    assert!(matches!(answer, Ok(()) | Err(Error::Refused(_))), "{name}: {answer:?}");
-    let left = storage.look(&format!("{top}/Other/Deep/File.txt"), false).await;
-    assert_eq!(left.unwrap().size, 6, "{name}: what a link leads to has to stay");
+    assert!(wrong.is_empty(), "{name}: {wrong:#?}");
 }
 
 async fn the_trash_gives_everything_back(storage: &Storage, top: &str) {

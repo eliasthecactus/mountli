@@ -251,7 +251,8 @@ fn big_files_come_in_parts_and_can_stay() {
 
     let (start, mut file, mut at) = (Instant::now(), File::open(&film).unwrap(), 0);
     loop {
-        let count = file.read(&mut piece).unwrap();
+        let count = file.read(&mut piece);
+        let count = count.unwrap_or_else(|error| panic!("at {at}: {error} (macOS says this also about a full disk)"));
         if count == 0 {
             break;
         }

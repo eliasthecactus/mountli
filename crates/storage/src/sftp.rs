@@ -425,10 +425,20 @@ impl Connection {
         self.session.realpath(path).await.ok()?.files.into_iter().next().map(|found| found.filename.to_string())
     }
 
-    /// Whether this link leads back to the folder that it is in, or above it. Then there would be folders without end.
+    /// Whether this link leads back to one of the folders on the way to it, or above them. Then there would be folders
+    /// without end.
     async fn turns_back(&self, folder: &str, link: &str) -> bool {
-        let (Some(folder), Some(target)) = (self.real(folder).await, self.real(link).await) else { return false };
-        format!("{}/", folder.trim_end_matches('/')).starts_with(&format!("{}/", target.trim_end_matches('/')))
+        let Some(target) = self.real(link).await else { return false };
+        let target = format!("{}/", target.trim_end_matches('/'));
+        let mut way = Some(folder.trim_end_matches('/'));
+        while let Some(folder) = way {
+            let real = self.real(if folder.is_empty() { "/" } else { folder }).await;
+            if real.is_some_and(|real| format!("{}/", real.trim_end_matches('/')).starts_with(&target)) {
+                return true;
+            }
+            way = folder.rsplit_once('/').map(|(above, _)| above);
+        }
+        false
     }
 
     async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
@@ -542,16 +552,16 @@ impl Connection {
     }
 
     async fn delete_folder(&self, folder: String) -> Result<()> {
-        // Only the sign goes, and never what it points to.
-        if self.session.lstat(folder.as_str()).await?.attrs.file_type().is_symlink() {
-            self.session.remove(folder).await?;
-            return Ok(());
-        }
         // Without calling itself: a folder can be deeper than the memory of a small device allows.
         let mut waiting = vec![(folder, false)];
         while let Some((folder, empty)) = waiting.pop() {
             if empty {
                 self.session.rmdir(folder).await?;
+                continue;
+            }
+            // Only the sign of a link goes, and never what it points to. Somebody can have put it there just now.
+            if self.session.lstat(folder.as_str()).await?.attrs.file_type().is_symlink() {
+                self.session.remove(folder).await?;
                 continue;
             }
             waiting.push((folder.clone(), true));

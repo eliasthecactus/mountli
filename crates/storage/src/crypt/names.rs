@@ -265,12 +265,11 @@ fn time_of(name: &str) -> Option<(String, &str)> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use mountli_testserver::password;
+    use mountli_testserver::{KNOWN_PASSWORD, password};
 
     use super::*;
     use crate::Provider;
 
-    const PASSWORD: &str = "a public password";
     const SECOND: &str = "a second one, also public: ü";
 
     fn names(password: &str, second: &str, options: &[(&str, &str)]) -> Names {
@@ -353,7 +352,11 @@ mod tests {
     #[test]
     fn names_are_the_same_as_those_of_rclone() {
         let base64 = [("vaultEncoding", "base64")];
-        let all = [names(PASSWORD, "", &[]), names(PASSWORD, SECOND, &[]), names(PASSWORD, SECOND, &base64)];
+        let all = [
+            names(&KNOWN_PASSWORD, "", &[]),
+            names(&KNOWN_PASSWORD, SECOND, &[]),
+            names(&KNOWN_PASSWORD, SECOND, &base64),
+        ];
         for (name, sealed) in KNOWN {
             for (names, sealed) in all.iter().zip(sealed) {
                 assert_eq!(names.seal(name, false), sealed, "{name}");
@@ -375,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_time_at_the_end_stays_in_files_but_not_in_folders() {
-        let names = names(PASSWORD, "", &[]);
+        let names = names(&KNOWN_PASSWORD, "", &[]);
         for name in ["a-v2001-02-03-040506-123", "a-v2000-02-29-235959-000.gz", "-v2001-02-03-040506-123"] {
             let (file, folder) = (names.seal(name, false), names.seal(name, true));
             assert_eq!(names.open(&file, false), Found::Name(name.to_owned()));
@@ -399,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_name_that_cannot_be_read_is_never_shown() {
-        let (right, wrong) = (names(PASSWORD, "", &[]), names(&password(), "", &[]));
+        let (right, wrong) = (names(&KNOWN_PASSWORD, "", &[]), names(&password(), "", &[]));
         let sealed: Vec<_> = (0..2000).map(|number| right.seal(&format!("file {number}.txt"), false)).collect();
         assert!(sealed.iter().all(|sealed| wrong.open(sealed, false) != Found::Foreign));
         assert!(sealed.iter().filter(|sealed| wrong.open(sealed, false) != Found::Locked).count() < 3);
@@ -416,12 +419,12 @@ mod tests {
 
     #[test]
     fn names_stay_as_they_are_where_rclone_leaves_them() {
-        let folders = names(PASSWORD, "", &[("vaultFolders", "off")]);
+        let folders = names(&KNOWN_PASSWORD, "", &[("vaultFolders", "off")]);
         assert_eq!(folders.path("/Notes/Deep/a", false), "/Notes/Deep/npt5rrgkf9ppb9qs34n36nuns8");
         assert_eq!(folders.path("/Notes/Deep", true), "/Notes/Deep");
         assert_eq!((folders.prove(true), folders.prove(false)), (false, true));
         for (end, real) in [("", ".bin"), (".jpg", ".jpg"), ("jpg", ".jpg"), ("None", "")] {
-            let off = names(PASSWORD, "", &[("vaultNames", "off"), ("vaultSuffix", end)]);
+            let off = names(&KNOWN_PASSWORD, "", &[("vaultNames", "off"), ("vaultSuffix", end)]);
             assert_eq!(off.path("/Notes/a.txt", false), format!("/Notes/a.txt{real}"));
             assert_eq!(off.path("/Notes/a.txt", true), "/Notes/a.txt");
             assert_eq!(off.open(&format!("a.txt{real}"), false), Found::Name("a.txt".to_owned()));

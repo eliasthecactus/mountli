@@ -16,7 +16,7 @@ use std::{
     net::SocketAddr,
     ops::Range,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -53,6 +53,12 @@ pub fn password() -> String {
         text
     })
 }
+
+/// The password of what other programs have encrypted for the tests. It is the same everywhere, and everybody may know it.
+pub static KNOWN_PASSWORD: LazyLock<String> = LazyLock::new(|| {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/known-password.txt");
+    std::fs::read_to_string(file).expect("the file with the known password")
+});
 
 /// What goes wrong with the next request that changes something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::LazyLock};
 
 use futures_util::{StreamExt, TryStreamExt};
 use mountli_storage::{Entry, Error, Expect, Progress, Provider, Result, Secrets, Source, Storage, Target};
-use mountli_testserver::{Fault, TestServer, password};
+use mountli_testserver::{Fault, KNOWN_PASSWORD, TestServer, password};
 
 static PASSWORD: LazyLock<String> = LazyLock::new(password);
 
@@ -124,7 +124,7 @@ async fn a_wrong_password_neither_shows_nor_changes_anything() {
         assert_eq!(server.control.all(), before);
         assert_eq!(get(&open_with(&server, &PASSWORD, "second", options), "/Notes/Deep/a.txt").await.unwrap(), b"text");
         // The password got lost. Nobody may see encrypted names instead.
-        assert_eq!(open_with(&server, "", "second", options).list("/").await, Err(Error::Password));
+        assert_eq!(open_with(&server, &PASSWORD[..0], "second", options).list("/").await, Err(Error::Password));
     }
 }
 
@@ -348,7 +348,7 @@ async fn a_name_that_is_too_long_is_refused_with_a_reason() {
                  u81v6fgbsbrqj4g20sbqtokd6n4qltmc8db4bicb4sq5is3odj78dahgi0fb81un75t5vb3iqh8q80sfr6h1uq69eg71jd351o3t3f3nc\
                  l85rbe188hofialjsm22lon1gtmmu38h314nm72ushq2b0";
     let server = TestServer::empty().unwrap();
-    let storage = open_with(&server, "a public password", "", &[]);
+    let storage = open_with(&server, &KNOWN_PASSWORD, "", &[]);
     server.control.write(&format!("/{known}"), content);
     let entry = storage.list("/").await.unwrap().remove(0);
     assert_eq!(entry.name, long[1..]);

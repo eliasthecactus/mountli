@@ -12,7 +12,7 @@ use std::{
 };
 
 use mountli_storage::{Error, Expect, Progress, Provider, Secrets, Source, Storage, Target};
-use mountli_testserver::TestServer;
+use mountli_testserver::{KNOWN_PASSWORD, TestServer};
 use tempfile::TempDir;
 use turns::{
     Expected,
@@ -20,7 +20,6 @@ use turns::{
     content, mountli, seen, to_disk, to_server,
 };
 
-const PASSWORD: &str = "a public password";
 const SECOND: &str = "ein zweites, auch öffentliches: 100% \"\\'";
 
 /// The settings of a folder, once for Mountli and once for rclone.
@@ -57,7 +56,7 @@ impl Rclone {
             "[secret]".to_owned(),
             "type = crypt".to_owned(),
             format!("remote = {}", folder.to_str().unwrap()),
-            format!("password = {}", it.obscured(PASSWORD)),
+            format!("password = {}", it.obscured(&KNOWN_PASSWORD)),
         ];
         if !way.second.is_empty() {
             lines.push(format!("password2 = {}", it.obscured(way.second)));
@@ -148,7 +147,7 @@ impl Rclone {
 
 fn open(server: &TestServer, way: &Way) -> Storage {
     let address = server.address();
-    let secrets = [("vault", PASSWORD), ("vaultSalt", way.second)];
+    let secrets = [("vault", KNOWN_PASSWORD.as_str()), ("vaultSalt", way.second)];
     let secrets = Secrets(secrets.map(|(name, value)| (name.to_owned(), value.to_owned())).into());
     let all = [way.options, &[("address", &address), ("vault", "rclone")]].concat();
     Storage::new(&Target::new(Provider::WebDav, &all), &secrets).unwrap()

@@ -154,14 +154,14 @@ async fn push(server: &Properties) -> Result<Option<WebSocketStream<reqwest::Upg
     let about = serde_json::from_slice(&way::read_up_to(answer, LONG).await?).unwrap_or_default();
     let Some(endpoint) = endpoint(&about, &top) else { return Ok(None) };
 
-    let mut secret = [0; 16];
-    getrandom::fill(&mut secret).map_err(|error| Error::Here(error.to_string()))?;
-    let secret = way::base64(&secret);
+    let mut once = [0; 16];
+    getrandom::fill(&mut once).map_err(|error| Error::Here(error.to_string()))?;
+    let once = way::base64(&once);
     let request = server.without_login(Method::GET, endpoint);
     let request = request.header(header::CONNECTION, "Upgrade").header(header::UPGRADE, "websocket");
-    let request = request.header(header::SEC_WEBSOCKET_VERSION, "13").header(header::SEC_WEBSOCKET_KEY, &secret);
+    let request = request.header(header::SEC_WEBSOCKET_VERSION, "13").header(header::SEC_WEBSOCKET_KEY, &once);
     let answer = timeout(PATIENCE, request.send()).await.map_err(|_| quiet())?.map_err(way::lost)?;
-    let proof = way::base64(&Sha1::digest(format!("{secret}{SALT}")));
+    let proof = way::base64(&Sha1::digest(format!("{once}{SALT}")));
     let right =
         answer.headers().get(header::SEC_WEBSOCKET_ACCEPT).is_some_and(|given| given.as_bytes() == proof.as_bytes());
     if answer.status() != StatusCode::SWITCHING_PROTOCOLS || !right {

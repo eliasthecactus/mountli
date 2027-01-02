@@ -97,6 +97,7 @@ fn seal_with(key: &Key, number: [u8; NUMBER], plain: &[u8], mut write: impl FnMu
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use mountli_testserver::KNOWN_PASSWORD;
     use sha2::{Digest, Sha256};
 
     use super::*;
@@ -221,7 +222,7 @@ mod tests {
     #[test]
     fn files_are_the_same_as_those_of_rclone() {
         for (second, size, number, sum) in KNOWN {
-            let key = Key::stretch("a public password", second).unwrap();
+            let key = Key::stretch(&KNOWN_PASSWORD, second).unwrap();
             let all = sealed(&key, bytes(number).try_into().unwrap(), &text(size));
             assert_eq!(all.len() as u64, SHAPE.sealed(size as u64));
             assert_eq!(Sha256::digest(&all).as_slice(), bytes(sum), "{size}");
@@ -231,7 +232,7 @@ mod tests {
 
     #[test]
     fn the_number_of_a_piece_goes_on_after_the_highest_one() {
-        let key = Key::stretch("a public password", "").unwrap();
+        let key = Key::stretch(&KNOWN_PASSWORD, "").unwrap();
         let header = |number: [u8; NUMBER]| [START.as_slice(), &number].concat();
         let (mut low, mut high) = ([0; NUMBER], [0; NUMBER]);
         low[..3].fill(0xff);
@@ -246,7 +247,7 @@ mod tests {
 
     #[test]
     fn every_change_is_noticed() {
-        let key = Key::stretch("a public password", "").unwrap();
+        let key = Key::stretch(&KNOWN_PASSWORD, "").unwrap();
         let all = sealed(&key, [5; NUMBER], &text(PIECE + 100));
         let whole = SHAPE.whole() as usize;
         for at in [0, 7, 8, 31, 32, 47, 48, 32 + whole - 1, 32 + whole, 32 + whole + 16, all.len() - 1] {
@@ -257,7 +258,7 @@ mod tests {
         for size in [all.len() - 1, 32 + whole + 16, 32 + whole - 1, 33] {
             assert_eq!(opened(&key, &all[..size]), Err(Error::Damaged), "{size}");
         }
-        let other = Key::stretch("a public password", "x").unwrap();
+        let other = Key::stretch(&KNOWN_PASSWORD, "x").unwrap();
         assert_eq!(opened(&other, &all), Err(Error::Damaged));
         let swapped = [&all[..32], &all[32 + whole..], &all[32..32 + whole]].concat();
         assert_eq!(opened(&key, &swapped), Err(Error::Damaged));

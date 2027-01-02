@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import uniffi.mountli_ffi.Device
 import uniffi.mountli_ffi.Observer
@@ -15,19 +16,30 @@ internal object Mountli {
 
     /** Waits until the locations are there. The window uses the same folder, see `src-tauri/src/lib.rs`. */
     @Synchronized
-    fun device(context: Context): Device =
-        device ?: Device.open(context.noBackupFilesDir.path, News(context.applicationContext)).also {
+    fun device(context: Context): Device {
+        val networks = context.getSystemService(ConnectivityManager::class.java)
+        val now = device ?: Device.open(context.noBackupFilesDir.path, News(context.applicationContext)).also {
             device = it
-            listen(context, it)
+            listen(networks, it)
         }
+        // Android 8 calls nobody when a person says that a Wi-Fi costs money. It only knows it when somebody asks, and
+        // every change of a file comes along here.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P && networks.activeNetwork != null) {
+            now.network(networks.isActiveNetworkMetered)
+        }
+        return now
+    }
 
     /** Android says at once which network there is, and then every change. Without one, nothing can be sent anyway. */
-    private fun listen(context: Context, device: Device) {
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, can: NetworkCapabilities) =
-                device.network(!can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-        }
-        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
+    private fun listen(networks: ConnectivityManager, device: Device) {
+        networks.registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, can: NetworkCapabilities) {
+                    val free = can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    device.network(!free || networks.isActiveNetworkMetered)
+                }
+            },
+        )
     }
 
     fun authority(context: Context): String = "${context.packageName}.files"

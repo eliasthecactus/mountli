@@ -252,8 +252,9 @@ async fn others_have_no_trash() {
     let mut secrets = Secrets::default();
     secrets.0.insert("vault".to_owned(), "a public password".to_owned());
     let address = format!("{}{ACCOUNT}", server.address());
-    let encrypted = Target::new(Provider::WebDav, &[("address", &address), ("vault", "on")]);
-    for (target, secrets) in [(plain, Secrets::default()), (encrypted, secrets)] {
+    let [cryptomator, rclone] = ["cryptomator", "rclone"]
+        .map(|format| Target::new(Provider::WebDav, &[("address", &address), ("vault", format)]));
+    for (target, secrets) in [(plain, Secrets::default()), (cryptomator, secrets.clone()), (rclone, secrets)] {
         assert!(!target.has_trash());
         let storage = Storage::new(&target, &secrets).unwrap();
         assert_eq!(storage.trash().await, Err(Error::NoTrash));

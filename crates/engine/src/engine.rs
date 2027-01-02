@@ -1373,12 +1373,14 @@ mod tests {
             let id = added["locations"][0]["id"].clone();
             let list = |engine: &Engine| engine.call("files.list", json!({ "id": id })).unwrap();
             let entries = list(&engine)["entries"].clone();
-            assert_eq!(entries[0]["name"], "Letter.txt", "{provider}");
-            assert_eq!(entries.as_array().unwrap().len(), 1, "only real files: {entries}");
+            let names: Vec<_> = entries.as_array().unwrap().iter().map(|entry| entry["name"].clone()).collect();
+            let all =
+                if provider == "googledrive" { vec!["Ideas.gdoc.html", "Letter.txt"] } else { vec!["Letter.txt"] };
+            assert_eq!(names, all, "{provider}");
             drop(engine);
             for _ in 0..2 {
                 let engine = open_with(&accounts, dir.path());
-                assert_eq!(list(&engine)["entries"][0]["name"], "Letter.txt");
+                assert_eq!(list(&engine)["entries"], entries);
                 assert_eq!(lock(&engine.vault).get(id.as_str().unwrap()).unwrap().get("refresh"), accounts.lasting());
             }
             let asked = accounts.asked();
@@ -1439,7 +1441,8 @@ mod tests {
             let added = engine.call("location.add", with_login(service_form(provider), &begun["login"])).unwrap();
             assert_eq!(added["locations"][0]["versions"], true, "{provider}");
             let id = added["locations"][0]["id"].clone();
-            let letter = || engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0].clone();
+            let list = || engine.call("files.list", json!({ "id": id })).unwrap();
+            let letter = || list()["entries"].as_array().unwrap().last().unwrap().clone();
             let file = letter()["id"].clone();
             let versions = || {
                 let found = engine.call("files.versions", json!({ "id": id, "file": file }));

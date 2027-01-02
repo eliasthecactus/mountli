@@ -50,7 +50,8 @@ struct ProofApp: App {
             report("the folder has a place")
             guard root.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
             defer { root.stopAccessingSecurityScopedResource() }
-            try await Task.detached { try await Check(root: root, server: server).run() }.value
+            let id = domain.identifier.rawValue
+            try await Task.detached { try await Check(root: root, server: server, id: id).run() }.value
             state = "Everything works."
             report("works")
         } catch {

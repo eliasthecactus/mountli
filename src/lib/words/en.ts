@@ -103,7 +103,7 @@ const text = {
     photos: "Bring the photos and videos of this phone here, also those from before. Nothing is ever deleted.",
     photosFolder: "Folder for the photos",
     photosHint: "Each month gets a folder of its own in there.",
-    photosDenied: "Android does not let Mountli see the photos of this phone.",
+    photosDenied: "Mountli may not see the photos of this phone yet.",
     photosAllow: "Allow it",
     readOnly: "Read only. Mountli never changes anything on the server.",
     space: "Space on this device",

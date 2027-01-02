@@ -25,7 +25,7 @@ A location can get every photo and video that the camera makes. Switch it on whe
 - **When:** usually less than a minute after the photo, and otherwise within an hour. With [Save mobile data](/guide/control#saving-mobile-data), photos wait for Wi-Fi. You do not have to open Mountli for that. The first time can take long, because Android gives an app only some minutes at a time.
 - **Nothing is ever deleted**, neither on the server nor on the phone. If you delete a photo on one side, it stays on the other, and Mountli does not bring it a second time.
 - **As the camera made them:** with the place where they were taken, and videos in their own format.
-- A photo that has the same name and size on the server already counts as the same one. So nothing is doubled after a new installation. If only the name is the same, the new one gets a number.
+- A photo that the server has already, with the same name and content, is not doubled after a new installation. If only the name is the same, the new one gets a number.
 - A photo that you edit on the phone is a new one, and both are kept.
 
 This is a way to your server, and no backup that checks itself. Have a look from time to time whether the newest photo is there.

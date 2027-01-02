@@ -37,7 +37,7 @@ iPhone and iPad through TestFlight, Android as a download.
 
 - Uploads that continue when nobody has the app open. Done for Android. For [the iPhone](/systems/iphone#in-the-background), it is written and waits for a real one.
 - Only over Wi-Fi, for each location. Done, and for computers as well.
-- [Photos of the phone](/systems/android#photos-of-the-phone) to a location, if you want that. Done for Android. Not yet on an iPhone.
+- Photos of the phone to a location, if you want that. Done for [Android](/systems/android#photos-of-the-phone). For [the iPhone](/systems/iphone#photos-of-the-phone), it works in the simulator and waits for a real one.
 
 **Done when** a photo saved in the Files app survives flight mode and a restart.
 

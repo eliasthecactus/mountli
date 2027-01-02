@@ -9,6 +9,8 @@ mod mac;
 mod network;
 #[cfg(target_os = "ios")]
 mod phone;
+#[cfg(any(test, target_os = "ios"))]
+mod photos;
 #[cfg(windows)]
 mod windows;
 
@@ -41,10 +43,11 @@ pub fn open(data: &Path) -> Result<Engine> {
     Engine::open(data, system(data), safe(data))
 }
 
+static ENGINE: Mutex<Option<(PathBuf, Arc<Engine>)>> = Mutex::new(None);
+
 /// The one engine of this process, for a window and a system that do not know which of them comes first. Everybody names
 /// the same folder. Nothing is shown before [`started`].
 pub fn shared(data: &Path) -> Result<Arc<Engine>> {
-    static ENGINE: Mutex<Option<(PathBuf, Arc<Engine>)>> = Mutex::new(None);
     let mut shared = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((folder, engine)) = &*shared {
         return if folder == data { Ok(engine.clone()) } else { Err(mountli_engine::Error::InUse) };

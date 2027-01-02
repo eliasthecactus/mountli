@@ -212,6 +212,7 @@ impl Engine {
                 return Ok(Value::Null);
             }
             "login.begin" if examples => return Err(Error::Examples),
+            "photos.allowed" => return Ok(json!(self.system.sees_photos(read(call, "ask", params)?))),
             "login.begin" => {
                 let form: Form = read(call, "form", params.clone())?;
                 let id: Option<String> = read(call, "id", params)?;

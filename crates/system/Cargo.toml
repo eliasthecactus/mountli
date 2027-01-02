@@ -48,9 +48,12 @@ mountli-fuse.workspace = true
 # The same as in `keyring`.
 zbus = "5"
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[dev-dependencies]
+mountli-storage.workspace = true
 mountli-testserver.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tempfile = "3"
 
 [lints]
 workspace = true

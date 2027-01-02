@@ -6,7 +6,7 @@ use std::time::Duration;
 use mountli_storage::{Result, Space, Trash, Version};
 use serde::{Deserialize, Serialize};
 
-use crate::{Choice, Files, Item, Status};
+use crate::{Choice, Files, Item, Photo, Status};
 
 /// If nothing moves for this long, there is no use in waiting any longer.
 const STILL: Duration = Duration::from_secs(20);
@@ -73,6 +73,11 @@ pub enum Wish {
     Space,
     /// Waits until the server has everything, as long as something moves.
     Finish,
+    /// Takes the copies of these photos, see [`Files::take_photos`]. Without any, this only asks whether it would.
+    Photos {
+        folder: String,
+        photos: Vec<Photo>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -92,6 +97,8 @@ pub enum Answer {
     Recovered(String),
     /// Nothing if the server does not say it.
     Space(Option<Space>),
+    /// For each photo, whether the server has it.
+    Photos(Vec<bool>),
     Done,
 }
 
@@ -130,6 +137,9 @@ impl Files {
             Wish::Versions { id } => return Ok(Answer::Versions(self.versions(id).await?)),
             Wish::Trash => return Ok(Answer::Trash(self.trash().await?)),
             Wish::Recover { id } => return Ok(Answer::Recovered(self.recover(&id).await?)),
+            Wish::Photos { folder, photos } => {
+                return Ok(Answer::Photos(self.take_photos(&folder, &photos, STILL).await?));
+            }
             Wish::Space => return Ok(Answer::Space(self.space().await)),
             Wish::Restore { id, version } => self.restore(id, &version).await?,
             Wish::Create { folder, name } => drop(self.create_folder(folder, &name)?),

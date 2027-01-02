@@ -68,6 +68,12 @@ pub trait System: Send + Sync {
         false
     }
 
+    /// Whether Mountli may see these photos. Only if somebody wants to be asked, the system does that, and this waits for
+    /// the answer. On Android, the window does it itself.
+    fn sees_photos(&self, _ask: bool) -> bool {
+        true
+    }
+
     /// Whether a folder can be disconnected and come back later.
     fn can_pause(&self) -> bool {
         true

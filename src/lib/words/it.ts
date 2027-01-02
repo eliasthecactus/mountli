@@ -107,7 +107,7 @@ const text: Words["text"] = {
     photos: "Portare qui le foto e i video di questo telefono, anche quelli di prima. Non viene mai eliminato niente.",
     photosFolder: "Cartella per le foto",
     photosHint: "Ogni mese riceve lì una cartella propria.",
-    photosDenied: "Android non lascia vedere a Mountli le foto di questo telefono.",
+    photosDenied: "Mountli non può ancora vedere le foto di questo telefono.",
     photosAllow: "Consentire",
     readOnly: "Sola lettura. Mountli non modifica mai niente sul server.",
     space: "Spazio su questo dispositivo",

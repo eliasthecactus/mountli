@@ -56,6 +56,8 @@ if [ "$1" = phone ] || [ "$1" = check ]; then
   launch=
   trap 'kill $server $launch 2>/dev/null || true' EXIT
   xcrun simctl install "$simulator" "$app"
+  xcrun simctl addmedia "$simulator" src-tauri/icons/icon.png
+  xcrun simctl privacy "$simulator" grant photos ch.benavo.mountli.proof
   launch() {
     shown=0
     SIMCTL_CHILD_MOUNTLI_CHECK=http://127.0.0.1:8719/ xcrun simctl launch --console --terminate-running-process \

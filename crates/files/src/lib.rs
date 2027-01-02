@@ -1798,6 +1798,7 @@ impl Core {
 
     /// Something that was deleted here comes back, because the server has something newer.
     fn revive(&mut self, row: &Row, above: i64, called: &str) -> Result<()> {
+        self.agreed.remove(&row.id);
         // Deleted in the middle of a swap of names, when it had none on the server.
         let called = if called.starts_with(AWAY) { &row.name } else { called };
         let name = match self.db.child(above, called)? {

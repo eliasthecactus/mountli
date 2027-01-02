@@ -331,6 +331,64 @@ async fn a_refused_deletion_keeps_no_other_waiting() {
     assert_eq!(on_server(&server), texts(&[("/Keep/", ""), ("/Keep/Stays.txt", "x")]));
 }
 
+/// The inner folder takes the name of the outer one, which goes. The server does not let the outer one move.
+#[tokio::test]
+async fn a_folder_that_cannot_move_stops_nothing_else() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Photos");
+    server.control.create_folder("/Photos/Photos");
+    server.control.write("/Photos/Photos/Sea.jpg", "x");
+    let device = device_with(&server, false, Options { quiet: Duration::from_millis(300), ..quick() });
+    device.names("/Photos").await;
+    assert_eq!(device.names("/Photos/Photos").await, ["Sea.jpg"]);
+    server.control.fix("/Photos");
+    device.rename("/Photos", "/Old").await.unwrap();
+    device.rename("/Old/Photos", "/Photos").await.unwrap();
+    device.remove("/Old").await.unwrap();
+    device.write("/Letter.txt", "text").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let tries = server.control.history().iter().filter(|line| line.starts_with("MOVE /Photos http")).count();
+    assert!((1..5).contains(&tries), "{tries}");
+    assert_eq!(server.control.read("/Letter.txt").as_deref(), Some(&b"text"[..]));
+    assert_eq!(device.files.status().unwrap().problems.len(), 1);
+    server.control.unfix();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "text"), ("/Photos/", ""), ("/Photos/Sea.jpg", "x")]));
+}
+
+/// Where a folder cannot move, the old one has to be deleted before the new one gets its name.
+#[tokio::test]
+async fn a_new_folder_with_the_same_name_is_no_yes() {
+    for yes in [true, false] {
+        let server = TestServer::empty().unwrap();
+        server.control.create_folder("/Many");
+        for number in 0..60 {
+            server.control.write(&format!("/Many/{number}.txt"), "x");
+        }
+        let device = device_with(&server, false, Options { quiet: Duration::from_millis(300), ..quick() });
+        assert_eq!(device.names("/Many").await.len(), 60);
+        server.control.fix("/Many");
+        device.remove("/Many").await.unwrap();
+        device.files.create_folder(Files::ROOT, "Many").unwrap();
+        device.write("/Many/New.txt", "new").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(server.control.all().len(), 61);
+        assert_eq!(device.files.status().unwrap().asked_deletions, 61);
+        if yes {
+            device.files.agree_to_delete();
+            device.finish().await;
+            assert_eq!(on_server(&server), texts(&[("/Many/", ""), ("/Many/New.txt", "new")]));
+        } else {
+            // Both stay, and one of them gets another name.
+            server.control.unfix();
+            device.files.undo_delete().unwrap();
+            device.finish().await;
+            assert_eq!(server.control.all().len(), 63);
+            assert_eq!(device.names("/").await.len(), 2);
+        }
+    }
+}
+
 #[tokio::test]
 async fn many_deletions_need_a_yes() {
     let server = TestServer::empty().unwrap();

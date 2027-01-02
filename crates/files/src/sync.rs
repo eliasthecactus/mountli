@@ -139,8 +139,10 @@ impl Shared {
                         row.parent.is_none() && matches!(answer, Err(Error::Refused(_) | Error::Locked(_)));
                     if only_to_delete {
                         let mut core = self.core();
-                        core.rooted.insert(row.id);
-                        (row.id, core.db.set_leaves(row.id, None))
+                        // If something else needs its place, the same step comes again. Then it has to wait.
+                        let again = !core.rooted.insert(row.id);
+                        let left = core.db.set_leaves(row.id, None);
+                        (row.id, if again { left.and(answer) } else { left })
                     } else {
                         (row.id, answer)
                     }
@@ -694,6 +696,15 @@ async fn equal(storage: &Storage, path: &str, entry: &Entry, source: &Source) ->
     Ok(rest.is_empty())
 }
 
+/// Whether a name on the server becomes free.
+enum Room {
+    After(Box<Step>),
+    /// Too much would be deleted for that, so a person decides first.
+    AfterAYes,
+    /// Something else has to happen before.
+    NotYet,
+}
+
 impl Step {
     /// The places on the server that change.
     fn places(&self) -> Vec<(i64, String)> {
@@ -753,8 +764,10 @@ impl Core {
                     *wait = (*wait).min(more);
                     continue;
                 }
-                if let Some(step) = self.make_room(&old)? {
-                    return Ok(Some(step));
+                match self.make_room(shared, &old)? {
+                    Room::After(step) => return Ok(Some(*step)),
+                    Room::AfterAYes => continue,
+                    Room::NotYet => {}
                 }
                 // The old folder may be on its way into this new one, or something in it is.
                 if (old.parent != row.parent || old.name != row.name) && can_leave(&old) {
@@ -780,10 +793,11 @@ impl Core {
                     *wait = (*wait).min(more);
                     continue;
                 }
-                match self.make_room(&old)? {
-                    Some(step) => return Ok(Some(step)),
+                match self.make_room(shared, &old)? {
+                    Room::After(step) => return Ok(Some(*step)),
+                    Room::AfterAYes => {}
                     // If it is already away, it may be inside the one that has its name. Then that one leaves.
-                    None => stuck = stuck.or(Some(row).filter(can_leave)).or(Some(old).filter(can_leave)),
+                    Room::NotYet => stuck = stuck.or(Some(row).filter(can_leave)).or(Some(old).filter(can_leave)),
                 }
                 continue;
             }
@@ -814,8 +828,46 @@ impl Core {
     }
 
     /// Something else still has this place on the server. If it was deleted here, that is done first.
-    fn make_room(&mut self, old: &Row) -> Result<Option<Step>> {
-        if old.parent.is_none() && !self.sending_in(old.id)? { self.deletion(old.clone()) } else { Ok(None) }
+    fn make_room(&mut self, shared: &Shared, old: &Row) -> Result<Room> {
+        if old.parent.is_some() || self.sending_in(old.id)? {
+            return Ok(Room::NotYet);
+        }
+        let Some(step) = self.deletion(old.clone())? else { return Ok(Room::NotYet) };
+        // A folder that cannot leave first would be gone before anybody has said yes.
+        if old.folder && matches!(step, Step::Delete { .. }) && !self.agreed.contains(&old.id) {
+            let mut waiting = Vec::new();
+            for row in self.db.deleted()? {
+                if !self.covered(&row)? && !self.replaced(&row)? {
+                    waiting.push(row);
+                }
+            }
+            if self.unanswered(&waiting)? > shared.options.ask_above {
+                return Ok(Room::AfterAYes);
+            }
+        }
+        Ok(Room::After(Box::new(step)))
+    }
+
+    /// Whether it goes together with a folder that it is in.
+    fn covered(&self, row: &Row) -> Result<bool> {
+        let mut at = row.there.as_ref().map_or(ROOT, |(above, _)| *above);
+        while at != ROOT {
+            let folder = self.db.get(at)?;
+            if folder.parent.is_none() {
+                return Ok(true);
+            }
+            at = folder.there.map_or(ROOT, |(above, _)| above);
+        }
+        Ok(false)
+    }
+
+    /// How many things would go without a yes.
+    fn unanswered(&self, rows: &[Row]) -> Result<usize> {
+        let mut count = 0;
+        for row in rows.iter().filter(|row| !self.agreed.contains(&row.id)) {
+            count += if row.folder { self.db.below_on_server(row.id)?.len() + 1 } else { 1 };
+        }
+        Ok(count)
     }
 
     fn deletion(&mut self, row: Row) -> Result<Option<Step>> {
@@ -852,16 +904,7 @@ impl Core {
                 settled &= row.problem.is_some();
                 continue;
             }
-            // Goes together with the folder that it is in.
-            let above = row.there.as_ref().map_or(ROOT, |(above, _)| *above);
-            let mut at = above;
-            let mut covered = false;
-            while at != ROOT {
-                let folder = self.db.get(at)?;
-                covered |= folder.parent.is_none();
-                at = folder.there.map_or(ROOT, |(above, _)| above);
-            }
-            if !covered && !self.replaced(&row)? {
+            if !self.covered(&row)? && !self.replaced(&row)? {
                 rows.push(row);
             }
         }
@@ -869,10 +912,7 @@ impl Core {
         if !settled {
             return Ok(None);
         }
-        let mut count = 0;
-        for row in rows.iter().filter(|row| !self.agreed.contains(&row.id)) {
-            count += if row.folder { self.db.below_on_server(row.id)?.len() + 1 } else { 1 };
-        }
+        let count = self.unanswered(&rows)?;
         if count <= shared.options.ask_above {
             self.asked = 0;
             self.asked_about.clear();

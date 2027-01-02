@@ -105,6 +105,9 @@ impl From<opendal::Error> for Error {
             }
             ErrorKind::ConfigInvalid => Self::Address(error.message().to_owned()),
             _ if text.contains("status: 423") => Self::Locked(String::new()),
+            _ if text.contains("status: 413") => {
+                Self::Refused("the server does not take files of this size".to_owned())
+            }
             _ if text.contains("status: 507") || text.contains("QuotaExceeded") => Self::Full,
             // Everything unknown counts as a server that is gone, never as a file that is gone.
             _ => Self::Unreachable(shorten(&text)),

@@ -112,6 +112,27 @@ async fn a_lock_leaves_no_empty_file_behind() {
     assert_eq!(storage.lock_of("/Plan.docx"), None);
 }
 
+/// The server is gone in the moment in which the empty file should go. It goes the next time, and a file that somebody
+/// has filled in the meantime stays.
+#[tokio::test]
+async fn an_empty_file_goes_later_if_the_server_has_a_problem() {
+    for filled in [false, true] {
+        let server = TestServer::empty().unwrap();
+        server.control.know_locks_and_make_empty_files();
+        let storage = connect(&server, "");
+        server.control.fail([Fault::Refused(503)]);
+        assert!(matches!(storage.lock("/Plan.docx").await, Err(Error::Unreachable(_))));
+        assert_eq!(server.control.read("/Plan.docx").unwrap(), "");
+        if filled {
+            server.control.write("/Plan.docx", "from somebody else");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(3_100)).await;
+        storage.unlock("/Plan.docx").await.unwrap();
+        assert_eq!(server.control.all().len(), usize::from(filled));
+        assert!(server.control.locked().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_locked_file_says_nothing_about_the_server() {
     let server = TestServer::empty().unwrap();

@@ -68,13 +68,21 @@ class PhotoJob : JobService() {
         for (place in device.photoPlaces().filterNot { it.saving }) {
             try {
                 val seen = mutableSetOf<Photo>()
+                var refused = 0
                 do {
                     // While the first ones are on their way, somebody takes the next one.
                     val new = device.newPhotos(place.location, photos(this)).filter(seen::add)
                     for (photos in portions(new)) {
                         if (current !== params) return true
                         val copies = photos.filter { copy(it, File(device.photoCopy(place.location, it))) }
-                        device.addPhotos(place.location, copies)
+                        try {
+                            device.addPhotos(place.location, copies)
+                            refused = 0
+                        } catch (failure: Failure) {
+                            // A server that does not take one video may take all the others.
+                            if (failure !is Failure.Denied && failure !is Failure.Exists || ++refused == REFUSED) throw failure
+                            Log.w(TAG, "the server does not take some photos")
+                        }
                     }
                 } while (new.isNotEmpty())
             } catch (failure: Failure) {
@@ -104,6 +112,9 @@ class PhotoJob : JobService() {
         /** At most this many are copied before the server has them. */
         private const val SOME = 8
         private const val LARGE = 200_000_000uL
+
+        /** After so many portions in a row that nobody wants, it is not about single photos. */
+        private const val REFUSED = 5
         private val WORK = Any()
 
         /** What Android asks a person for. The last one is part of the same question. */

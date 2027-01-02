@@ -640,8 +640,12 @@ mod tests {
         let mut all = vec![sea.clone(), lake.clone(), hill.clone(), film.clone()];
         assert_eq!(device.new_photos(location(), all.clone()).unwrap(), all[..3]);
         assert_eq!(all.pop(), Some(film.clone()));
-        let copies = vec![bring(&sea, "the sea"), bring(&lake, "a lake"), bring(&hill, "a hill")];
+        // The one in the front cannot arrive, because its folder is a file there. The others do not wait for it.
+        server.control.write("/Phone/Camera/2026", "notes");
+        let old = Photo { month: "2026/12".to_owned(), ..photo(5, "5.jpg", "old") };
+        let copies = vec![bring(&old, "old"), bring(&sea, "the sea"), bring(&lake, "a lake"), bring(&hill, "a hill")];
         device.add_photos(location(), copies).unwrap();
+        assert_eq!(device.new_photos(location(), vec![old.clone(), sea.clone()]).unwrap(), [old]);
         let there = server.control.all();
         let there: Vec<_> = there.keys().filter_map(|path| path.strip_prefix("/Phone/Camera/2027/01/")).collect();
         assert_eq!(there, ["1 (1).jpg", "1.jpg", "2.jpg", "3 (1).dng", "3.dng"]);

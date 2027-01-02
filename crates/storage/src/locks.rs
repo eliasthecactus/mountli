@@ -4,9 +4,9 @@
 //! nobody out for long.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -30,6 +30,8 @@ pub struct Locks {
     offered: Mutex<Option<bool>>,
     /// The locks of this device: the path and the secret that belongs to it.
     mine: Mutex<HashMap<String, String>>,
+    /// Those that came with an empty file, which has to go again.
+    fresh: Mutex<HashSet<String>>,
 }
 
 impl fmt::Debug for Locks {
@@ -38,9 +40,19 @@ impl fmt::Debug for Locks {
     }
 }
 
+/// A server with a problem of its own says nothing about the file.
+async fn answered(request: reqwest::RequestBuilder) -> Result<(StatusCode, Vec<u8>)> {
+    match way::small(request).await? {
+        (status, _) if status.is_server_error() => {
+            Err(Error::Unreachable(format!("the server answered with {}", status.as_u16())))
+        }
+        answer => Ok(answer),
+    }
+}
+
 impl Locks {
     pub fn new(server: Properties) -> Self {
-        Self { server, offered: Mutex::default(), mine: Mutex::default() }
+        Self { server, offered: Mutex::default(), mine: Mutex::default(), fresh: Mutex::default() }
     }
 
     pub async fn offered(&self) -> Result<bool> {
@@ -66,7 +78,17 @@ impl Locks {
         self.mine.lock().unwrap_or_else(PoisonError::into_inner).insert(file.to_owned(), token.to_owned());
     }
 
+    fn fresh(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.fresh.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// This device has written into the file, so it is not the empty one any more.
+    pub fn filled(&self, file: &str) {
+        self.fresh().remove(file);
+    }
+
     fn forget(&self, file: &str) -> Option<String> {
+        self.fresh().remove(file);
         self.mine.lock().unwrap_or_else(PoisonError::into_inner).remove(file)
     }
 
@@ -83,7 +105,11 @@ impl Locks {
             return Ok(None);
         }
         if let Some(token) = self.renew(file).await? {
-            return Ok(Some(token));
+            if !self.fresh().contains(file) {
+                return Ok(Some(token));
+            }
+            self.take_back(file, &token).await?;
+            return Err(Error::Absent);
         }
         let owner = escaped(self.server.user());
         let wish = format!(
@@ -101,6 +127,7 @@ impl Locks {
                 self.remember(file, &token);
                 if status == StatusCode::CREATED {
                     // Somebody has just moved or deleted the file, and the server made an empty one for the lock.
+                    self.fresh().insert(file.to_owned());
                     self.take_back(file, &token).await?;
                     return Err(Error::Absent);
                 }
@@ -118,17 +145,18 @@ impl Locks {
     }
 
     /// Deletes the empty file that came with a lock. Nobody else can have written into it, because the lock is still
-    /// there. If it is not empty, the server means something else by its answer, and the file stays.
+    /// there. If it is not empty, the server means something else by its answer, and the file stays. Without an answer,
+    /// whoever asks for this lock the next time, or gives it back, tries this again.
     async fn take_back(&self, file: &str, token: &str) -> Result<()> {
-        let (_, about) = way::small(self.server.question(file, "<d:getcontentlength/>", "0")?).await?;
+        let (_, about) = answered(self.server.question(file, "<d:getcontentlength/>", "0")?).await?;
         if String::from_utf8_lossy(&about).contains("getcontentlength>0<") {
             let request = self.server.request(Method::DELETE, file)?.timeout(PATIENCE);
-            if way::small(request.header("If", format!("(<{token}>)"))).await?.0.is_success() {
+            if answered(request.header("If", format!("(<{token}>)"))).await?.0.is_success() {
                 self.forget(file);
                 return Ok(());
             }
         }
-        self.unlock(file).await
+        self.give_back(file).await
     }
 
     async fn renew(&self, file: &str) -> Result<Option<String>> {
@@ -154,6 +182,13 @@ impl Locks {
 
     /// Gives the lock back. If the server does not hear that, it ends by itself a little later.
     pub async fn unlock(&self, file: &str) -> Result<()> {
+        match self.token(file).filter(|_| self.fresh().contains(file)) {
+            Some(token) => self.take_back(file, &token).await,
+            None => self.give_back(file).await,
+        }
+    }
+
+    async fn give_back(&self, file: &str) -> Result<()> {
         let Some(token) = self.forget(file) else { return Ok(()) };
         let request = self.server.request(method("UNLOCK")?, file)?.timeout(PATIENCE);
         way::small(request.header("Lock-Token", format!("<{token}>"))).await.map(drop)

@@ -582,6 +582,9 @@ impl Dal {
             progress.restart();
             answer = self.put(file, expect, source, progress).await;
         }
+        if let Some(locks) = self.locks.as_ref().filter(|_| answer.is_ok()) {
+            locks.filled(file);
+        }
         if let Some(locks) = self.locks.as_ref().filter(|locks| self.beside && locks.token(file).is_some()) {
             // On many servers, the lock goes together with the file that was replaced.
             let _ = locks.lock(file).await;

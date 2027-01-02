@@ -401,25 +401,49 @@ async fn everything_can_be_kept_here() {
     for folder in ["/Work", "/Work/Deep"] {
         server.control.create_folder(folder);
     }
-    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt", "/Work/Outlook.pst"] {
+    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt", "/Work/Outlook.pst", "/Work/Broken.iso"] {
         server.control.write(name, "text");
     }
-    // One of them cannot be read. The others come nevertheless, and somebody hears about it.
+    // Two of them cannot be read, and for one, the server has a problem of its own each time. The others come
+    // nevertheless, and somebody hears about it.
     server.control.close("/Work/Outlook.pst");
+    server.control.break_it("/Work/Broken.iso");
     let device = device(&server);
     device.files.keep(Files::ROOT, true).unwrap();
     let start = Instant::now();
     let here = async |path: &str| device.files.at(path).await.is_ok_and(|item| item.state == State::Both);
     for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt"] {
         while !here(name).await {
-            assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+            assert!(start.elapsed() < Duration::from_secs(40), "{name}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
     assert!(device.files.stays(device.files.at("/Work/Deep/c.txt").await.unwrap().id).unwrap());
-    eventually(|| !device.files.status().unwrap().missing.is_empty()).await;
-    let missing = device.files.status().unwrap().missing;
-    assert_eq!(missing.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/Work/Outlook.pst"]);
+    while device.files.status().unwrap().missing.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", device.files.status());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut missing: Vec<String> = device.files.status().unwrap().missing.into_iter().map(|(path, _)| path).collect();
+    missing.sort();
+    assert_eq!(missing, ["/Work/Broken.iso", "/Work/Outlook.pst"]);
+}
+
+/// A folder of this computer with something in it that no list shows, such as the socket of a program.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_with_something_hidden_comes_back() {
+    let (server, disk) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir(disk.path().join("Old")).unwrap();
+    std::fs::write(disk.path().join("Old/a.txt"), "one").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(disk.path().join("Old/s")).unwrap();
+    let target = Target::new(Provider::Local, &[("folder", disk.path().to_str().unwrap())]);
+    let device = device_on(&server, Storage::new(&target, &Secrets::default()).unwrap(), quick());
+    device.files.remove(device.files.at("/Old").await.unwrap().id, true).unwrap();
+    device.finish().await;
+    eventually(|| disk.path().join("Old/s").exists()).await;
+    assert_eq!(std::fs::read_to_string(disk.path().join("Old/a.txt")).unwrap(), "one");
+    assert_eq!(std::fs::read_dir(disk.path()).unwrap().count(), 1);
+    assert!(device.files.at("/Old/a.txt").await.is_ok());
 }
 
 #[tokio::test]

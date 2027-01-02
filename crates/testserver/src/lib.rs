@@ -95,7 +95,7 @@ pub struct Control {
     /// Whoever locks a file that is not there gets an empty one, as RFC 4918 wants it.
     makes_empty_files: AtomicBool,
     /// Nobody may look at these.
-    closed: Mutex<Vec<String>>,
+    closed: Mutex<Vec<(String, StatusCode)>>,
     /// What is free and what is used, if the server says it.
     room: Mutex<Option<(u64, u64)>>,
     instead: Mutex<Option<String>>,
@@ -201,7 +201,12 @@ impl Control {
 
     /// From now on, the server does not say what is at this path, or whether there is anything.
     pub fn close(&self, path: &str) {
-        lock(&self.closed).push(path.to_owned());
+        lock(&self.closed).push((path.to_owned(), StatusCode::FORBIDDEN));
+    }
+
+    /// The same for something that is broken on the disk of the server.
+    pub fn break_it(&self, path: &str) {
+        lock(&self.closed).push((path.to_owned(), StatusCode::INTERNAL_SERVER_ERROR));
     }
 
     /// Everything that is on the server. A folder has no content.
@@ -412,8 +417,8 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
         lock(&known.history).push(format!("{line} {}", answer.status().as_u16()));
         return answer;
     }
-    if lock(&control.closed).contains(&path) {
-        return StatusCode::FORBIDDEN.into_response();
+    if let Some((_, status)) = lock(&control.closed).iter().find(|(closed, _)| *closed == path) {
+        return status.into_response();
     }
     let missing = lock(&control.files).get(&path).is_none();
     // Whoever renews a lock that is not there gets no new one, and no file either.

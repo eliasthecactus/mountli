@@ -37,7 +37,7 @@ use tokio::{
 use content::{Content, here};
 use db::{Db, ROOT, Row, millis, moment};
 pub use names::{Never, numbered, stays_here};
-pub use photos::Photo;
+pub use photos::{Photo, only_these};
 pub use wish::{Answer, Look, Wish};
 
 #[derive(Clone, Debug)]

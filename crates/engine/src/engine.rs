@@ -128,13 +128,15 @@ impl Engine {
 
     /// Before this version, a login that somebody had written into the address stayed there.
     fn move_login(&self, saved: &mut Saved) -> Result<()> {
-        let mut secrets = Secrets::default();
-        if saved.target.take_login(&mut secrets) {
+        let (mut secrets, mut moved) = (Secrets::default(), saved.clone());
+        if moved.target.take_login(&mut secrets) {
             let mut vault = lock(&self.vault);
             secrets.0.extend(vault.get(&saved.id)?.0);
             vault.set(&saved.id, Some(secrets))?;
             drop(vault);
-            lock(&self.state).store.set_location(saved)?;
+            lock(&self.state).store.set_location(&moved)?;
+            // Only now. Until everything is written, the old address still has the login.
+            *saved = moved;
         }
         Ok(())
     }

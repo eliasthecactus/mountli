@@ -139,6 +139,7 @@
   "Finder cannot show this folder: {}": "Le Finder ne peut pas montrer ce dossier: {}",
   "macOS does not answer": "macOS ne répond pas",
   "FUSE is missing. Install the package fuse3.": "FUSE manque. Installez le paquet fuse3.",
+  "the server does not take files of this size": "le serveur n'accepte pas de fichiers de cette taille",
   "no permission": "pas d'autorisation",
   "no answer": "pas de réponse",
   "the server does not answer": "le serveur ne répond pas",

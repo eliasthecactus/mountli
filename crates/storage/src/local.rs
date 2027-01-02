@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     ops::Range,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::UNIX_EPOCH,
 };
 
@@ -19,10 +20,13 @@ const PIECE: u64 = 1 << 20;
 /// With a copy of the old file, a new version keeps what belongs to it, such as the coloured tags of Finder. Many disks
 /// need no time for a copy, but not all, so a bigger one does not get it.
 const COPIED: u64 = 64 << 20;
+const AWAY: &str = "the folder is not there, maybe its disk is not connected";
 
 #[derive(Clone, Debug)]
 pub struct Local {
     folder: PathBuf,
+    /// The disk that the folder is on, once something was in it.
+    disk: Arc<Mutex<Option<u64>>>,
 }
 
 /// What goes wrong while the disk works. A server has a rule of its own for the errors of the system.
@@ -41,6 +45,18 @@ impl From<Error> for Fault {
     fn from(error: Error) -> Self {
         Self::Known(error)
     }
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+fn disk(about: &Metadata) -> Option<u64> {
+    Some(std::os::unix::fs::MetadataExt::dev(about))
+}
+
+/// On Windows, the letter of a disk goes together with it.
+#[cfg(not(unix))]
+fn disk(_about: &Metadata) -> Option<u64> {
+    None
 }
 
 fn gone(error: &io::Error) -> bool {
@@ -97,7 +113,7 @@ impl Local {
         if !folder.is_absolute() {
             return Err(Error::Address("write the whole path of the folder, from the top".to_owned()));
         }
-        Ok(Self { folder })
+        Ok(Self { folder, disk: Arc::default() })
     }
 
     /// Everything here waits for a disk, which can take a moment.
@@ -106,13 +122,29 @@ impl Local {
         let done = tokio::task::spawn_blocking(move || {
             // A disk that is not plugged in says "there is no such file" about everything. That must never look as if
             // somebody had deleted it all.
-            let answer = work(&local).map_err(Error::from);
-            if matches!(answer, Err(Error::Absent)) && !local.folder.is_dir() {
-                return Err(Error::Unreachable("the folder is not there, maybe its disk is not connected".to_owned()));
+            let away = local.is_away();
+            let answer = if away { Err(Error::Absent) } else { work(&local).map_err(Error::from) };
+            if away || local.is_away() || matches!(answer, Err(Error::Absent)) && !local.folder.is_dir() {
+                return Err(Error::Unreachable(AWAY.to_owned()));
             }
             answer
         });
         done.await.map_err(|error| Error::Here(error.to_string()))?
+    }
+
+    /// On Linux, the folder in which a disk appears often stays without the disk, and is empty then. That must not look
+    /// as if somebody had deleted everything, and nothing new belongs in there.
+    fn is_away(&self) -> bool {
+        let Some(now) = fs::metadata(&self.folder).ok().as_ref().and_then(disk) else { return false };
+        let mut before = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        if *before == Some(now) {
+            return false;
+        }
+        if fs::read_dir(&self.folder).is_ok_and(|mut items| items.next().is_none()) {
+            return before.is_some();
+        }
+        *before = Some(now);
+        false
     }
 
     fn path(&self, path: &str) -> Result<PathBuf> {
@@ -316,9 +348,9 @@ impl Local {
             if fs::symlink_metadata(&path)?.is_symlink() {
                 return Ok(fs::remove_file(path)?);
             }
+            // Nobody was shown this. So the folder comes back, as if somebody else had worked in it.
             if hides_something(&path)? {
-                let why = "there are files in this folder that Mountli cannot show";
-                return Err(Error::Refused(why.to_owned()).into());
+                return Err(Error::Changed.into());
             }
             Ok(fs::remove_dir_all(path)?)
         })
@@ -382,6 +414,28 @@ mod tests {
         assert!(matches!(local.create_folder("/New").await, Err(Error::Unreachable(_))));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_disk_that_leaves_its_folder_behind_has_lost_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = Local::new(&target(dir.path().to_str().unwrap())).unwrap();
+        assert!(local.list("/").await.unwrap().is_empty());
+        fs::write(dir.path().join("a.txt"), "one").unwrap();
+        assert_eq!(local.list("/").await.unwrap().len(), 1);
+        // Everything deleted on the same disk is deleted.
+        fs::remove_file(dir.path().join("a.txt")).unwrap();
+        assert!(local.list("/").await.unwrap().is_empty());
+        // Only the administrator can take a disk away, so this only looks like it.
+        *local.disk.lock().unwrap() = Some(u64::MAX);
+        assert!(matches!(local.list("/").await, Err(Error::Unreachable(_))));
+        assert!(matches!(local.look("/a.txt", false).await, Err(Error::Unreachable(_))));
+        assert!(matches!(local.create_folder("/New").await, Err(Error::Unreachable(_))));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        // Another disk, or the same one with another number.
+        fs::write(dir.path().join("b.txt"), "two").unwrap();
+        assert_eq!(local.list("/").await.unwrap()[0].name, "b.txt");
+    }
+
     /// A list without some of the files would mean that they were deleted, and a second copy of them would go as well.
     #[cfg(unix)]
     #[tokio::test]
@@ -411,7 +465,7 @@ mod tests {
         let hidden = dir.path().join("Old/Deep/s");
         let _socket = std::os::unix::net::UnixListener::bind(&hidden).unwrap();
         let local = Local::new(&target(dir.path().to_str().unwrap())).unwrap();
-        assert!(matches!(local.delete_folder("/Old").await, Err(Error::Refused(_))));
+        assert_eq!(local.delete_folder("/Old").await, Err(Error::Changed));
         assert!(dir.path().join("Old/a.txt").is_file());
         fs::remove_file(hidden).unwrap();
         #[cfg(target_os = "linux")]
@@ -420,7 +474,7 @@ mod tests {
             let old = dir.path().join("Old/Deep").join(OsStr::from_bytes(b"Gr\xfcsse.txt"));
             fs::write(&old, "from long ago").unwrap();
             assert!(local.list("/Old/Deep").await.unwrap().is_empty());
-            assert!(matches!(local.delete_folder("/Old").await, Err(Error::Refused(_))));
+            assert_eq!(local.delete_folder("/Old").await, Err(Error::Changed));
             fs::remove_file(old).unwrap();
         }
         local.delete_folder("/Old").await.unwrap();

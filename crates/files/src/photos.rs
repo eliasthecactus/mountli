@@ -17,6 +17,14 @@ use crate::{Files, Item, LOOK, Link, State, Status, content::here as here_error,
 /// So much of a photo is compared with one that has the same name and size.
 const START: u64 = 64 << 10;
 
+/// Whether an error is about single files, so that it makes sense to try others.
+pub fn only_these(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Absent | Error::Exists | Error::Changed | Error::Damaged | Error::Locked(_) | Error::Refused(_)
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Photo {
     pub name: String,
@@ -59,6 +67,8 @@ impl Files {
             }
             match self.put(folder, photo, still).await {
                 Ok(id) => waiting.push((at, id)),
+                // The next one can have more luck.
+                Err(error) if only_these(&error) => answer = Err(error),
                 Err(error) => {
                     answer = Err(error);
                     break;
@@ -103,7 +113,13 @@ impl Files {
         let mut here = Vec::new();
         File::open(&photo.copy).and_then(|file| file.take(START).read_to_end(&mut here)).map_err(here_error)?;
         let handle = self.open_file(item.id, false)?;
-        Ok(self.read(&handle, 0..item.size.min(START)).await? == here)
+        let same = self.read(&handle, 0..item.size.min(START)).await? == here;
+        drop(handle);
+        // Nobody on this phone has asked for the other one.
+        if !same && item.state == State::Server {
+            self.free(item.id)?;
+        }
+        Ok(same)
     }
 
     /// Only after a look into the folder, because somebody else may have put something there.

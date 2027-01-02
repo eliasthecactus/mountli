@@ -26,6 +26,8 @@ const PAUSES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)]
 const REFUSED: Duration = Duration::from_secs(300);
 /// Until a file that somebody else has open is tried again.
 const TAKEN: Duration = Duration::from_secs(20);
+/// The storage does not ask a server again for a moment that did not answer.
+const BREATH: Duration = Duration::from_secs(4);
 const IDLE: Duration = Duration::from_secs(3_600);
 
 enum Step {
@@ -920,19 +922,21 @@ impl Shared {
                 return Ok(());
             }
             if !row.folder {
-                missing.extend(self.one(row.id, self.fetch(row.id).await)?);
+                missing.extend(self.one(&row, self.bring(&row).await).await?);
                 continue;
             }
-            let looked = self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await;
-            missing.extend(self.one(row.id, looked)?);
+            missing.extend(self.one(&row, self.bring(&row).await).await?);
             let (folders, files): (Vec<_>, Vec<_>) =
                 self.core().db.children(row.id)?.into_iter().partition(|row| row.folder);
             waiting.extend(folders);
             let wanted = files.into_iter().filter(|row| row.blocks.as_ref().is_none_or(|blocks| !blocks.is_empty()));
-            let fetch = async |row: Row| (row.id, self.fetch(row.id).await);
+            let fetch = async |row: Row| {
+                let answer = self.bring(&row).await;
+                (row, answer)
+            };
             let mut fetched = stream::iter(wanted).map(fetch).buffer_unordered(4);
-            while let Some((id, result)) = fetched.next().await {
-                missing.extend(self.one(id, result)?);
+            while let Some((row, answer)) = fetched.next().await {
+                missing.extend(self.one(&row, answer).await?);
             }
         }
         let mut core = self.core();
@@ -944,18 +948,47 @@ impl Shared {
         Ok(())
     }
 
+    /// What is in a folder, or the content of a file.
+    async fn bring(self: &Arc<Self>, row: &Row) -> Result<()> {
+        if row.folder {
+            self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await
+        } else {
+            self.fetch(row.id).await
+        }
+    }
+
     /// A file that nobody can read does not stop the others, but somebody has to hear about it.
-    fn one(&self, id: i64, result: Result<()>) -> Result<Option<(i64, String)>> {
-        match result {
+    async fn one(self: &Arc<Self>, row: &Row, mut answer: Result<()>) -> Result<Option<(i64, String)>> {
+        // For some servers, one broken file is a problem of the whole server. As long as they answer something else, and
+        // say the same about this file once more, it is the file.
+        if matches!(answer, Err(Error::Unreachable(_))) && self.answers().await {
+            answer = self.bring(row).await;
+            if let Err(Error::Unreachable(why)) = &answer
+                && self.answers().await
+            {
+                tracing::warn!("the server cannot read a file");
+                return Ok(Some((row.id, why.clone())));
+            }
+        }
+        match answer {
             Ok(()) | Err(Error::Absent) => Ok(None),
             Err(error) if stops(&error) || matches!(error, Error::Unreachable(_) | Error::Full | Error::Here(_)) => {
                 Err(error)
             }
             Err(error) => {
                 tracing::warn!("a file cannot be kept on this device: {}", error.kind());
-                Ok(Some((id, error.to_string())))
+                Ok(Some((row.id, error.to_string())))
             }
         }
+    }
+
+    /// Whether the server says anything at all. Right after an error, nobody asks it for a moment.
+    async fn answers(&self) -> bool {
+        tokio::time::sleep(BREATH).await;
+        let storage = self.core().storage.clone();
+        let answer = storage.look("/", true).await;
+        self.heard(&answer);
+        answer.is_ok()
     }
 
     async fn fetch(self: &Arc<Self>, id: i64) -> Result<()> {

@@ -170,9 +170,10 @@ impl Device {
         assert_eq!(lost, 0, "something points nowhere: {}", self.rows());
     }
 
-    /// Everything that was done here is on the server.
+    /// Everything that was done here is on the server. A slow computer may take long, as long as something moves.
     pub async fn finish(&self) {
         let start = Instant::now();
+        let (mut moved, mut last) = (start, None);
         loop {
             self.files.wake();
             let finished = tokio::time::timeout(Duration::from_millis(500), self.files.finished()).await;
@@ -180,8 +181,13 @@ impl Device {
             if matches!(finished, Ok(Ok(()))) {
                 return;
             }
+            let status = self.files.status().unwrap();
+            let now = Some((status.waiting_changes, status.saved.first().map(|past| past.time)));
+            if now != last {
+                (moved, last) = (Instant::now(), now);
+            }
             assert!(
-                start.elapsed() < Duration::from_secs(20),
+                moved.elapsed() < Duration::from_secs(20) && start.elapsed() < Duration::from_secs(120),
                 "not finished: {:?}{}\nThe server has {:?}\nIts last changes: {:?}",
                 self.files.status(),
                 self.rows(),

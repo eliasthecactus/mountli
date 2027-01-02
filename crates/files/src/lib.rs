@@ -1445,6 +1445,8 @@ impl Shared {
         core.asked_about.clear();
         core.agreed.clear();
         drop(guard);
+        // Something new can have waited for the name of what comes back now.
+        self.wake.notify_one();
         self.announce(Change::Status);
         Ok(())
     }

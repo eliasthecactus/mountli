@@ -382,7 +382,8 @@ async fn a_new_folder_with_the_same_name_is_no_yes() {
             // Both stay, and one of them gets another name.
             server.control.unfix();
             device.files.undo_delete().unwrap();
-            device.finish().await;
+            // By itself, and not because the test asks for it.
+            tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!(server.control.all().len(), 63);
             assert_eq!(device.names("/").await.len(), 2);
         }

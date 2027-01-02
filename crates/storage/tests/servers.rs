@@ -260,6 +260,7 @@ async fn check(server: Server) {
     assert_eq!(storage.look(&other, false).await, Err(Error::Absent));
 
     a_link_goes_without_its_target(&storage, &name).await;
+    a_link_to_another_disk_goes_alone(&storage, &name).await;
     names_of_another_system_can_go(&storage, &name).await;
     if name == "Nextcloud" {
         the_trash_gives_everything_back(&storage, &format!("{top}/Trash & more")).await;
@@ -314,9 +315,16 @@ async fn others_are_heard(storage: &Storage, other: &Storage, top: &str, name: &
             }
         }
     };
-    let heard = tokio::time::timeout(Duration::from_secs(20), heard).await.unwrap_or_else(|_| panic!("{name}"));
-    if !name.contains("encrypted") && name.contains("Samba") {
-        assert!(matches!(heard, Heard::Folders(_)), "{name}");
+    match tokio::time::timeout(Duration::from_secs(20), heard).await {
+        Ok(heard) if !name.contains("encrypted") && name.contains("Samba") => {
+            assert!(matches!(heard, Heard::Folders(_)), "{name}");
+        }
+        Ok(_) => {}
+        // Samba 4.19 listens at the link, where nothing happens. Mountli also asks by itself on every network share.
+        Err(_) => {
+            assert!(name.contains("behind a link") && !watch.complete(), "{name}");
+            println!("{name}: says nothing");
+        }
     }
     other.delete_file(&path, mark.as_ref()).await.unwrap();
 }
@@ -350,6 +358,29 @@ async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, n
     }
     storage.delete_file(path, Some(&mark)).await.unwrap();
     assert!(storage.taken(folder).await.unwrap().is_empty(), "{name}");
+}
+
+/// The numbers of two disks are the same, so they say nothing about a link from one to the other.
+async fn a_link_to_another_disk_goes_alone(storage: &Storage, name: &str) {
+    let there = [format!("{name}/File.txt"), format!("{name}/Deep/File.txt"), format!("{name}.txt")];
+    if storage.look(&format!("/Disk two/{}", there[0]), false).await.is_err() {
+        assert!(
+            !name.starts_with("Samba of Alpine") || name.contains("behind") || name.contains("encrypted"),
+            "{name}"
+        );
+        return;
+    }
+    for (link, folder) in [(name.to_owned(), true), (format!("{name}.txt"), false)] {
+        let (path, aside) = (format!("/Disk one/{link}"), format!("/Disk one/Moved {link}"));
+        let moved = storage.rename(&path, &aside, folder).await;
+        let at = if moved.is_ok() { &aside } else { &path };
+        let gone = if folder { storage.delete_folder(at).await } else { storage.delete_file(at, None).await };
+        println!("{name}: to another disk, folder {folder}: {moved:?}, {gone:?}");
+        for file in &there {
+            let size = storage.look(&format!("/Disk two/{file}"), false).await.map(|entry| entry.size);
+            assert_eq!(size, Ok(6), "{name}: {file}");
+        }
+    }
 }
 
 /// Only a real server shows that the names, the places and the numbers are what Mountli takes them for.
@@ -571,8 +602,8 @@ fn servers() -> impl Iterator<Item = Server> {
 async fn a_saved_file_keeps_its_tags() {
     for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
         let storage = Storage::new(&target, &secrets).unwrap();
-        let name = format!("Tags {}.txt", unique());
-        let path = format!("/{name}");
+        let path = format!("/Tags {}.txt", unique());
+        let name = format!("{}{path}", target.get("folder")).trim_start_matches('/').to_owned();
         let entry = put(&storage, &path, Expect::Absent, content(1, 10)).await.unwrap();
 
         let host = target.get("host");

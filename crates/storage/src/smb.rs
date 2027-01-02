@@ -543,11 +543,23 @@ impl Share {
 
     /// The numbers of a folder and of the one above it, without reading all of it. Servers name these two first.
     async fn numbers_of(&self, folder: &str) -> Result<(Option<u64>, Option<u64>)> {
-        let options = ListOptions::new().index_numbers(true);
-        let mut reader = self.tree.open_directory_reader_with(self.connection(), folder, options).await?;
+        let first = self.first_of(folder).await?;
+        Ok((number(&first, "."), number(&first, "..")))
+    }
+
+    async fn first_of(&self, folder: &str) -> Result<Vec<DirectoryEntry>> {
+        let mut reader = self.tree.open_directory_reader_with(self.connection(), folder, numbered()).await?;
         let first = reader.next_batch().await?.unwrap_or_default();
         let _ = reader.close().await;
-        Ok((number(&first, "."), number(&first, "..")))
+        Ok(first)
+    }
+
+    /// What no other folder has. The number alone is not enough, because every disk of a server begins with the same
+    /// ones.
+    async fn itself(&self, folder: &str) -> Result<Option<(u64, [FileTime; 3])>> {
+        let first = self.first_of(folder).await?;
+        let Some(here) = first.iter().find(|found| found.name == ".") else { return Ok(None) };
+        Ok(number(&first, ".").map(|number| (number, [here.created, here.modified, here.changed])))
     }
 
     /// Whether the server says the truth about the way up. If it does not do so for a new folder, its numbers say
@@ -579,9 +591,9 @@ impl Share {
         }
     }
 
-    async fn around(&self, folder: &str) -> Result<Around> {
+    async fn around(&self, folder: &str, exact: bool) -> Result<Around> {
         let real = self.real(folder).await?;
-        Ok(Around { folder: folder.to_owned(), real, found: OnceCell::new(), same: HashMap::new().into() })
+        Ok(Around { folder: folder.to_owned(), real, exact, found: OnceCell::new(), same: HashMap::new().into() })
     }
 
     /// What is in this folder, with the numbers.
@@ -596,17 +608,25 @@ impl Share {
         if real == around.real.as_deref().unwrap_or(&around.folder) {
             return Ok(true);
         }
+        if around.exact {
+            return Ok(false);
+        }
         let known = || around.same.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(same) = known().get(real) {
             return Ok(*same);
         }
-        let here = number(self.content(around).await?, ".");
-        let there = match self.numbers_of(real).await {
-            Ok((there, _)) => there,
-            Err(error @ Error::Unreachable(_)) => return Err(error),
-            Err(_) => None,
-        };
-        let same = here.is_some() && here == there;
+        let mut same = false;
+        // Somebody can put something into the folder between the two looks.
+        for _ in 0..3 {
+            let (here, there) = match future::join(self.itself(&around.folder), self.itself(real)).await {
+                (Err(error @ Error::Unreachable(_)), _) | (_, Err(error @ Error::Unreachable(_))) => return Err(error),
+                (here, there) => (here.ok().flatten(), there.ok().flatten()),
+            };
+            same = here.is_some() && here == there;
+            if same || here.map(|here| here.0) != there.map(|there| there.0) {
+                break;
+            }
+        }
         known().insert(real.to_owned(), same);
         Ok(same)
     }
@@ -640,13 +660,13 @@ impl Share {
 
     async fn place_of(&self, path: &str) -> Result<Place> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        self.place(&self.around(folder).await?, name).await
+        self.place(&self.around(folder, false).await?, name).await
     }
 
     /// Where the way through a folder begins. Nothing if it is a link, and an error if the server does not know that.
     async fn way_to(&self, folder: &str) -> Result<Option<Way>> {
         let (above, name) = folder.rsplit_once('/').unwrap_or(("", folder));
-        let around = &self.around(above).await?;
+        let around = &self.around(above, false).await?;
         let found = self.content(around).await?;
         match self.place(around, name).await? {
             Place::Here => {}
@@ -677,7 +697,7 @@ impl Share {
 
     /// What is in a folder. Nothing if it is a link, and an error if the server does not know that.
     async fn inside(&self, folder: &str, way: Way) -> Result<Option<Inside>> {
-        let around = &self.around(folder).await?;
+        let around = &self.around(folder, true).await?;
         let found = self.content(around).await?;
         let here = number(found, ".");
         // Most versions of Samba show a link as the folder that it leads to. But from there, the way up is another one.
@@ -784,6 +804,8 @@ struct Around {
     folder: String,
     /// What the server calls it, with the way to it.
     real: Option<String>,
+    /// Only this way counts. Everything in here is about to be deleted, so the folder itself must not be a link.
+    exact: bool,
     found: OnceCell<Vec<DirectoryEntry>>,
     /// Other ways, and whether they lead to this folder.
     same: std::sync::Mutex<HashMap<String, bool>>,

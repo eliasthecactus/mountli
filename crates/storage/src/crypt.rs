@@ -245,6 +245,10 @@ impl Crypt {
         .boxed()
     }
 
+    pub fn removable<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        async move { self.inner.removable(&self.opened().await?.names.path(folder, true)).await }.boxed()
+    }
+
     pub fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
         self.remove_folder(folder).boxed()
     }

@@ -351,6 +351,7 @@ impl Storage {
         self.rested()?;
         match self.service.as_ref() {
             Service::Smb(service) => self.remember(service.removable(folder).await),
+            Service::Crypt(service) => service.removable(folder).await,
             _ => Ok(()),
         }
     }

@@ -62,7 +62,7 @@ port=8725
 for version in "${alpines[@]}"; do
   port=$((port + 1))
   docker build --quiet --tag "mountli-test-samba-$version" --build-arg "ALPINE=$version" --file servers/samba.Dockerfile servers >/dev/null
-  docker run --detach --name "mountli-test-samba-$version" -e "ALPINE=$version" -p "127.0.0.1:$port:8725" "mountli-test-samba-$version" >/dev/null
+  docker run --detach --name "mountli-test-samba-$version" -e "ALPINE=$version" --tmpfs "/srv/smb/Disk one" --tmpfs "/srv/smb/Disk two" -p "127.0.0.1:$port:8725" "mountli-test-samba-$version" >/dev/null
   servers+=',
   {"name": "Samba of Alpine '"$version"'", "provider": "smb",
    "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files"}, "secrets": {"password": "public"}},

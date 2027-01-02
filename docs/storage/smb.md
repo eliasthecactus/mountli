@@ -38,7 +38,7 @@ If somebody has the file open for reading, such as a film, they can go on. If a 
 
 ## What to know
 
-- **Changes** are recognised by size and time.
+- **Changes** are recognised by size and time. If the folder of your location is itself a link on the server, Samba 4.19 does not tell Mountli what others change there. Mountli then finds it the next time that it looks by itself.
 - **Files that Windows protects**, such as the recycle bin of a disk, are left out.
 - **Links on the server** look like ordinary files and folders, as Samba does not always say that they are links. Before Mountli moves or deletes something, it finds out whether the server means a link, and then only the link moves or goes, and not what it leads to. With Samba before 4.22, which many a NAS has, the server itself cannot do this for most links. Then Mountli says so and changes nothing, and the link has to be changed on the server.
 - **Windows** shows what a junction leads to. It expects every computer to follow a symbolic link by itself, which Mountli does not do, so those are not shown.

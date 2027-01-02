@@ -1,0 +1,133 @@
+name: Packages
+
+# What people download, for Windows and Linux. A version tag also makes a draft of the release, which nobody sees until
+# a person publishes it. Without a tag, everything is built and tried the same way, and stays with the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+
+jobs:
+  # Only what has passed all tests, and only with a name that fits what the programs say about themselves.
+  ready:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: read, checks: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Cargo.toml says $version."; exit 1; }
+          for check in verify supply-chain codeql; do
+            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$check" \
+              --jq '.check_runs[].conclusion' | grep -qx success || { echo "$check has not passed."; exit 1; }
+          done
+
+  # No cache in here: what people download comes from the sources and from nothing else.
+  build:
+    name: build (${{ matrix.name }})
+    needs: ready
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system that has what the window needs. What is built there also runs on newer ones.
+          - { name: linux-x86_64, os: ubuntu-22.04 }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm }
+          - { name: windows-x86_64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - if: runner.os == 'Linux'
+        run: scripts/linux-packages.sh
+      - run: scripts/packages.sh "$NAME"
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: packages/
+          if-no-files-found: error
+
+  # A system that has never seen Mountli, and nothing that is only there because it was built there.
+  linux:
+    name: fresh ${{ matrix.image }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:13", "fedora:latest"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: linux-x86_64, path: packages }
+      - env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/mountli" -v "$(command -v node):/usr/local/bin/node:ro" -w /mountli "$IMAGE" \
+            scripts/fresh-linux.sh
+
+  windows:
+    name: fresh Windows
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: windows-x86_64, path: packages }
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-Item packages\*-setup.exe).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          node tests/smoke/run.mjs "$env:LOCALAPPDATA\Mountli\mountli-app.exe"
+          if ($LASTEXITCODE) { exit 1 }
+          Expand-Archive (Get-Item packages\mountli-*.zip) alone
+          alone\mountli.exe --version
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process "$env:LOCALAPPDATA\Mountli\uninstall.exe" -ArgumentList '/S' -Wait
+          Start-Sleep 5
+          if (Test-Path "$env:LOCALAPPDATA\Mountli\mountli-app.exe") { throw 'It is still there.' }
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write, id-token: write, attestations: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: packages, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: packages
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/dependency-graph/sbom" --jq .sbom > mountli.spdx.json
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: packages/* }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Mountli ${GITHUB_REF_NAME#v}" --generate-notes packages/*

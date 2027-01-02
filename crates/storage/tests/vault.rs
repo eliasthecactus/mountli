@@ -82,6 +82,34 @@ async fn a_new_vault_is_used_and_the_server_learns_nothing() {
     assert!(get(&other, &long).await.unwrap() == vec![b'x'; 70_000]);
 }
 
+/// An iPhone has too little memory for the password, so the app gives the finished key to the part with the files.
+#[tokio::test]
+async fn the_finished_key_opens_it_without_the_password() {
+    let (server, storage) = vault().await;
+    put(&storage, "/Letter.txt", &Expect::Absent, "hello").await.unwrap();
+    let key = storage.vault_key().await.unwrap().unwrap();
+    let with = |server: &TestServer, key: &str| {
+        let target = Target::new(Provider::WebDav, &[("address", &server.address()), ("vault", "cryptomator")]);
+        Storage::new(&target, &Secrets([("vaultKey".to_owned(), key.to_owned())].into())).unwrap()
+    };
+    let phone = with(&server, &key);
+    assert_eq!(get(&phone, "/Letter.txt").await.unwrap(), b"hello");
+    put(&phone, "/Answer.txt", &Expect::Absent, "hi").await.unwrap();
+    assert_eq!(names(&storage, "/").await, ["Answer.txt", "Letter.txt"]);
+    // The key of another vault, and something that is none.
+    let (other, _) = vault().await;
+    for (server, key) in [(&other, key.as_str()), (&server, "AAAA"), (&server, "no key")] {
+        assert_eq!(with(server, key).list("/").await, Err(Error::Password));
+    }
+    assert_eq!(
+        Storage::new(&Target::new(Provider::WebDav, &[("address", &server.address())]), &Secrets::default())
+            .unwrap()
+            .vault_key()
+            .await,
+        Ok(None)
+    );
+}
+
 #[tokio::test]
 async fn whoever_cannot_open_it_hears_why() {
     let (server, _) = vault().await;

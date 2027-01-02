@@ -88,6 +88,9 @@ pub const CRYPTOMATOR: &str = "cryptomator";
 pub const RCLONE: &str = "rclone";
 /// The secret with the second password of rclone, which not every folder has.
 pub const VAULT_SALT: &str = "vaultSalt";
+/// The secret with the finished key, in place of the passwords. To get it from a password takes 32 MB of memory, and on an
+/// iPhone, the program for the files has less than that.
+pub const VAULT_KEY: &str = "vaultKey";
 /// The settings of rclone. They are not in the folder itself.
 pub const VAULT_OPTIONS: [&str; 4] = ["vaultNames", "vaultFolders", "vaultSuffix", "vaultEncoding"];
 
@@ -207,11 +210,11 @@ impl Storage {
         let storage = Self::on(service, access.speed.clone());
         // The option stays when the password gets lost. Without it, the encrypted names would suddenly look like the
         // files of this person.
-        if secrets.get(VAULT).is_empty() && target.get(VAULT).is_empty() {
+        if secrets.get(VAULT).is_empty() && secrets.get(VAULT_KEY).is_empty() && target.get(VAULT).is_empty() {
             return Ok(storage);
         }
         let service = match target.get(VAULT) {
-            "" | CRYPTOMATOR => Service::Vault(Box::new(vault::Vault::new(storage, secrets.get(VAULT)))),
+            "" | CRYPTOMATOR => Service::Vault(Box::new(vault::Vault::new(storage, secrets))),
             RCLONE => Service::Crypt(Box::new(crypt::Crypt::new(storage, target, secrets)?)),
             _ => return Err(Error::Vault("this version of Mountli does not know its format".to_owned())),
         };
@@ -221,6 +224,16 @@ impl Storage {
 
     fn on(service: Service, speed: Speed) -> Self {
         Self { service: Arc::new(service), gone: Arc::default(), abandoned: Arc::default(), speed }
+    }
+
+    /// The finished key of an encrypted folder, for [`VAULT_KEY`]. Nothing if this one is not encrypted.
+    pub async fn vault_key(&self) -> Result<Option<String>> {
+        self.rested()?;
+        match self.service.as_ref() {
+            Service::Vault(vault) => self.remember(vault.key().await).map(Some),
+            Service::Crypt(crypt) => self.remember(crypt.key().await).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Turns an empty folder into an encrypted one, with the password that belongs to this storage.

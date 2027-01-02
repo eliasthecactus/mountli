@@ -189,6 +189,10 @@ impl System for Phone {
         ask_for(&json!({ "what": "see photos", "ask": asks }), LONG).is_ok_and(|answer| answer == "true")
     }
 
+    fn has_little_memory(&self) -> bool {
+        true
+    }
+
     /// iOS cannot disconnect a folder, only remove it.
     fn can_pause(&self) -> bool {
         false

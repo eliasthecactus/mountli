@@ -89,6 +89,16 @@ impl Key {
         Self(Zeroizing::new(key))
     }
 
+    /// Of a key that another process has written down. If it belongs to another vault, the password is asked for again.
+    pub fn read(text: &str) -> Result<Self> {
+        let key = BASE64.decode(text.as_bytes()).map(Zeroizing::new).map_err(|_| Error::Password)?;
+        Ok(Self(Zeroizing::new(key.as_slice().try_into().map_err(|_| Error::Password)?)))
+    }
+
+    pub fn written(&self) -> String {
+        BASE64.encode(self.0.as_ref())
+    }
+
     pub fn encrypts(&self) -> &[u8] {
         &self.0[..32]
     }
@@ -145,18 +155,23 @@ impl Key {
         serde_json::to_vec_pretty(&file).map_err(|error| Error::Here(error.to_string()))
     }
 
+    /// Whether `vault.cryptomator` belongs to this key.
+    pub fn signed(&self, token: &[u8]) -> Result<bool> {
+        let Token { header, signed, signature, .. } = Token::read(token)?;
+        match header.alg.as_str() {
+            "HS256" => Ok(proven::<Hmac<Sha256>>(self.0.as_ref(), signed, &signature)),
+            "HS384" => Ok(proven::<Hmac<Sha384>>(self.0.as_ref(), signed, &signature)),
+            "HS512" => Ok(proven::<Hmac<Sha512>>(self.0.as_ref(), signed, &signature)),
+            _ => Err(unusable("its settings are signed in an unknown way")),
+        }
+    }
+
     /// Checks who wrote `vault.cryptomator` before anything in it is believed.
     pub fn config(&self, token: &[u8]) -> Result<Config> {
-        let Token { header, signed, payload, signature } = Token::read(token)?;
-        let right = match header.alg.as_str() {
-            "HS256" => proven::<Hmac<Sha256>>(self.0.as_ref(), signed, &signature),
-            "HS384" => proven::<Hmac<Sha384>>(self.0.as_ref(), signed, &signature),
-            "HS512" => proven::<Hmac<Sha512>>(self.0.as_ref(), signed, &signature),
-            _ => return Err(unusable("its settings are signed in an unknown way")),
-        };
-        if !right {
+        if !self.signed(token)? {
             return Err(unusable("its settings do not belong to its key"));
         }
+        let Token { payload, .. } = Token::read(token)?;
         let claims: Claims = serde_json::from_slice(&payload).map_err(|_| unusable("its settings are not complete"))?;
         if claims.format != FORMAT {
             return Err(unusable("it has another format than the current one. Cryptomator can upgrade it"));

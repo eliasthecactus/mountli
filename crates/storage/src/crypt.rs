@@ -28,7 +28,7 @@ use self::{
 };
 use crate::{
     Entry, Error, Expect, Guard, Mark, Pieces, Progress, Result, Secrets, Source, Space, Storage, Target, VAULT,
-    VAULT_SALT, Version, Watch,
+    VAULT_KEY, VAULT_SALT, Version, Watch,
     sealed::{Contents, Format, Shape, apart, split},
 };
 
@@ -45,6 +45,8 @@ pub struct Crypt {
     way: Way,
     password: Zeroizing<String>,
     second: Zeroizing<String>,
+    /// If it is known already, nobody needs the passwords.
+    key: Zeroizing<String>,
     opened: tokio::sync::Mutex<Option<Arc<Open>>>,
     /// Whether something was there that only this password opens.
     proven: AtomicBool,
@@ -143,6 +145,7 @@ impl Crypt {
             way: Way::of(target)?,
             password: Zeroizing::new(secrets.get(VAULT).to_owned()),
             second: Zeroizing::new(secrets.get(VAULT_SALT).to_owned()),
+            key: Zeroizing::new(secrets.get(VAULT_KEY).to_owned()),
             opened: tokio::sync::Mutex::default(),
             proven: AtomicBool::new(false),
         })
@@ -280,14 +283,22 @@ impl Crypt {
         if let Some(open) = &*opened {
             return Ok(open.clone());
         }
-        if self.password.is_empty() {
+        let key = if !self.key.is_empty() {
+            Key::read(&self.key)?
+        } else if self.password.is_empty() {
             return Err(Error::Password);
-        }
-        let (password, second) = (self.password.clone(), self.second.clone());
-        let key = apart(move || Key::stretch(&password, &second)).await?;
+        } else {
+            let (password, second) = (self.password.clone(), self.second.clone());
+            apart(move || Key::stretch(&password, &second)).await?
+        };
         let open = Arc::new(Open { names: Names::new(&key, self.way.clone()), key });
         *opened = Some(open.clone());
         Ok(open)
+    }
+
+    /// What [`VAULT_KEY`] is for.
+    pub async fn key(&self) -> Result<String> {
+        Ok(self.opened().await?.key.written())
     }
 
     /// Nothing is written and nothing is called absent with a password that is known to be wrong. As long as there is

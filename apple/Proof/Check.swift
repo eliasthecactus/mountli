@@ -16,17 +16,7 @@ struct Check {
     func run() async throws {
         let work = "Check \(UUID().uuidString.prefix(8))"
         let folder = root.appendingPathComponent(work, isDirectory: true)
-        try await step("the folder answers") {
-            // The first question starts the extension. On a slow computer, the system loses its patience with it.
-            for attempt in 1... {
-                do {
-                    _ = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-                    return
-                } catch where attempt < 20 {
-                    try await Task.sleep(nanoseconds: 3_000_000_000)
-                }
-            }
-        }
+        try await step("the folder answers") { _ = try await names(in: root) }
         try await step("a new folder") {
             try write(folder) { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: false) }
             try await arrives { await status("\(work)/") != 404 }
@@ -78,6 +68,74 @@ struct Check {
             let there = await content(odd.lastPathComponent.precomposedStringWithCanonicalMapping)
             guard here == there, !here.isEmpty else { throw Failed(description: "the content is different") }
         }
+        try await step("an encrypted folder") { try await encrypted("Encrypted-\(UUID().uuidString.prefix(8))") }
+    }
+
+    /// The first question starts the extension. On a slow computer, the system loses its patience with it.
+    private func names(in folder: URL) async throws -> [String] {
+        for attempt in 1... {
+            do {
+                return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            } catch where attempt < 20 {
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+        return []
+    }
+
+    /// In the format of rclone, because that needs nothing in the folder. The extension gets the finished key and no
+    /// password, as from the app. One location writes, and a second one has to fetch what it reads.
+    private func encrypted(_ name: String) async throws {
+        let text = Data("nobody else can read this".utf8)
+        guard await ask("\(name)/", "MKCOL").0 == 201 else { throw Failed(description: "the server takes no folder") }
+        let key = Data((0..<80).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+        let address = server.appendingPathComponent(name).absoluteString
+        let target = #"{"provider":"webdav","options":{"address":"\#(address)","vault":"rclone"}}"#
+        let place = Shared.Place(target: target, secrets: #"{"vaultKey":"\#(key)"}"#)
+        try await folder(place) { folder in
+            guard try await names(in: folder).isEmpty else { throw Failed(description: "a new folder is not empty") }
+            try write(folder.appendingPathComponent("Secret.txt")) { try text.write(to: $0) }
+            try await arrives {
+                let list = String(decoding: await ask("\(name)/", "PROPFIND").1, as: UTF8.self)
+                let paths = list.components(separatedBy: "href>").filter { $0.hasPrefix("/\(name)/") }
+                guard let path = paths.map({ $0.prefix { $0 != "<" } }).first(where: { !$0.hasSuffix("/") }) else {
+                    return false
+                }
+                let there = await content(String(path)) ?? Data()
+                return there.starts(with: Data("RCLONE\0\0".utf8)) && there.count == 32 + 16 + text.count
+                    && !list.contains("Secret")
+            }
+        }
+        try await folder(place) { folder in
+            guard try await names(in: folder) == ["Secret.txt"] else { throw Failed(description: "the name is different") }
+            guard try read(folder.appendingPathComponent("Secret.txt")) == text else {
+                throw Failed(description: "the content is different")
+            }
+        }
+    }
+
+    /// A location that is only there for a moment.
+    private func folder(_ place: Shared.Place, _ work: (URL) async throws -> Void) async throws {
+        let id = "secret-\(UUID().uuidString.prefix(8))"
+        let domain = NSFileProviderDomain(identifier: .init(id), displayName: "Encrypted")
+        #if targetEnvironment(simulator)
+            domain.testingModes = .alwaysEnabled
+        #endif
+        try Shared.set(place, of: id)
+        var answer: Result<Void, Error> = .success(())
+        do {
+            try await NSFileProviderManager.add(domain)
+            guard let manager = NSFileProviderManager(for: domain) else { throw CocoaError(.featureUnsupported) }
+            let folder = try await manager.getUserVisibleURL(for: .rootContainer)
+            guard folder.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+            defer { folder.stopAccessingSecurityScopedResource() }
+            try await work(folder)
+        } catch {
+            answer = .failure(error)
+        }
+        try? await NSFileProviderManager.remove(domain)
+        try? Shared.set(nil, of: id)
+        try answer.get()
     }
 
     /// The way that `crates/system/src/photos.rs` goes as well: the app copies them, and the extension takes the copies.

@@ -2,7 +2,7 @@
 
 <Status is="partly">
 
-Vaults of Cryptomator and folders of rclone crypt can be opened, changed and created. On the iPhone, nobody has tried it yet.
+Vaults of Cryptomator and folders of rclone crypt can be opened, changed and created. On the iPhone, this works in the simulator, and nobody has tried it on a real one yet.
 
 </Status>
 
@@ -24,7 +24,7 @@ On every change to Mountli, the official library of Cryptomator creates a vault 
 1. Add a location as always, and choose the folder that contains the file `vault.cryptomator`.
 2. Type the password of the vault into **Password of the encrypted folder**.
 
-Mountli keeps the password with your other logins, encrypted on your device. The server never gets it.
+Mountli keeps the password with your other logins, encrypted on your device. The server never gets it. On the iPhone, the part for the Files app does not get it either, only the key that the app makes of it: making that needs more memory than iOS gives to this part.
 
 ## Create a vault
 

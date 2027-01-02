@@ -92,6 +92,22 @@ async fn a_new_folder_is_used_and_the_server_learns_nothing() {
 }
 
 #[tokio::test]
+async fn the_finished_key_opens_it_without_the_passwords() {
+    let (server, storage) = empty();
+    put(&storage, "/Letter.txt", &Expect::Absent, "hello").await.unwrap();
+    let key = storage.vault_key().await.unwrap().unwrap();
+    let with = |key: &str| {
+        let target = Target::new(Provider::WebDav, &[("address", &server.address()), ("vault", "rclone")]);
+        Storage::new(&target, &Secrets([("vaultKey".to_owned(), key.to_owned())].into())).unwrap()
+    };
+    assert_eq!(get(&with(&key), "/Letter.txt").await.unwrap(), b"hello");
+    let other = format!("{}{}", if key.starts_with('A') { "B" } else { "A" }, &key[1..]);
+    for wrong in [other.replace(&key[40..60], &key[60..80]).as_str(), "AAAA"] {
+        assert_eq!(with(wrong).list("/").await.map(|all| all.len()), Err(Error::Password), "{wrong}");
+    }
+}
+
+#[tokio::test]
 async fn a_wrong_password_neither_shows_nor_changes_anything() {
     for options in WAYS {
         let server = TestServer::empty().unwrap();

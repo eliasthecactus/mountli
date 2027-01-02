@@ -15,25 +15,37 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use axum::{
     Extension, Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Path, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
+use hyper::{
+    body::Incoming,
+    service::{Service, service_fn},
+};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    server::graceful::GracefulShutdown,
+    service::TowerToHyperService,
+};
 use mountli_engine::{Engine, Error};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 
-use door::{Door, Peer};
+use door::{Door, HELLO, Peer};
 use guard::Site;
 use sessions::{Sessions, Tries};
 
@@ -44,6 +56,12 @@ const LOOKING: [&str; 7] =
 const OPEN: [&str; 2] = ["overview", "ready"];
 /// Checking a password takes memory and time, so there are never more at once.
 const CHECKS: usize = 2;
+/// And only so many wait for their turn. Somebody with many addresses must not make the line endless.
+const WAITING: usize = 30;
+/// So many connections are open at once. The others wait, because a system has only so many files for a program.
+const OPEN_DOORS: usize = 200;
+/// A browser that asks nothing for this long has to knock again.
+const SILENCE: Duration = Duration::from_secs(30);
 /// A film that somebody watches must not keep the server from ending.
 const LAST_ANSWERS: Duration = Duration::from_secs(5);
 
@@ -111,10 +129,13 @@ struct App {
     sessions: Arc<Sessions>,
     tries: Arc<Tries>,
     checks: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
     /// Browsers send a cookie to every port of a computer, so the name keeps two servers apart.
     cookie: Arc<str>,
     /// A proxy is in front, and only it knows who is asking.
     proxy: bool,
+    /// It was said that the proxy does not tell. Once is enough.
+    warned: Arc<AtomicBool>,
     /// The locations that this door leads to, if not all of them.
     only: Option<Arc<[String]>>,
     read_only: bool,
@@ -133,7 +154,7 @@ impl Server {
         let listener = TcpListener::bind(options.listen).await?;
         let port = listener.local_addr()?.port();
         let app = App::new(engine, site, port, options)?;
-        Ok(Self { door: Door::new(listener, tls), app, port })
+        Ok(Self { door: Door::new(listener, tls, app.proxy), app, port })
     }
 
     pub fn engine(&self) -> Arc<Engine> {
@@ -149,16 +170,33 @@ impl Server {
     }
 
     pub async fn run(self, stop: impl Future<Output = ()> + Send + 'static) -> io::Result<()> {
-        let (send, stopping) = tokio::sync::oneshot::channel();
-        let service = router(self.app).into_make_service_with_connect_info::<Peer>();
-        let serving = axum::serve(self.door, service).with_graceful_shutdown(async move {
-            stop.await;
-            let _ = send.send(());
-        });
-        tokio::select! {
-            ended = serving.into_future() => ended,
-            () = async { let _ = stopping.await; tokio::time::sleep(LAST_ANSWERS).await } => Ok(()),
+        let Self { mut door, app, .. } = self;
+        let router = router(app);
+        let mut http = hyper::server::conn::http1::Builder::new();
+        http.timer(TokioTimer::new()).header_read_timeout(SILENCE);
+        let (ending, mut open) = (GracefulShutdown::new(), JoinSet::new());
+        tokio::pin!(stop);
+        loop {
+            let guest = tokio::select! {
+                () = &mut stop => break,
+                Some(_) = open.join_next() => continue,
+                guest = door.next(), if open.len() < OPEN_DOORS => guest,
+            };
+            let (router, peer) = (TowerToHyperService::new(router.clone()), guest.peer);
+            let service = service_fn(move |mut request: hyper::Request<Incoming>| {
+                request.extensions_mut().insert(ConnectInfo(peer));
+                router.call(request)
+            });
+            let connection = ending.watch(http.serve_connection(TokioIo::new(guest.stream), service));
+            open.spawn(async move {
+                // How a browser leaves is its own business.
+                let _ = connection.await;
+                drop(guest.place);
+            });
         }
+        drop(door);
+        let _ = tokio::time::timeout(LAST_ANSWERS, ending.shutdown()).await;
+        Ok(())
     }
 }
 
@@ -173,10 +211,12 @@ impl App {
             sessions: Arc::default(),
             tries: Arc::default(),
             checks: Arc::new(Semaphore::new(CHECKS)),
+            waiting: Arc::new(Semaphore::new(WAITING)),
             // A browser takes a name with this start only over HTTPS, and from nobody but this server.
             cookie: if public { "__Host-mountli".into() } else { format!("mountli-{port}").into() },
             site,
             proxy: public && options.certificate.is_none(),
+            warned: Arc::default(),
             only,
             read_only: options.read_only,
         })
@@ -274,14 +314,18 @@ impl App {
         };
         let named = headers.get_all("x-forwarded-for").iter().next_back().and_then(|line| line.to_str().ok());
         let named = named.and_then(|line| line.rsplit(',').next()?.trim().parse().ok());
+        if self.proxy && named.is_none() && !self.warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!("the proxy does not send X-Forwarded-For, so wrong passwords of one person slow down all");
+        }
         named.filter(|_| self.proxy && near).unwrap_or(peer.0)
     }
 
-    fn welcome(&self, headers: &HeaderMap) -> Response {
-        let Ok(token) = self.sessions.begin(device(headers)) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    /// Lets somebody in, unless there is another password by now than the one from `password`.
+    fn welcome(&self, headers: &HeaderMap, password: Option<SystemTime>) -> Option<Response> {
+        let Ok(token) = self.sessions.begin(device(headers), password) else {
+            return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
         };
-        (StatusCode::NO_CONTENT, [(header::SET_COOKIE, self.cookie(&token, ""))]).into_response()
+        Some((StatusCode::NO_CONTENT, [(header::SET_COOKIE, self.cookie(&token?, ""))]).into_response())
     }
 
     fn cookie(&self, value: &str, more: &str) -> String {
@@ -382,15 +426,17 @@ enum SignIn {
     Password { password: String },
 }
 
-async fn sign_in(
-    State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<Peer>,
-    headers: HeaderMap,
-    Json(given): Json<SignIn>,
-) -> Response {
+async fn sign_in(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Peer>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    // Nobody has to know anything to come this far, so nobody may take all day for it.
+    let given = match tokio::time::timeout(HELLO, Json::<SignIn>::from_request(request, &())).await {
+        Ok(Ok(Json(given))) => given,
+        Ok(Err(wrong)) => return wrong.into_response(),
+        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+    };
     let password = match given {
         SignIn::Secret { secret } if app.secret.as_deref().is_some_and(|known| same(&secret, known)) => {
-            return app.welcome(&headers);
+            return app.welcome(&headers, None).unwrap_or_else(|| StatusCode::UNAUTHORIZED.into_response());
         }
         SignIn::Secret { .. } => return StatusCode::UNAUTHORIZED.into_response(),
         SignIn::Password { password } => password,
@@ -416,13 +462,23 @@ async fn sign_in(
         answer.headers_mut().insert(header::RETRY_AFTER, seconds.into());
         return answer;
     }
+    let Ok(_place) = app.waiting.try_acquire() else {
+        let busy = "Too many people sign in at the moment. Try again in a few seconds.";
+        return no(StatusCode::SERVICE_UNAVAILABLE, "slow", busy.to_owned());
+    };
     let Ok(_turn) = app.checks.acquire().await else { return StatusCode::SERVICE_UNAVAILABLE.into_response() };
-    match tokio::task::spawn_blocking(move || password::fits(&data, &password)).await {
+    let before = password::since(&data);
+    let checked = data.clone();
+    match tokio::task::spawn_blocking(move || password::fits(&checked, &password)).await {
         Ok(Ok(true)) => {
             app.tries.right(from);
             // Forgets everybody of an older password first, so that it does not happen right after this.
             app.session(&headers);
-            app.welcome(&headers)
+            // Checking takes a while, and in the meantime there can be a new password.
+            match app.welcome(&headers, before) {
+                Some(welcome) => welcome,
+                None => no(StatusCode::UNAUTHORIZED, "password", "This is not the password.".to_owned()),
+            }
         }
         Ok(Ok(false)) => {
             tracing::warn!("somebody tried a wrong password");

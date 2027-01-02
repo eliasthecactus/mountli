@@ -57,7 +57,19 @@ files.example.ch {
 }
 ```
 
-The proxy has to pass on the name in the `Host` header. Caddy does, and for nginx it is `proxy_set_header Host $host;`. For large uploads, nginx also needs `client_max_body_size 0;`.
+The proxy has to pass on the name in the `Host` header. It also has to say who is asking, in `X-Forwarded-For`, and must not pass on what a visitor wrote there. Otherwise, somebody who guesses passwords can pretend to be a new person every time. Caddy does both by itself. For nginx, this belongs to it:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8717;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    client_max_body_size 0;
+    proxy_request_buffering off;
+}
+```
+
+The last two lines are for large uploads. Nobody but the proxy should reach the port of Mountli, so leave it on `127.0.0.1`, or in a network where only the two of them are.
 
 **With its own certificate**, if there is no proxy:
 

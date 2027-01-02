@@ -17,7 +17,7 @@ use std::{
 };
 
 use cloud_filter::placeholder::PinState;
-use mountli_files::{Files, Item, State, stays_here};
+use mountli_files::{DEEPEST, Files, Item, State, stays_here};
 use mountli_storage::Error;
 use tokio::{runtime::Handle, sync::Semaphore};
 
@@ -127,6 +127,8 @@ pub struct Keeper {
     fetches: Arc<Semaphore>,
     /// When to bring everything here, if the whole folder is kept.
     everything: Option<Instant>,
+    /// In how many folders it is right now while it brings everything here. New folders are brought from several places.
+    deep: usize,
     /// Whether this is still about what happened before the start.
     starting: bool,
     blind: bool,
@@ -159,6 +161,7 @@ impl Keeper {
             touched: HashSet::new(),
             fetches: Arc::new(Semaphore::new(FETCHES)),
             everything: Some(Instant::now()),
+            deep: 0,
             starting: true,
             blind: false,
         }
@@ -934,6 +937,17 @@ impl Keeper {
 
     /// A folder is kept with everything in it, also what nobody has looked at yet.
     fn bring_all(&mut self, folder: u64) -> Result<()> {
+        if self.deep > DEEPEST {
+            tracing::warn!("a folder is too deep to be kept on this device");
+            return Ok(());
+        }
+        self.deep += 1;
+        let done = self.bring_inside(folder);
+        self.deep -= 1;
+        done
+    }
+
+    fn bring_inside(&mut self, folder: u64) -> Result<()> {
         let filled = self.shared.index().is_filled(folder);
         if !filled {
             let Some(path) = self.path(folder) else { return Ok(()) };

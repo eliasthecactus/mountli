@@ -11,7 +11,9 @@ static PASSWORD: LazyLock<String> = LazyLock::new(password);
 
 const PLAIN_FOLDERS: &[(&str, &str)] = &[("vaultFolders", "off")];
 const PLAIN: &[(&str, &str)] = &[("vaultNames", "off")];
-const WAYS: [&[(&str, &str)]; 4] = [&[], PLAIN_FOLDERS, PLAIN, &[("vaultNames", "off"), ("vaultSuffix", "none")]];
+const TURNED: &[(&str, &str)] = &[("vaultNames", "obfuscate")];
+const WAYS: [&[(&str, &str)]; 5] =
+    [&[], PLAIN_FOLDERS, PLAIN, &[("vaultNames", "off"), ("vaultSuffix", "none")], TURNED];
 
 fn open_with(server: &TestServer, password: &str, second: &str, options: &[(&str, &str)]) -> Storage {
     let address = server.address();
@@ -89,6 +91,22 @@ async fn a_new_folder_is_used_and_the_server_learns_nothing() {
     assert!(get(&other, "/Notes/Deep/Grüsse 🏔️.txt").await.unwrap() == vec![b'x'; 70_000]);
     assert_eq!(other.test().await, Ok(()));
     assert_eq!(other.create_vault().await, Err(Error::Exists));
+}
+
+#[tokio::test]
+async fn the_finished_key_opens_it_without_the_passwords() {
+    let (server, storage) = empty();
+    put(&storage, "/Letter.txt", &Expect::Absent, "hello").await.unwrap();
+    let key = storage.vault_key().await.unwrap().unwrap();
+    let with = |key: &str| {
+        let target = Target::new(Provider::WebDav, &[("address", &server.address()), ("vault", "rclone")]);
+        Storage::new(&target, &Secrets([("vaultKey".to_owned(), key.to_owned())].into())).unwrap()
+    };
+    assert_eq!(get(&with(&key), "/Letter.txt").await.unwrap(), b"hello");
+    let other = format!("{}{}", if key.starts_with('A') { "B" } else { "A" }, &key[1..]);
+    for wrong in [other.replace(&key[40..60], &key[60..80]).as_str(), "AAAA"] {
+        assert_eq!(with(wrong).list("/").await.map(|all| all.len()), Err(Error::Password), "{wrong}");
+    }
 }
 
 #[tokio::test]
@@ -177,7 +195,7 @@ async fn files_that_nobody_has_encrypted_are_not_hidden_in_silence() {
 #[tokio::test]
 async fn a_format_that_mountli_does_not_know_is_refused() {
     let server = TestServer::empty().unwrap();
-    for (name, value) in [("vault", "other"), ("vaultNames", "obfuscate"), ("vaultEncoding", "base32768")] {
+    for (name, value) in [("vault", "other"), ("vaultNames", "other"), ("vaultEncoding", "base32768")] {
         let mut target = Target::new(Provider::WebDav, &[("address", &server.address()), ("vault", "rclone")]);
         target.options.insert(name.to_owned(), value.to_owned());
         assert!(matches!(Storage::new(&target, &Secrets::default()), Err(Error::Vault(_))), "{name}");
@@ -220,7 +238,8 @@ async fn damage_is_an_error_and_never_wrong_bytes() {
 #[tokio::test]
 async fn a_transfer_that_stops_does_not_look_like_the_end() {
     let (server, storage) = empty();
-    let content = vec![7; 3 << 20];
+    // More than a system holds ready for a program that does not read.
+    let content = vec![7; 24 << 20];
     let file = new(&server, put(&storage, "/film.mov", &Expect::Absent, content.clone())).await;
     let entry = storage.look("/film.mov", false).await.unwrap();
     let mut pieces = storage.stream("/film.mov", 0..entry.size, entry.mark.as_ref()).await.unwrap();

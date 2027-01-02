@@ -64,4 +64,6 @@ This is a way to your server, and no backup that checks itself. Have a look from
 
 ## Why the memory matters
 
-iOS gives the part that serves your files very little memory, about 20 MB according to [reports in Apple’s developer forum](https://developer.apple.com/forums/thread/804378). Mountli therefore passes every file on in small pieces and never holds a whole one. This limit is also the reason why [rclone is not inside Mountli](/project/decisions#own-providers-instead-of-rclone).
+iOS gives the part that serves your files very little memory, about 20 MB according to [reports in Apple’s developer forum](https://developer.apple.com/forums/thread/804378). Mountli therefore passes every file on in small pieces and never holds a whole one. Opening an [encrypted folder](/storage/encrypted) alone needs up to 32 MB for a moment, so the app does that and hands over the finished key.
+
+This limit is also the reason why [rclone is not inside Mountli](/project/decisions#own-providers-instead-of-rclone).

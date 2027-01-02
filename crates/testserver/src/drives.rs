@@ -273,8 +273,7 @@ async fn onedrive_version(State(book): Shared, Path(version): Path<String>) -> R
     let book = lock(&book);
     match version.strip_suffix(".0").and_then(|version| version.parse::<usize>().ok()) {
         Some(version) if version == book.now() => bad("the content of the current version is somewhere else"),
-        // Another name for the same server, as the real one sends people to another one.
-        Some(version) => Redirect::to(&format!("http://localhost:{}/given/{version}", book.port)).into_response(),
+        Some(version) => Redirect::to(&format!("http://127.0.0.1:{}/given/{version}", book.elsewhere)).into_response(),
         None => nothing(),
     }
 }

@@ -74,6 +74,12 @@ pub trait System: Send + Sync {
         true
     }
 
+    /// Whether the program that works with the files gets little memory. Then it never gets the password of an encrypted
+    /// folder, which takes 32 MB to use, but the finished key.
+    fn has_little_memory(&self) -> bool {
+        false
+    }
+
     /// Whether a folder can be disconnected and come back later.
     fn can_pause(&self) -> bool {
         true

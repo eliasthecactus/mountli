@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
-use mountli_files::{Answer, Change, Choice, Files, Link, Never, Options, State, Wish};
+use mountli_files::{Answer, Change, Choice, DEEPEST, Files, Link, Never, Options, State, Wish};
 use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
@@ -314,6 +314,83 @@ async fn a_change_is_worth_more_than_a_deletion() {
 }
 
 #[tokio::test]
+async fn a_refused_deletion_keeps_no_other_waiting() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Keep");
+    server.control.write("/Keep/Stays.txt", "x");
+    server.control.write("/Keep/Goes.txt", "x");
+    let device = device(&server);
+    assert_eq!(device.names("/Keep").await.len(), 2);
+    server.control.fail([Fault::Refused(403)]);
+    device.remove("/Keep/Stays.txt").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let problems = device.files.status().unwrap().problems;
+    assert_eq!(problems.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/Keep/Stays.txt"]);
+    device.remove("/Keep/Goes.txt").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(on_server(&server), texts(&[("/Keep/", ""), ("/Keep/Stays.txt", "x")]));
+}
+
+/// The inner folder takes the name of the outer one, which goes. The server does not let the outer one move.
+#[tokio::test]
+async fn a_folder_that_cannot_move_stops_nothing_else() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Photos");
+    server.control.create_folder("/Photos/Photos");
+    server.control.write("/Photos/Photos/Sea.jpg", "x");
+    let device = device_with(&server, false, Options { quiet: Duration::from_millis(300), ..quick() });
+    device.names("/Photos").await;
+    assert_eq!(device.names("/Photos/Photos").await, ["Sea.jpg"]);
+    server.control.fix("/Photos");
+    device.rename("/Photos", "/Old").await.unwrap();
+    device.rename("/Old/Photos", "/Photos").await.unwrap();
+    device.remove("/Old").await.unwrap();
+    device.write("/Letter.txt", "text").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let tries = server.control.history().iter().filter(|line| line.starts_with("MOVE /Photos http")).count();
+    assert!((1..5).contains(&tries), "{tries}");
+    assert_eq!(server.control.read("/Letter.txt").as_deref(), Some(&b"text"[..]));
+    assert_eq!(device.files.status().unwrap().problems.len(), 1);
+    server.control.unfix();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "text"), ("/Photos/", ""), ("/Photos/Sea.jpg", "x")]));
+}
+
+/// Where a folder cannot move, the old one has to be deleted before the new one gets its name.
+#[tokio::test]
+async fn a_new_folder_with_the_same_name_is_no_yes() {
+    for yes in [true, false] {
+        let server = TestServer::empty().unwrap();
+        server.control.create_folder("/Many");
+        for number in 0..60 {
+            server.control.write(&format!("/Many/{number}.txt"), "x");
+        }
+        let device = device_with(&server, false, Options { quiet: Duration::from_millis(300), ..quick() });
+        assert_eq!(device.names("/Many").await.len(), 60);
+        server.control.fix("/Many");
+        device.remove("/Many").await.unwrap();
+        device.files.create_folder(Files::ROOT, "Many").unwrap();
+        device.write("/Many/New.txt", "new").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(server.control.all().len(), 61);
+        assert_eq!(device.files.status().unwrap().asked_deletions, 61);
+        if yes {
+            device.files.agree_to_delete();
+            device.finish().await;
+            assert_eq!(on_server(&server), texts(&[("/Many/", ""), ("/Many/New.txt", "new")]));
+        } else {
+            // Both stay, and one of them gets another name.
+            server.control.unfix();
+            device.files.undo_delete().unwrap();
+            // By itself, and not because the test asks for it.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(server.control.all().len(), 63);
+            assert_eq!(device.names("/").await.len(), 2);
+        }
+    }
+}
+
+#[tokio::test]
 async fn many_deletions_need_a_yes() {
     let server = TestServer::empty().unwrap();
     server.control.create_folder("/Many");
@@ -335,6 +412,17 @@ async fn many_deletions_need_a_yes() {
     assert_eq!(server.control.all().len(), 0);
     let changed = server.control.changed();
     assert!(changed[0] == "MOVE /Many" && changed[1].starts_with("DELETE /.mountli-away-") && changed.len() == 2);
+    // The yes was for these, and not for what somebody deletes by mistake later.
+    server.control.create_folder("/More");
+    for number in 0..60 {
+        server.control.write(&format!("/More/{number}.txt"), "x");
+    }
+    device.names("/").await;
+    assert_eq!(device.names("/More").await.len(), 60);
+    device.remove("/More").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.control.all().len(), 61);
+    assert_eq!(device.files.status().unwrap().asked_deletions, 61);
 }
 
 #[tokio::test]
@@ -1350,4 +1438,59 @@ async fn a_killed_program_leaves_no_encrypted_copy_behind() {
     assert!(!copy.exists());
     tokio::time::timeout(Duration::from_secs(30), files.finished()).await.unwrap().unwrap();
     assert_eq!(on_storage(&encrypted(&server, false)).await, texts(&[("/Letter.txt", &text)]));
+}
+
+/// A broken server can say any size. One such file must not take the others with it.
+#[tokio::test]
+async fn a_size_that_cannot_be_stops_only_this_file() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/Letter.txt", "one");
+    let device = device(&server);
+    for size in ["4611686018427387904", "18446744073709551615"] {
+        let file = |name: &str, size: &str| {
+            format!(
+                "<d:response><d:href>/{name}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>{size}\
+                 </d:getcontentlength><d:getetag>&quot;{size}&quot;</d:getetag><d:getlastmodified>Fri, 01 Jan 2027 \
+                 10:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        };
+        let top = "<d:response><d:href>/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>\
+                   </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>";
+        server.control.list_once(&format!(
+            "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">{top}{}{}</d:multistatus>",
+            file("Huge.iso", size),
+            file("Letter.txt", "3")
+        ));
+        let found = device.files.list(Files::ROOT).await.unwrap();
+        let huge = found.iter().find(|item| item.name == "Huge.iso").unwrap();
+        assert!(huge.size >= 1 << 40);
+        // Some disks take even such a file. Then it is the server that has nothing.
+        if let Ok(handle) = device.files.open_file(huge.id, false) {
+            assert!(device.files.read(&handle, 0..10).await.is_err());
+        }
+        assert_eq!(device.read("/Letter.txt").await.unwrap(), "one");
+    }
+}
+
+/// On an SSH server, a link can lead to the folder that it is in.
+#[tokio::test]
+async fn folders_without_an_end_are_not_kept_forever() {
+    let server = TestServer::empty().unwrap();
+    let mut path = String::new();
+    for _ in 0..DEEPEST + 20 {
+        path += "/a";
+        server.control.create_folder(&path);
+    }
+    server.control.write(&format!("{path}/Letter.txt"), "one");
+    server.control.write("/a/a/Letter.txt", "two");
+    let device = device(&server);
+    device.files.keep(Files::ROOT, true).unwrap();
+    while device.files.status().unwrap().missing.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let missing = device.files.status().unwrap().missing;
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!(missing[0].0.matches("/a").count(), DEEPEST + 1);
+    server.control.fall_silent();
+    assert_eq!(device.read("/a/a/Letter.txt").await.unwrap(), "two");
 }

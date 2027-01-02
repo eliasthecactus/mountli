@@ -96,6 +96,8 @@ pub struct Control {
     makes_empty_files: AtomicBool,
     /// Nobody may look at these.
     closed: Mutex<Vec<(String, StatusCode)>>,
+    /// These cannot move, as with Windows while somebody has a file in them open.
+    fixed: Mutex<Vec<String>>,
     /// What is free and what is used, if the server says it.
     room: Mutex<Option<(u64, u64)>>,
     instead: Mutex<Option<String>>,
@@ -204,6 +206,15 @@ impl Control {
         lock(&self.closed).push((path.to_owned(), StatusCode::FORBIDDEN));
     }
 
+    /// From now on, nobody can move or rename this.
+    pub fn fix(&self, path: &str) {
+        lock(&self.fixed).push(path.to_owned());
+    }
+
+    pub fn unfix(&self) {
+        lock(&self.fixed).clear();
+    }
+
     /// The same for something that is broken on the disk of the server.
     pub fn break_it(&self, path: &str) {
         lock(&self.closed).push((path.to_owned(), StatusCode::INTERNAL_SERVER_ERROR));
@@ -292,6 +303,7 @@ impl TestServer {
             locks: Mutex::default(),
             makes_empty_files: AtomicBool::new(false),
             closed: Mutex::default(),
+            fixed: Mutex::default(),
             room: Mutex::default(),
             instead: Mutex::default(),
         });
@@ -401,6 +413,10 @@ async fn serve(State(control): State<Arc<Control>>, request: Request) -> Respons
             return StatusCode::MOVED_PERMANENTLY.into_response();
         }
         let to = plain(to);
+        if method == "MOVE" && lock(&control.fixed).contains(&path) {
+            lock(&control.history).push(format!("{method} {path} {to} 403"));
+            return StatusCode::FORBIDDEN.into_response();
+        }
         let (known, line) = (control.clone(), format!("{method} {path} {to}"));
         let first = lock(&known.faults).front().copied();
         let slow = first == Some(Fault::SlowMove);

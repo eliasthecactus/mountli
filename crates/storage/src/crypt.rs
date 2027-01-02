@@ -27,11 +27,13 @@ use self::{
     names::{Found, Names, Way},
 };
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Result, Secrets, Source, Space, Storage, Target, VAULT,
-    VAULT_SALT, Version, Watch,
+    Entry, Error, Expect, Guard, MOST, Mark, Pieces, Progress, Result, Secrets, Source, Space, Storage, Target, VAULT,
+    VAULT_KEY, VAULT_SALT, Version, Watch,
     sealed::{Contents, Format, Shape, apart, split},
 };
 
+/// Nobody has so many folders in each other. A link that leads back has no end.
+const DEEPEST: usize = 1000;
 /// Questions at the same time.
 const MANY: usize = 8;
 /// Nobody waits longer for a proof of the password than it takes to look into this many folders and files.
@@ -45,6 +47,8 @@ pub struct Crypt {
     way: Way,
     password: Zeroizing<String>,
     second: Zeroizing<String>,
+    /// If it is known already, nobody needs the passwords.
+    key: Zeroizing<String>,
     opened: tokio::sync::Mutex<Option<Arc<Open>>>,
     /// Whether something was there that only this password opens.
     proven: AtomicBool,
@@ -143,6 +147,7 @@ impl Crypt {
             way: Way::of(target)?,
             password: Zeroizing::new(secrets.get(VAULT).to_owned()),
             second: Zeroizing::new(secrets.get(VAULT_SALT).to_owned()),
+            key: Zeroizing::new(secrets.get(VAULT_KEY).to_owned()),
             opened: tokio::sync::Mutex::default(),
             proven: AtomicBool::new(false),
         })
@@ -240,6 +245,10 @@ impl Crypt {
         .boxed()
     }
 
+    pub fn removable<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
+        async move { self.inner.removable(&self.opened().await?.names.path(folder, true)).await }.boxed()
+    }
+
     pub fn delete_folder<'a>(&'a self, folder: &'a str) -> BoxFuture<'a, Result<()>> {
         self.remove_folder(folder).boxed()
     }
@@ -280,14 +289,22 @@ impl Crypt {
         if let Some(open) = &*opened {
             return Ok(open.clone());
         }
-        if self.password.is_empty() {
+        let key = if !self.key.is_empty() {
+            Key::read(&self.key)?
+        } else if self.password.is_empty() {
             return Err(Error::Password);
-        }
-        let (password, second) = (self.password.clone(), self.second.clone());
-        let key = apart(move || Key::stretch(&password, &second)).await?;
+        } else {
+            let (password, second) = (self.password.clone(), self.second.clone());
+            apart(move || Key::stretch(&password, &second)).await?
+        };
         let open = Arc::new(Open { names: Names::new(&key, self.way.clone()), key });
         *opened = Some(open.clone());
         Ok(open)
+    }
+
+    /// What [`VAULT_KEY`] is for.
+    pub async fn key(&self) -> Result<String> {
+        Ok(self.opened().await?.key.written())
     }
 
     /// Nothing is written and nothing is called absent with a password that is known to be wrong. As long as there is
@@ -464,7 +481,12 @@ impl Crypt {
         }
         let top = open.names.path(folder, true);
         let mut folders = vec![top.clone()];
+        let mut deep = 0;
         while !folders.is_empty() {
+            deep += 1;
+            if deep > DEEPEST || folders.len() > MOST {
+                return Err(Error::Refused("the folders in it have no end".to_owned()));
+            }
             let asks = folders.iter().map(|folder| self.inner.list(folder));
             let answers: Vec<_> = stream::iter(asks.collect::<Vec<_>>()).buffered(MANY).collect().await;
             let mut next = Vec::new();

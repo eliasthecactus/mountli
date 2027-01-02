@@ -91,11 +91,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - shell: bash
+        env: { MSYS: "winsymlinks:nativestrict" }
+        run: |
+          mkdir -p /c/share
+          sh crates/storage/tests/servers/links.sh /c/share "Windows" "Windows, always encrypted"
       - shell: pwsh
         run: |
+          # The other kind of link that Windows has, which needs no special rights.
+          foreach ($name in 'Windows', 'Windows with the app', 'Windows, always encrypted', 'Windows, always encrypted with the app') {
+            $top = "C:\share\Links of $name"
+            New-Item -ItemType Junction "$top\Link of another kind" -Target "$top\Other"
+            New-Item -ItemType Directory "$top\To a folder in another way"
+            Set-Content "$top\To a folder in another way\Own.txt" -NoNewline -Value "mine.`n"
+            New-Item -ItemType Junction "$top\To a folder in another way\Inside" -Target "$top\Other"
+          }
           New-LocalUser anna -Password (ConvertTo-SecureString 'Public-password-1' -AsPlainText -Force)
-          New-Item -ItemType Directory C:\share
-          icacls C:\share /grant 'anna:(OI)(CI)F'
+          icacls C:\share /grant 'anna:(OI)(CI)F' /T /Q
           New-SmbShare -Name files -Path C:\share -FullAccess anna
           $options = @{ host = '127.0.0.1'; user = 'anna'; share = 'files' }
           $plain = @{ name = 'Windows'; provider = 'smb'; options = $options; secrets = @{ password = 'Public-password-1' } }
@@ -104,7 +116,7 @@ jobs:
           $always.options = $options + @{ encryption = 'always' }
           ConvertTo-Json @($plain, $always) -Depth 4 | Set-Content servers.json
           $env:MOUNTLI_TEST_SERVERS = "$PWD\servers.json"
-          cargo test -p mountli-storage --test servers --locked -- --ignored --nocapture
+          cargo test --no-fail-fast -p mountli-storage -p mountli-files --test servers --locked -- --ignored --nocapture
 
   # Encrypted folders, in turns with the official library of Cryptomator and with rclone.
   vault:

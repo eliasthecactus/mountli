@@ -20,7 +20,10 @@ use russh_sftp::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::{Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside};
+use crate::{
+    Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside,
+    too_many,
+};
 
 /// Every server answers questions of this size completely.
 const PIECE: u64 = 32 * 1024;
@@ -406,6 +409,7 @@ impl Connection {
         let mut found = Vec::new();
         let result = loop {
             match self.session.readdir(handle.clone()).await {
+                Ok(_) if found.len() > MOST => break Err(too_many()),
                 Ok(names) => found.extend(names.files.into_iter().map(|file| (file.filename.to_string(), file.attrs))),
                 Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => break Ok(()),
                 Err(error) => break Err(error.into()),
@@ -416,12 +420,35 @@ impl Connection {
         result.map(|()| found)
     }
 
+    /// The way to it without any links.
+    async fn real(&self, path: &str) -> Option<String> {
+        self.session.realpath(path).await.ok()?.files.into_iter().next().map(|found| found.filename.to_string())
+    }
+
+    /// Whether this link leads back to one of the folders on the way to it, or above them. Then there would be folders
+    /// without end.
+    async fn turns_back(&self, folder: &str, link: &str) -> bool {
+        let Some(target) = self.real(link).await else { return false };
+        let target = format!("{}/", target.trim_end_matches('/'));
+        let mut way = Some(folder.trim_end_matches('/'));
+        while let Some(folder) = way {
+            let real = self.real(if folder.is_empty() { "/" } else { folder }).await;
+            if real.is_some_and(|real| format!("{}/", real.trim_end_matches('/')).starts_with(&target)) {
+                return true;
+            }
+            way = folder.rsplit_once('/').map(|(above, _)| above);
+        }
+        false
+    }
+
     async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
         let found = stream::iter(self.entries(folder).await?).map(|(name, about)| async move {
             if !about.file_type().is_symlink() {
                 return Ok(Some((name, about)));
             }
-            match self.session.stat(format!("{}/{name}", folder.trim_end_matches('/'))).await.map_err(Error::from) {
+            let link = format!("{}/{name}", folder.trim_end_matches('/'));
+            match self.session.stat(link.as_str()).await.map_err(Error::from) {
+                Ok(behind) if behind.attrs.file_type().is_dir() && self.turns_back(folder, &link).await => Ok(None),
                 Ok(behind) => Ok(Some((name, behind.attrs))),
                 Err(error @ Error::Unreachable(_)) => Err(error),
                 // The link leads nowhere.
@@ -530,6 +557,11 @@ impl Connection {
         while let Some((folder, empty)) = waiting.pop() {
             if empty {
                 self.session.rmdir(folder).await?;
+                continue;
+            }
+            // Only the sign of a link goes, and never what it points to. Somebody can have put it there just now.
+            if self.session.lstat(folder.as_str()).await?.attrs.file_type().is_symlink() {
+                self.session.remove(folder).await?;
                 continue;
             }
             waiting.push((folder.clone(), true));

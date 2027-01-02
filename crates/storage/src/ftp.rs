@@ -23,9 +23,13 @@ use tokio::{
 };
 use tokio_rustls::{TlsConnector, rustls::ClientConfig};
 
-use crate::{Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Target, beside};
+use crate::{
+    Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Target, beside, too_many,
+};
 
 const PIECE: usize = 64 * 1024;
+/// Every link in a list costs two more questions, and a folder can have thousands.
+const LINKS: usize = 1_000;
 /// Every transfer needs a connection of its own, and many servers allow only a few.
 const CONNECTIONS: usize = 4;
 /// A server ends a connection that is not used, often after a minute or more.
@@ -296,6 +300,18 @@ impl Ftp {
                 soon(borrowed.connection.stream.rmdir(folder)).await?;
                 continue;
             }
+            // Some servers show a link as the folder that it leads to. As a file, only the link goes, and on Windows as
+            // an empty folder. Every real folder refuses the first, and the second as long as something is in it.
+            let gone = match soon(borrowed.connection.stream.rm(&folder)).await {
+                Err(Error::Unreachable(why)) => return Err(Error::Unreachable(why)),
+                Err(_) => soon(borrowed.connection.stream.rmdir(&folder)).await,
+                gone => gone,
+            };
+            match gone {
+                Ok(()) => continue,
+                Err(error @ Error::Unreachable(_)) => return Err(error),
+                Err(_) => {}
+            }
             waiting.push((folder.clone(), true));
             for entry in borrowed.connection.list(&folder).await? {
                 let path = format!("{folder}/{}", entry.name);
@@ -344,41 +360,45 @@ impl Connection {
     }
 
     async fn list(&mut self, folder: &str) -> Result<Vec<Entry>> {
-        match self.list_once(folder).await {
-            Err(error) => Err(self.sure(folder, true, error).await),
+        match self.list_once(folder, true).await {
+            Err(error) => self.sure(folder, true, error).await.map(|_| Vec::new()),
             entries => entries,
         }
     }
 
     async fn look(&mut self, path: &str, folder: bool) -> Result<Entry> {
         match self.look_once(path, folder).await {
-            Err(error) => Err(self.sure(path, folder, error).await),
+            Err(error) => self.sure(path, folder, error).await,
             entry => entry,
         }
     }
 
     /// Finds out whether something was refused because it is not there, from the folder that it should be in. A folder
-    /// with this name is not the file that somebody asked for.
-    async fn sure(&mut self, path: &str, folder: bool, error: Error) -> Error {
+    /// with this name is not the file that somebody asked for. About a link to a folder, some servers say nothing more
+    /// than what is in the list.
+    async fn sure(&mut self, path: &str, folder: bool, error: Error) -> Result<Entry> {
         let mut at = path;
         while let (Error::Refused(_), Some((parent, name))) = (&error, at.rsplit_once('/')) {
-            match self.list_once(if parent.is_empty() { "/" } else { parent }).await {
+            match self.list_once(if parent.is_empty() { "/" } else { parent }, false).await {
                 Ok(entries) => {
-                    let found = entries.iter().find(|entry| entry.name == name);
-                    let other = |entry: &Entry| at == path && !folder && entry.folder;
-                    return if found.is_none_or(other) { Error::Absent } else { error };
+                    let found = entries.into_iter().find(|entry| entry.name == name);
+                    return match found {
+                        Some(entry) if at == path && !folder && !entry.folder => Ok(entry),
+                        Some(_) if at != path || folder => Err(error),
+                        _ => Err(Error::Absent),
+                    };
                 }
                 Err(Error::Refused(_)) => at = parent,
-                Err(other) => return other,
+                Err(other) => return Err(other),
             }
         }
-        error
+        Err(error)
     }
 
-    async fn list_once(&mut self, folder: &str) -> Result<Vec<Entry>> {
+    async fn list_once(&mut self, folder: &str, follow: bool) -> Result<Vec<Entry>> {
         if self.exact() {
             let lines = soon(self.stream.mlsd(Some(folder))).await?;
-            return Ok(lines.iter().filter_map(|line| facts(line)).collect());
+            return if lines.len() > MOST { Err(too_many()) } else { Ok(all_facts(&lines)) };
         }
         // Without going there first, a folder that does not exist looks like an empty one. It also avoids the many
         // ways in which servers understand spaces in this command.
@@ -388,23 +408,39 @@ impl Connection {
         if lines.is_empty() {
             lines = soon(self.stream.list(None)).await?;
         }
+        if lines.len() > MOST {
+            return Err(too_many());
+        }
         let parse = |line: &String| ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line)).ok();
-        let found = lines.iter().filter_map(parse);
-        let found = found.filter(|file| file.name() != "." && file.name() != "..");
-        Ok(found
-            .map(|file| {
-                let (folder, size) = (file.is_directory(), file.size() as u64);
-                // The time is only exact to the minute, and for older files to the day.
-                let day = digits(file.modified())[..8].to_owned();
-                Entry {
-                    name: file.name().to_owned(),
-                    folder,
-                    size: if folder { 0 } else { size },
-                    modified: Some(file.modified()),
-                    mark: (!folder).then(|| Mark::digits(size, &day)),
+        let found: Vec<_> = lines.iter().filter_map(parse).filter(|file| possible(file.name())).collect();
+        let (mut entries, mut links) = (Vec::with_capacity(found.len()), 0);
+        for file in found {
+            let (is_folder, size) = (file.is_directory(), file.size() as u64);
+            // The time is only exact to the minute, and for older files to the day.
+            let day = digits(file.modified())[..8].to_owned();
+            let mut entry = Entry {
+                name: file.name().to_owned(),
+                folder: is_folder,
+                size: if is_folder { 0 } else { size },
+                modified: Some(file.modified()),
+                mark: (!is_folder).then(|| Mark::digits(size, &day)),
+            };
+            // The list has the size and the time of the link, and every other answer those of the file behind it. For a
+            // link to a folder there is no other answer, see `look`.
+            if follow && file.is_symlink() {
+                links += 1;
+                if links <= LINKS {
+                    let path = format!("{}/{}", folder.trim_end_matches('/'), entry.name);
+                    match self.look_once(&path, false).await {
+                        Ok(there) => entry = there,
+                        Err(error @ Error::Unreachable(_)) => return Err(error),
+                        Err(_) => {}
+                    }
                 }
-            })
-            .collect())
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
     }
 
     async fn look_once(&mut self, path: &str, folder: bool) -> Result<Entry> {
@@ -464,6 +500,15 @@ impl Connection {
         let _ = soon(self.stream.rm(&old)).await;
         Ok(())
     }
+}
+
+/// Whether it is the name of something in this folder, and not a way out of it.
+fn possible(name: &str) -> bool {
+    !["", ".", ".."].contains(&name) && !name.contains('/')
+}
+
+fn all_facts(lines: &[String]) -> Vec<Entry> {
+    lines.iter().filter_map(|line| facts(line)).filter(|entry| possible(&entry.name)).collect()
 }
 
 /// One line of the newer commands: `type=file;size=5;modify=20270101093000; Name of the file`.
@@ -544,5 +589,10 @@ mod tests {
         assert!(facts("type=dir;modify=20270101093000; Notes").unwrap().folder);
         assert_eq!(facts("type=cdir;modify=20270101093000; ."), None);
         assert_eq!(facts("nonsense"), None);
+        // A name of a file with a new line in it looks like this, and it would lead out of the folder.
+        let lines =
+            ["type=dir; ..", "type=dir; .", "type=dir; ", "type=file;size=1; ../a", "type=dir; /a", "type=dir; a"];
+        let found = all_facts(&lines.map(str::to_owned));
+        assert_eq!(found.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["a"]);
     }
 }

@@ -10,7 +10,7 @@ use http::StatusCode;
 use quick_xml::{Reader, events::Event};
 use sha1::{Digest, Sha1};
 
-use crate::{Entry, Error, Mark, Result, http as way, properties::Properties};
+use crate::{Entry, Error, Mark, Result, http as way, moment, properties::Properties};
 
 const WANTED: &str =
     "<d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getetag/><nc:upload_time/><oc:checksums/>";
@@ -72,7 +72,7 @@ impl About {
             let about = (self.size, self.modified, &self.uploaded, &self.sums);
             Sha1::digest(format!("{about:?}"))[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>()
         });
-        let modified = self.modified.map(|seconds| UNIX_EPOCH + Duration::from_secs(seconds));
+        let modified = self.modified.and_then(moment);
         let mark = match content {
             Some(content) => Mark::server(&self.mark).map(|mark| mark.with_content(&content)),
             None => Mark::server(&self.mark),

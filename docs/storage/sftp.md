@@ -35,7 +35,7 @@ If a transfer is interrupted, a `.mountli-` file can stay behind. Mountli never 
 
 ## What to know
 
-- **Links** are shown as what they lead to. A link that leads nowhere is left out.
+- **Links** are shown as what they lead to. A link that leads nowhere is left out, and so is one that leads back to a folder around it. If you delete a link, only the link goes, and what it leads to stays.
 - **Changes** are recognised by size and time. A program on the server that changes a file without changing either of them stays unnoticed.
 
 ## On the command line

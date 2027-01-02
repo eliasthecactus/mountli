@@ -68,7 +68,7 @@ fn cookie(answer: &Response) -> String {
 }
 
 fn inside(app: &App) -> String {
-    format!("{}={}", app.cookie, app.sessions.begin("Test".to_owned()).unwrap())
+    format!("{}={}", app.cookie, app.sessions.begin("Test".to_owned(), None).unwrap().unwrap())
 }
 
 #[tokio::test]
@@ -507,8 +507,11 @@ async fn a_certificate_of_its_own_encrypts_everything() {
     let (port, (stop, stopped)) = (server.port, tokio::sync::oneshot::channel::<()>());
     let running = tokio::spawn(server.run(async { drop(stopped.await) }));
 
-    // Somebody who never says hello does not keep the others waiting.
-    let _silent = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    // Somebody who never says hello does not keep the others waiting, and has not every place either.
+    let mut silent = Vec::new();
+    for _ in 1..door::FROM_ONE {
+        silent.push(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
     let mut trusted = RootCertStore::empty();
     trusted.add(made.cert.der().clone()).unwrap();
     let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
@@ -533,4 +536,56 @@ async fn a_certificate_of_its_own_encrypts_everything() {
     assert!(!answer.starts_with(b"HTTP"), "without encryption, there is no answer");
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(8), running).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_computer_does_not_take_every_place() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let server = Server::bind(Arc::new(Engine::with_examples().unwrap()), Options::local(0)).await.unwrap();
+    let (port, (stop, stopped)) = (server.port, tokio::sync::oneshot::channel::<()>());
+    let running = tokio::spawn(server.run(async { drop(stopped.await) }));
+    let knock = async || tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let ask = async |stream: &mut tokio::net::TcpStream| {
+        let ask = "GET /api/session HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        let mut answer = Vec::new();
+        let _ = stream.write_all(ask.as_bytes()).await;
+        let _ = stream.read_to_end(&mut answer).await;
+        answer.starts_with(b"HTTP/1.1 200")
+    };
+    let mut silent = Vec::new();
+    for _ in 0..door::FROM_ONE {
+        silent.push(knock().await);
+    }
+    assert!(!ask(&mut knock().await).await, "there is no place left for this address");
+    assert!(ask(&mut silent[0]).await, "whoever is in stays in");
+    // The place is free as soon as somebody leaves.
+    silent.truncate(door::FROM_ONE / 2);
+    for _ in 0..100 {
+        if ask(&mut knock().await).await {
+            stop.send(()).unwrap();
+            drop(silent);
+            return tokio::time::timeout(Duration::from_secs(8), running).await.unwrap().unwrap().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the places stay taken");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_takes_all_day_for_a_password() {
+    let app = examples(Options::local(0));
+    let never = Body::from_stream(futures_util::stream::pending::<io::Result<Bytes>>());
+    let answer = send(&app, request(Method::POST, "/api/session", None, never)).await;
+    assert_eq!(answer.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
+#[tokio::test]
+async fn only_an_address_of_its_own_stays_with_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let about = async |app: &App, ask| send(app, ask).await.headers().get("strict-transport-security").cloned();
+    let app = examples(public(dir.path()));
+    let ask = || request(Method::GET, "/api/session", None, "");
+    assert!(about(&app, outside(ask(), "192.0.2.1")).await.is_some());
+    assert!(about(&examples(Options::local(0)), ask()).await.is_none());
 }

@@ -233,8 +233,9 @@ async function encrypted(values: Values, all: Map<string, Values>): Promise<Answ
   if (values.no_data_encryption && !isOff(values.no_data_encryption)) {
     return "Only the names in it are encrypted, and Mountli opens no such folder.";
   }
-  if (!["standard", "off"].includes(names)) return "Mountli cannot read names that are only obfuscated.";
-  if (!["base32", "base64"].includes(encoding)) return `Mountli cannot read names that are written in ${encoding}.`;
+  if (!["standard", "obfuscate", "off"].includes(names)) return "Mountli does not know how its names are encrypted.";
+  if (names === "standard" && !["base32", "base64"].includes(encoding))
+    return `Mountli cannot read names that are written in ${encoding}.`;
 
   const [, name = "", path = ""] = /^([^,:/\\]+):(.*)$/.exec(values.remote ?? "") ?? [];
   const around = all.get(name);
@@ -245,9 +246,9 @@ async function encrypted(values: Values, all: Map<string, Values>): Promise<Answ
     vault: "rclone",
     vaultPassword: await reveal(values.password ?? ""),
     vaultSalt: await reveal(values.password2 ?? ""),
-    vaultNames: names === "off" ? "off" : "",
+    vaultNames: names === "standard" ? "" : names,
     vaultFolders: names !== "off" && isOff(values.directory_name_encryption) ? "off" : "",
-    vaultEncoding: names !== "off" && encoding !== "base32" ? encoding : "",
+    vaultEncoding: names === "standard" && encoding !== "base32" ? encoding : "",
     vaultSuffix: names === "off" ? (values.suffix ?? "") : "",
   };
   const inside = below(found, path);

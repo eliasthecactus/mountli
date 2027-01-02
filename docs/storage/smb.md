@@ -2,7 +2,7 @@
 
 <Status is="works" />
 
-Almost every NAS and every Windows computer can share folders in this way. Windows calls it a network drive, and a Mac finds it under **Connect to Server**. Nothing has to be installed on the server. The tests run against Samba, which is in most NAS devices, and against Windows itself.
+Almost every NAS and every Windows computer can share folders in this way. Windows calls it a network drive, and a Mac finds it under **Connect to Server**. Nothing has to be installed on the server. The tests run against Samba, which is in most NAS devices, and against Windows itself. They were also tried once with the file sharing of macOS 15. A Mac does not say when somebody else changes something, so Mountli notices it a little later.
 
 If your NAS offers Nextcloud or WebDAV as well, compare the two: [what is better for what](#smb-or-webdav).
 
@@ -38,8 +38,11 @@ If somebody has the file open for reading, such as a film, they can go on. If a 
 
 ## What to know
 
-- **Changes** are recognised by size and time.
+- **Changes** are recognised by size and time. If the folder of your location is itself a link on the server, Samba 4.19 does not tell Mountli what others change there. Mountli then finds it the next time that it looks by itself.
 - **Files that Windows protects**, such as the recycle bin of a disk, are left out.
+- **Links on the server** look like ordinary files and folders, as Samba does not always say that they are links. Before Mountli moves or deletes something, it finds out whether the server means a link, and then only the link moves or goes, and not what it leads to. With Samba before 4.22, which many a NAS has, the server itself cannot do this for most links. Then Mountli says so and changes nothing, and the link has to be changed on the server.
+- **Windows** shows what a junction leads to. It expects every computer to follow a symbolic link by itself, which Mountli does not do, so those are not shown.
+- **A link that leads nowhere** is not shown by Samba at all. A folder with one in it loses everything else when you delete it, and then stays, and Mountli says that something is in it that the server does not show.
 - **Names** with signs that Windows does not allow, such as `?` or `:`, are stored in the same way as by a Mac. Both show them correctly.
 - **Folders that lead to another server** (DFS) work if your location begins there. Mountli does not follow such a folder in the middle, because it would have to show your password to a server that you have not named.
 - **Without a password**, leave the user name empty. That works for folders that are open to everybody.

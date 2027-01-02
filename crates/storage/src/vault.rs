@@ -28,7 +28,8 @@ use self::{
     names::{NORMAL, Names, SHORT},
 };
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Source, Space, Storage, Version, Watch, away,
+    Entry, Error, Expect, Guard, Mark, Pieces, Progress, REST, Result, Secrets, Source, Space, Storage, VAULT,
+    VAULT_KEY, Version, Watch, away,
     sealed::{Contents, Format, Shape, apart, random, split},
 };
 
@@ -59,6 +60,8 @@ const SHORTEST_PASSWORD: usize = 8;
 pub struct Vault {
     inner: Storage,
     password: Zeroizing<String>,
+    /// If it is known already, nobody needs the password.
+    key: Zeroizing<String>,
     opened: tokio::sync::Mutex<Opened>,
     /// Folders by their plain path.
     folders: Mutex<HashMap<String, Known>>,
@@ -263,11 +266,12 @@ impl std::fmt::Debug for Vault {
 
 /// What the storage above asks for. The storage below is of the same type, so the compiler needs an end somewhere.
 impl Vault {
-    pub fn new(inner: Storage, password: &str) -> Self {
+    pub fn new(inner: Storage, secrets: &Secrets) -> Self {
         Self {
             contents: Contents::new(inner.clone()),
             inner,
-            password: Zeroizing::new(password.to_owned()),
+            password: Zeroizing::new(secrets.get(VAULT).to_owned()),
+            key: Zeroizing::new(secrets.get(VAULT_KEY).to_owned()),
             opened: tokio::sync::Mutex::new(Opened::Not),
             folders: Mutex::default(),
             names: Mutex::default(),
@@ -360,6 +364,11 @@ impl Vault {
 
 /// Opening and creating.
 impl Vault {
+    /// What [`VAULT_KEY`] is for.
+    pub async fn key(&self) -> Result<String> {
+        Ok(self.opened().await?.key.written())
+    }
+
     async fn opened(&self) -> Result<Arc<Open>> {
         let mut opened = self.opened.lock().await;
         match &*opened {
@@ -381,6 +390,15 @@ impl Vault {
             token => token?,
         };
         keys::needs_only_a_password(&token)?;
+        if !self.key.is_empty() {
+            let key = Key::read(&self.key)?;
+            // Somebody has made a new vault in this place.
+            if !key.signed(&token)? {
+                return Err(Error::Password);
+            }
+            let config = key.config(&token)?;
+            return Ok(Open { names: Names::new(&key), key, config });
+        }
         if self.password.is_empty() {
             return Err(Error::Password);
         }

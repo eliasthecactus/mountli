@@ -8,6 +8,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/test-servers"
 names=(mountli-test-classic mountli-test-rustfs mountli-test-seaweed mountli-test-azure mountli-test-gcs mountli-test-nextcloud)
+# Versions of Alpine with another Samba than the one of Ubuntu.
+read -ra alpines <<<"${MOUNTLI_TEST_ALPINE:-3.21 3.23}"
+for version in "${alpines[@]}"; do names+=("mountli-test-samba-$version"); done
 stop() { docker rm --force --volumes "${names[@]}" >/dev/null 2>&1 || true; }
 if [ "${1:-}" = stop ]; then stop; exit; fi
 
@@ -24,7 +27,8 @@ stop
 mkdir -p "$work"
 [ -f "$work/key" ] || ssh-keygen -q -t ed25519 -N 'a phrase' -C test -f "$work/key"
 docker build --quiet --tag mountli-test-classic servers >/dev/null
-docker run --detach --name mountli-test-classic -p 127.0.0.1:8721-8725:8721-8725 -p 127.0.0.1:8740-8759:8740-8759 -p 127.0.0.1:21100-21499:21100-21499 \
+# An FTP server needs a port for every list and every file, and the system keeps each of them for a minute.
+docker run --detach --name mountli-test-classic --sysctl net.ipv4.tcp_max_tw_buckets=50 -p 127.0.0.1:8721-8725:8721-8725 -p 127.0.0.1:8740-8759:8740-8759 -p 127.0.0.1:21100-21499:21100-21499 \
   mountli-test-classic >/dev/null
 docker cp "$work/key.pub" mountli-test-classic:/home/anna/.ssh/authorized_keys >/dev/null 2>&1
 docker exec mountli-test-classic chown anna /home/anna/.ssh/authorized_keys
@@ -47,9 +51,25 @@ servers='
    "secrets": {"password": "public"}},
   {"name": "Samba", "provider": "smb",
    "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files"}, "secrets": {"password": "public"}},
+  {"name": "Samba behind a link", "provider": "smb",
+   "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files", "folder": "Behind a link"},
+   "secrets": {"password": "public"}},
   {"name": "Samba, always encrypted", "provider": "smb",
    "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files", "encryption": "always"},
    "secrets": {"password": "public"}}'
+
+port=8725
+for version in "${alpines[@]}"; do
+  port=$((port + 1))
+  docker build --quiet --tag "mountli-test-samba-$version" --build-arg "ALPINE=$version" --file servers/samba.Dockerfile servers >/dev/null
+  docker run --detach --name "mountli-test-samba-$version" -e "ALPINE=$version" --tmpfs "/srv/smb/Disk one" --tmpfs "/srv/smb/Disk two" -p "127.0.0.1:$port:8725" "mountli-test-samba-$version" >/dev/null
+  servers+=',
+  {"name": "Samba of Alpine '"$version"'", "provider": "smb",
+   "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files"}, "secrets": {"password": "public"}},
+  {"name": "Samba of Alpine '"$version"' behind a link", "provider": "smb",
+   "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files", "folder": "Behind a link"},
+   "secrets": {"password": "public"}}'
+done
 
 if [ "${1:-}" = all ]; then
   docker run --detach --name mountli-test-rustfs -p 127.0.0.1:8731:9000 \

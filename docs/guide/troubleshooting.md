@@ -33,6 +33,13 @@ Mac and iPhone ask you first, and until then they do not start Mountli:
 - **Mac:** open **System Settings**, **General**, **Login Items & Extensions**, press the **ⓘ** next to **Mountli**, and switch **File Provider** on. The switch is only there once Mountli has a location.
 - **iPhone, iPad:** open **Files**, tap **Browse**, tap the location, and choose **Turn On**.
 
+## “Operation timed out” on a Mac
+
+A program says this about a file when the system could not fetch it. There are two usual reasons:
+
+- **The disk is full.** macOS has no other words for this in such a folder. A film needs as much free space as it is long.
+- **The server does not answer.** Mountli then says so in its window.
+
 ## Something does not go to the server
 
 Open the location in Mountli. It says what it is waiting for:

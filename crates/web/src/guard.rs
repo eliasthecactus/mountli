@@ -44,6 +44,12 @@ impl Site {
         Ok(Self::Public { origin: format!("https://{host}").into(), host: host.into() })
     }
 
+    /// With a port in the address, something else probably answers under the same name, and possibly without HTTPS. The
+    /// rule for HTTPS would count for that as well.
+    fn has_a_name_of_its_own(&self) -> bool {
+        matches!(self, Self::Public { host, .. } if !host.trim_end_matches(|sign: char| sign.is_ascii_digit()).ends_with(':'))
+    }
+
     fn allows(&self, headers: &HeaderMap) -> bool {
         let text = |name| headers.get(name).map(|value| value.to_str().unwrap_or("?"));
         let (origin, host) = (text(header::ORIGIN), text(header::HOST));
@@ -72,6 +78,10 @@ pub async fn protect(State(site): State<Site>, request: Request, next: Next) -> 
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    if site.has_a_name_of_its_own() {
+        // From now on, the browser never tries it without encryption, where somebody in between could answer.
+        headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+    }
     answer
 }
 
@@ -121,6 +131,16 @@ mod tests {
             "nas.local:8443",
             Some("https://nas.local:8443")
         ));
+        for (address, alone) in [
+            ("https://files.example.ch", true),
+            ("https://files.example.ch:443", true),
+            ("https://nas.local:8443", false),
+            ("https://[2001:db8::1]", true),
+            ("https://[2001:db8::1]:8443", false),
+        ] {
+            assert_eq!(Site::public(address).unwrap().has_a_name_of_its_own(), alone, "{address}");
+        }
+        assert!(!Site::Local.has_a_name_of_its_own());
         for wrong in
             ["http://files.example.ch", "files.example.ch", "https://", "https://a/b", "https://a@b", "https://:1"]
         {

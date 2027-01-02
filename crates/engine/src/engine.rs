@@ -7,8 +7,8 @@ use std::{
 
 use mountli_files::{Answer, Choice, Files, Never, Wish};
 use mountli_storage::{
-    Access, CRYPTOMATOR, Provider, RCLONE, Secrets, Speed, Storage, Target, VAULT, VAULT_OPTIONS, VAULT_SALT,
-    oauth::Keeper,
+    Access, CRYPTOMATOR, Provider, RCLONE, Secrets, Speed, Storage, Target, VAULT, VAULT_KEY, VAULT_OPTIONS,
+    VAULT_SALT, oauth::Keeper,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -143,7 +143,7 @@ impl Engine {
 
     /// Starts a location, or starts it again with what is new about it.
     fn run(&self, saved: &Saved) -> Result<()> {
-        let login = self.login(&saved.id, saved.target.provider);
+        let login = self.login(&saved.id, saved.target.provider).and_then(|login| self.with_key(saved, login));
         let mut state = lock(&self.state);
         if let Some(old) = state.running.remove(&saved.id) {
             old.end()?;
@@ -151,6 +151,28 @@ impl Engine {
         let running = Running::start(&self.data, saved, login, &*self.system, self.runtime()?.handle());
         state.running.insert(saved.id.clone(), running);
         Ok(())
+    }
+
+    /// For a system with little memory, this opens an encrypted folder once, and keeps its key next to the password.
+    fn with_key(&self, saved: &Saved, (mut secrets, access): (Secrets, Access)) -> Result<(Secrets, Access)> {
+        let open = [VAULT, VAULT_KEY].iter().all(|name| secrets.get(name).is_empty());
+        if !self.system.has_little_memory() || (open && saved.target.get(VAULT).is_empty()) {
+            return Ok((secrets, access));
+        }
+        if secrets.get(VAULT_KEY).is_empty() {
+            let key = self.runtime()?.block_on(async {
+                let storage = Storage::with(&saved.target, &secrets, &access)?;
+                let late = |_| mountli_storage::Error::Unreachable("it does not answer".to_owned());
+                tokio::time::timeout(PATIENCE, storage.vault_key()).await.map_err(late)?
+            })?;
+            let mut vault = lock(&self.vault);
+            // The login may have changed in the meantime.
+            secrets = vault.get(&saved.id)?;
+            secrets.0.extend(key.map(|key| (VAULT_KEY.to_owned(), key)));
+            vault.set(&saved.id, Some(secrets.clone()))?;
+        }
+        secrets.0.retain(|name, _| ![VAULT, VAULT_SALT].contains(&name.as_str()));
+        Ok((secrets, access))
     }
 
     /// Takes all folders away. What is not on the server yet stays on this device and is sent after the next start.
@@ -431,7 +453,8 @@ impl Engine {
         if let Some(mut old) = old {
             let mut known = lock(&self.vault).get(&old.id)?;
             old.target.take_login(&mut known);
-            let [stored, second] = [VAULT, VAULT_SALT].map(|name| known.0.remove(name));
+            let [stored, second, key] = [VAULT, VAULT_SALT, VAULT_KEY].map(|name| known.0.remove(name));
+            let unchanged = passwords.iter().all(Option::is_none);
             if target.may_use_login_of(&old.target) {
                 // Both belong together. Whoever types the first one again also says whether there is a second one.
                 if passwords[0].is_none() {
@@ -443,6 +466,10 @@ impl Engine {
                             old.target.options.get_key_value(name).map(|(name, value)| (name.clone(), value.clone())),
                         );
                     }
+                }
+                // It belongs to this folder and to these passwords.
+                if unchanged && target.same_files(&old.target) {
+                    secrets.0.extend(key.map(|key| (VAULT_KEY.to_owned(), key)));
                 }
                 if form.login.is_none() {
                     for (name, value) in known.0 {
@@ -526,6 +553,8 @@ impl Engine {
                 .zip(written)
                 .map(|(saved, mut login)| {
                     login.0.extend(vault.get(&saved.id)?.0);
+                    // Every device gets it from the password.
+                    login.0.remove(VAULT_KEY);
                     Ok(login)
                 })
                 .collect();
@@ -1132,6 +1161,75 @@ mod tests {
         let mut form = form(server);
         form["secrets"]["vault"] = json!(password);
         form
+    }
+
+    /// Hands every location over to somebody with little memory, who notes the secrets and never takes one.
+    #[derive(Clone, Default)]
+    struct Small(Arc<Mutex<Vec<Secrets>>>);
+
+    impl System for Small {
+        fn has_little_memory(&self) -> bool {
+            true
+        }
+
+        fn hand_over(
+            &self,
+            order: crate::system::Order<'_>,
+        ) -> Option<std::result::Result<crate::system::HandedOver, String>> {
+            self.0.lock().unwrap().push(order.secrets.clone());
+            Some(Err("it takes nothing".to_owned()))
+        }
+
+        fn show(
+            &self,
+            _: crate::system::Setup<'_>,
+            _: &tokio::runtime::Handle,
+        ) -> std::result::Result<Box<dyn crate::system::Shown>, String> {
+            Ok(Box::new(Nothing))
+        }
+    }
+
+    #[test]
+    fn somebody_with_little_memory_gets_the_key_and_never_the_password() {
+        let password = mountli_testserver::password();
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let small = Small::default();
+        let safe = || Box::new(KeyFile(dir.path().join("vault.key")));
+        let engine = Engine::open(dir.path(), Box::new(small.clone()), safe()).unwrap();
+        let mut form = secret_form(&server, &password);
+        engine.call("vault.create", json!({ "form": form })).unwrap();
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let last = || small.0.lock().unwrap().last().cloned().unwrap();
+        let key = last().get(VAULT_KEY).to_owned();
+        assert!(!key.is_empty() && !added.to_string().contains(&key));
+        assert_eq!((last().get("password"), last().get(VAULT)), ("secret", ""));
+
+        // It stays as long as nobody changes what it belongs to, also without a network.
+        (form["secrets"], form["name"]) = (json!({}), json!("Secret"));
+        server.control.fall_silent();
+        engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        drop(engine);
+        let engine = Engine::open(dir.path(), Box::new(small.clone()), safe()).unwrap();
+        engine.start().unwrap();
+        assert_eq!(small.0.lock().unwrap().len(), 3);
+        assert_eq!(last().get(VAULT_KEY), key);
+        assert_eq!(engine.login(&id, Provider::WebDav).unwrap().0.get(VAULT), password);
+        server.control.come_back();
+
+        // In another folder, there is another vault.
+        form["options"]["folder"] = json!("Other");
+        form["secrets"] = json!({ "vault": password });
+        form["secrets"]["password"] = json!("secret");
+        engine.call("vault.create", json!({ "form": form })).unwrap();
+        engine.call("location.add", json!({ "form": form })).unwrap();
+        let other = last().get(VAULT_KEY).to_owned();
+        assert!(!other.is_empty() && other != key);
+
+        // A file with the locations is for other devices, which find it out by themselves.
+        let text = engine.call("locations.export", json!({ "password": "correct horse" })).unwrap();
+        let read = moving::read(text.as_str().unwrap(), Some("correct horse")).unwrap();
+        assert_eq!((read[0].1.get(VAULT), read[0].1.get(VAULT_KEY)), (password.as_str(), ""));
     }
 
     #[test]

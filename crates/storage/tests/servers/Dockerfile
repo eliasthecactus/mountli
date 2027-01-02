@@ -16,6 +16,6 @@ RUN useradd --create-home --shell /bin/bash anna && echo 'anna:public' | chpassw
  && printf 'Listen 8724\n' > /etc/apache2/ports.conf
 COPY apache.conf /etc/apache2/sites-enabled/000-default.conf
 COPY smb.conf /etc/samba/smb.conf
-COPY vsftpd.conf proftpd.conf start.sh /etc/mountli/
-RUN chmod +x /etc/mountli/start.sh
+COPY vsftpd.conf proftpd.conf start.sh links.sh /etc/mountli/
+RUN chmod +x /etc/mountli/*.sh
 CMD ["/etc/mountli/start.sh"]

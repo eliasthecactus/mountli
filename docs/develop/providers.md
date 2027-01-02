@@ -58,7 +58,7 @@ Taking something unknown for `Absent` is the worst possible mistake, because the
 
 ## The tests
 
-`crates/storage/tests/changes.rs` runs the same tests against every server that somebody can start: Apache and Nextcloud, OpenSSH, vsftpd and ProFTPD, RustFS and SeaweedFS for S3, Azurite, and an imitation of Google Cloud Storage. They cover:
+`crates/storage/tests/changes.rs` runs the same tests against every server that somebody can start: Apache and Nextcloud, OpenSSH, vsftpd and ProFTPD, three versions of Samba, RustFS and SeaweedFS for S3, Azurite, and an imitation of Google Cloud Storage. They cover:
 
 - Creating, reading, replacing, renaming and deleting, for files and folders
 - Replacing a file that somebody else has just changed. It must fail.
@@ -66,9 +66,10 @@ Taking something unknown for `Absent` is the worst possible mistake, because the
 - Empty files, and files that are sent in several parts
 - Names with spaces, accents, `#`, `%` and other signs that need care
 - A wrong login, and a server that is gone
+- Twelve kinds of links that somebody else has put there. What they lead to must survive every deletion, also with versions of Samba that do not say what a link is.
 
 ```bash
-crates/storage/tests/servers.sh          # SSH, FTP and WebDAV
+crates/storage/tests/servers.sh          # SSH, FTP, WebDAV and Samba
 crates/storage/tests/servers.sh all      # with the bigger ones, such as Nextcloud
 crates/storage/tests/servers.sh stop     # removes the containers
 ```

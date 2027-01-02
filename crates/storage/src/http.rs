@@ -28,6 +28,10 @@ const LISTENING: Duration = Duration::from_secs(150);
 pub const LATER: &str = "mountli";
 /// Answers that only matter for a login are short.
 const SMALL: usize = 64 * 1024;
+/// WebDAV lists a folder in one single answer. This is enough for some hundred thousand files.
+const LONGEST_LIST: usize = 256 << 20;
+/// More than enough for a server that has moved.
+const DETOURS: usize = 5;
 
 #[derive(Clone)]
 pub struct Transport {
@@ -57,6 +61,14 @@ pub struct Extra {
 fn client() -> reqwest::ClientBuilder {
     let client = reqwest::Client::builder()
         .connect_timeout(PATIENCE)
+        .redirect(reqwest::redirect::Policy::custom(|detour| {
+            let from = detour.previous().last();
+            if from.is_some_and(|from| fine(from, detour.url())) && detour.previous().len() <= DETOURS {
+                detour.follow()
+            } else {
+                detour.stop()
+            }
+        }))
         .pool_max_idle_per_host(4)
         .user_agent(concat!("Mountli/", env!("CARGO_PKG_VERSION")));
     #[cfg(target_os = "android")]
@@ -64,6 +76,12 @@ fn client() -> reqwest::ClientBuilder {
         crate::certificates::TRUSTED.iter().filter_map(|trusted| reqwest::Certificate::from_der(trusted).ok()),
     );
     client
+}
+
+/// A server may send Mountli to another address, and the same question and even the content of a file then go there. That
+/// must not be a device at home that only trusts this network, and nothing that was encrypted goes on in the open.
+fn fine(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    to.scheme() == "https" || (from.scheme() == "http" && to.scheme() == "http" && from.host() == to.host())
 }
 
 /// For logins. It goes nowhere else when a server says so, because it carries secrets.
@@ -123,6 +141,11 @@ impl Transport {
 
     pub fn inside(self, library: Library) -> Self {
         Self { library: Some(Arc::new(library)), ..self }
+    }
+
+    /// For Swift, which has a key in a header of its own. Nobody would take it out on the way to another server.
+    pub fn staying(self) -> crate::Result<Self> {
+        Ok(Self { client: careful()?, ..self })
     }
 
     fn headers(&self, request: &mut http::request::Parts) {
@@ -247,6 +270,9 @@ impl HttpTransport for Transport {
         if signed != Some(LATER) {
             return self.send(parts, url, body).await;
         }
+        if !Tokens::belong_to(&asked) {
+            return Err(Error::new(ErrorKind::Unexpected, "the service names an address that is not its own"));
+        }
         let mut refused = None;
         loop {
             let key = tokens.key(refused.as_deref()).await.map_err(no_key)?;
@@ -321,6 +347,7 @@ impl Transport {
             _ if url.path().ends_with("/longpoll") => LISTENING,
             _ => PATIENCE,
         };
+        let most = if parts.method.as_str() == "PROPFIND" { LONGEST_LIST } else { usize::MAX };
         let pulse = Pulse::new(patience);
         let mut request = self.client.request(parts.method, url);
         if body.len() > PIECE {
@@ -346,11 +373,14 @@ impl Transport {
         if let Some(headers) = response.headers_mut() {
             *headers = answer.headers().clone();
         }
-        let pieces = stream::unfold(Some(Box::pin(answer.bytes_stream())), |pieces| async {
-            let mut pieces = pieces?;
+        let pieces = stream::unfold(Some((Box::pin(answer.bytes_stream()), most)), |pieces| async {
+            let (mut pieces, left) = pieces?;
             match tokio::time::timeout(PATIENCE, pieces.next()).await {
                 Ok(None) => None,
-                Ok(Some(Ok(piece))) => Some((Ok(piece), Some(pieces))),
+                Ok(Some(Ok(piece))) => match left.checked_sub(piece.len()) {
+                    Some(left) => Some((Ok(piece), Some((pieces, left)))),
+                    None => Some((Err(Error::new(ErrorKind::Unsupported, "the list of files is too long")), None)),
+                },
                 Ok(Some(Err(error))) => Some((Err(broken(error)), None)),
                 Err(_) => Some((Err(silent()), None)),
             }
@@ -384,7 +414,52 @@ impl Transport {
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::{base64, client, fine};
+
+    #[test]
+    fn a_detour_never_ends_in_the_open_or_at_home() {
+        for (from, to, follow) in [
+            ("http://nas.local/a", "http://nas.local/b", true),
+            ("http://nas.local/a", "http://nas.local:5000/b", true),
+            ("http://example.ch/a", "https://www.example.ch/a", true),
+            ("https://example.ch/a", "https://files.example.ch/a", true),
+            ("https://example.ch/a", "http://example.ch/a", false),
+            ("https://example.ch/a", "http://192.168.1.1/reboot", false),
+            ("http://nas.local/a", "http://192.168.1.1/reboot", false),
+        ] {
+            let parse = |text| reqwest::Url::parse(text).unwrap();
+            assert_eq!(fine(&parse(from), &parse(to)), follow, "{from} {to}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_cannot_send_a_change_to_another_one() {
+        let (server, other) =
+            (TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let (port, elsewhere) = (server.local_addr().unwrap().port(), other.local_addr().unwrap().port());
+        let places = [format!("http://127.0.0.1:{port}/b"), format!("http://localhost:{elsewhere}/c")];
+        tokio::spawn(async move {
+            for place in places {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let mut head = [0; 1000];
+                let _ = stream.read(&mut head).await;
+                let answer = format!(
+                    "HTTP/1.1 307 Elsewhere\r\nLocation: {place}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let asked = client().build().unwrap().put(format!("http://127.0.0.1:{port}/a")).body("secret").send();
+        let answer = asked.await.unwrap();
+        assert_eq!((answer.status().as_u16(), answer.url().path()), (307, "/b"), "the first one is fine");
+        let nobody = tokio::time::timeout(std::time::Duration::from_millis(300), other.accept()).await;
+        assert!(nobody.is_err(), "the other server must not hear anything");
+    }
 
     #[test]
     fn a_key_is_written_as_google_wants_it() {

@@ -19,7 +19,7 @@ mountli add Archive azure account=mystorage container=documents
 
 1. In the Google Cloud console, create a **service account** for Mountli.
 2. Give it the role **Storage Object User** for the bucket, and only there.
-3. Create a key of the type JSON. Paste the whole content of this file into Mountli.
+3. Create a key of the type JSON. Paste the whole content of this file into Mountli. Mountli takes only this kind of key. Google has others that make a program read files of your computer.
 
 ```bash
 MOUNTLI_PASSWORD="$(cat key.json)" mountli add Media gcs bucket=my-bucket

@@ -259,6 +259,9 @@ async fn check(server: Server) {
     storage.delete_file(&other, mark.as_ref()).await.unwrap();
     assert_eq!(storage.look(&other, false).await, Err(Error::Absent));
 
+    a_link_goes_without_its_target(&storage, &name).await;
+    a_link_to_another_disk_goes_alone(&storage, &name).await;
+    names_of_another_system_can_go(&storage, &name).await;
     if name == "Nextcloud" {
         the_trash_gives_everything_back(&storage, &format!("{top}/Trash & more")).await;
     } else {
@@ -312,9 +315,16 @@ async fn others_are_heard(storage: &Storage, other: &Storage, top: &str, name: &
             }
         }
     };
-    let heard = tokio::time::timeout(Duration::from_secs(20), heard).await.unwrap_or_else(|_| panic!("{name}"));
-    if !name.contains("encrypted") && name.contains("Samba") {
-        assert!(matches!(heard, Heard::Folders(_)), "{name}");
+    match tokio::time::timeout(Duration::from_secs(20), heard).await {
+        Ok(heard) if !name.contains("encrypted") && name.contains("Samba") => {
+            assert!(matches!(heard, Heard::Folders(_)), "{name}");
+        }
+        Ok(_) => {}
+        // Samba 4.19 listens at the link, where nothing happens. Mountli also asks by itself on every network share.
+        Err(_) => {
+            assert!(name.contains("behind a link") && !watch.complete(), "{name}");
+            println!("{name}: says nothing");
+        }
     }
     other.delete_file(&path, mark.as_ref()).await.unwrap();
 }
@@ -350,7 +360,112 @@ async fn locks_keep_others_out(storage: &Storage, other: &Storage, path: &str, n
     assert!(storage.taken(folder).await.unwrap().is_empty(), "{name}");
 }
 
+/// The numbers of two disks are the same, so they say nothing about a link from one to the other.
+async fn a_link_to_another_disk_goes_alone(storage: &Storage, name: &str) {
+    let there = [format!("{name}/File.txt"), format!("{name}/Deep/File.txt"), format!("{name}.txt")];
+    if storage.look(&format!("/Disk two/{}", there[0]), false).await.is_err() {
+        assert!(
+            !name.starts_with("Samba of Alpine") || name.contains("behind") || name.contains("encrypted"),
+            "{name}"
+        );
+        return;
+    }
+    for (link, folder) in [(name.to_owned(), true), (format!("{name}.txt"), false)] {
+        let (path, aside) = (format!("/Disk one/{link}"), format!("/Disk one/Moved {link}"));
+        let moved = storage.rename(&path, &aside, folder).await;
+        let at = if moved.is_ok() { &aside } else { &path };
+        let gone = if folder { storage.delete_folder(at).await } else { storage.delete_file(at, None).await };
+        println!("{name}: to another disk, folder {folder}: {moved:?}, {gone:?}");
+        for file in &there {
+            let size = storage.look(&format!("/Disk two/{file}"), false).await.map(|entry| entry.size);
+            assert_eq!(size, Ok(6), "{name}: {file}");
+        }
+    }
+}
+
 /// Only a real server shows that the names, the places and the numbers are what Mountli takes them for.
+/// Somebody else can put a link into a shared folder. Whoever deletes it must not delete what it leads to. Every folder
+/// in here has one link and a file of its own, made by `servers/links.sh`. Some servers show links as files or not at
+/// all, and some do not know themselves that it is one. Then Mountli has to say no before anything is gone.
+async fn a_link_goes_without_its_target(storage: &Storage, name: &str) {
+    let top = format!("/Links of {name}");
+    let found = match storage.list(&top).await {
+        Err(Error::Absent) => return,
+        found => found.unwrap(),
+    };
+    let size = async |path: &str| storage.look(path, false).await.map(|entry| entry.size);
+    let others = async |after: &str| {
+        for path in
+            [format!("{top}/Other/File.txt"), format!("{top}/Other/Deep/File.txt"), format!("/Stays of {name}.txt")]
+        {
+            assert_eq!(size(&path).await, Ok(6), "{name}: {path} after {after}");
+        }
+        assert!(storage.look(&format!("{top}/Empty"), true).await.is_ok(), "{name}: the empty folder after {after}");
+    };
+    others("nothing").await;
+    let mut wrong = Vec::new();
+    for entry in found.iter().filter(|entry| !["Other", "Empty"].contains(&entry.name.as_str())) {
+        let (path, link) = (format!("{top}/{}", entry.name), entry.name.starts_with("Link"));
+        let inside = if entry.folder { names(storage.list(&path).await.unwrap()) } else { Vec::new() };
+        if link && entry.folder {
+            // Whoever opens a link works in the folder that it leads to.
+            let (new, later, folder) = (format!("{path}/New.txt"), format!("{path}/Later.txt"), format!("{path}/New"));
+            put(storage, &new, Expect::Absent, content(1, 9)).await.unwrap();
+            storage.rename(&new, &later, false).await.unwrap_or_else(|error| panic!("{name}: {new}: {error:?}"));
+            storage.delete_file(&later, None).await.unwrap_or_else(|error| panic!("{name}: {later}: {error:?}"));
+            storage.create_folder(&folder).await.unwrap();
+            storage.delete_folder(&folder).await.unwrap_or_else(|error| panic!("{name}: {folder}: {error:?}"));
+        }
+        let aside = format!("{top}/Moved {}", entry.name);
+        let moved = storage.rename(&path, &aside, entry.folder).await;
+        others(&format!("moving {}", entry.name)).await;
+        if moved.is_ok() {
+            storage.rename(&aside, &path, entry.folder).await.unwrap();
+        } else if !link || name.contains("SSH") || !matches!(moved, Err(Error::Refused(_))) {
+            wrong.push(format!("moving {}: {moved:?}", entry.name));
+        }
+        let answer = match entry.folder {
+            true => storage.delete_folder(&path).await,
+            false => storage.delete_file(&path, None).await,
+        };
+        println!("{name}: {} {inside:?}: {moved:?}, {answer:?}", entry.name);
+        let fine = match &answer {
+            Ok(()) => storage.look(&path, entry.folder).await == Err(Error::Absent),
+            // Nobody hears of a link that the server does not show, until the folder is not empty at the end.
+            Err(Error::Refused(_)) if name.contains("ProFTPD") || entry.name == "To nowhere" => true,
+            Err(Error::Refused(_)) => link || size(&format!("{path}/Own.txt")).await == Ok(6),
+            Err(_) => false,
+        };
+        if !fine || (answer.is_err() && name.contains("SSH")) {
+            wrong.push(format!("{}: {answer:?}", entry.name));
+        }
+        others(&entry.name).await;
+    }
+    assert!(wrong.is_empty(), "{name}: {wrong:#?}");
+}
+
+/// Samba shows names that Windows does not allow in another way. Mountli must not take that for a link.
+async fn names_of_another_system_can_go(storage: &Storage, name: &str) {
+    let top = format!("/Names of {name}");
+    let found = match storage.list(&top).await {
+        Err(Error::Absent) => return,
+        found => found.unwrap(),
+    };
+    println!("{name}: {:?}", names(found.clone()));
+    for entry in found {
+        let path = format!("{top}/{}", entry.name);
+        if entry.folder {
+            let away = format!("{top}/{}", storage.away(&entry.name));
+            storage.rename(&path, &away, true).await.unwrap_or_else(|error| panic!("{name}: moving {path}: {error:?}"));
+            storage.delete_folder(&away).await.unwrap_or_else(|error| panic!("{name}: {path}: {error:?}"));
+            assert_eq!(storage.look(&away, true).await, Err(Error::Absent), "{name}: {path}");
+        } else {
+            storage.delete_file(&path, None).await.unwrap_or_else(|error| panic!("{name}: {path}: {error:?}"));
+        }
+    }
+    assert_eq!(storage.list(&top).await.unwrap(), [], "{name}");
+}
+
 async fn the_trash_gives_everything_back(storage: &Storage, top: &str) {
     let (folder, file) = (format!("{top}/Grüsse 100% <1>"), format!("{top}/Plan & {{2}}.txt"));
     let inside = format!("{folder}/日本語 #1.txt");
@@ -487,8 +602,8 @@ fn servers() -> impl Iterator<Item = Server> {
 async fn a_saved_file_keeps_its_tags() {
     for Server { target, secrets, .. } in servers().filter(|server| server.target.provider == Provider::Smb) {
         let storage = Storage::new(&target, &secrets).unwrap();
-        let name = format!("Tags {}.txt", unique());
-        let path = format!("/{name}");
+        let path = format!("/Tags {}.txt", unique());
+        let name = format!("{}{path}", target.get("folder")).trim_start_matches('/').to_owned();
         let entry = put(&storage, &path, Expect::Absent, content(1, 10)).await.unwrap();
 
         let host = target.get("host");

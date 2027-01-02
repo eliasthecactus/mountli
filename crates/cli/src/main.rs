@@ -58,7 +58,7 @@ enum Command {
         /// with rclone crypt, and a second password can come from MOUNTLI_VAULT_SALT
         #[arg(long, value_name = "open|create")]
         vault: Option<Vault>,
-        /// Keep all files on this device as well, as a backup
+        /// Keep all files on this device as well. What is deleted on the server also goes here
         #[arg(long)]
         everything: bool,
         /// Never upload files and folders with this name, such as node_modules or '*.iso'. Can be given more than once

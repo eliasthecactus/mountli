@@ -13,6 +13,7 @@
   "Names of the files": "Namen der Dateien",
   "All settings of the names have to be the same as in rclone.": "Alle Einstellungen der Namen müssen dieselben sein wie in rclone.",
   "Encrypted (usual)": "Verschlüsselt (üblich)",
+  "Only obfuscated": "Nur verschleiert",
   "Not encrypted": "Nicht verschlüsselt",
   "Names of the folders": "Namen der Ordner",
   "Letters in the encrypted names": "Zeichen in den verschlüsselten Namen",
@@ -76,7 +77,7 @@
   "rclone does not say which shared folder you used.": "rclone sagt nicht, welchen freigegebenen Ordner du verwendet hast.",
   "rclone does not say the address of the library.": "rclone sagt die Adresse der Bibliothek nicht.",
   "Only the names in it are encrypted, and Mountli opens no such folder.": "Darin sind nur die Namen verschlüsselt, und solche Ordner öffnet Mountli nicht.",
-  "Mountli cannot read names that are only obfuscated.": "Mountli kann Namen nicht lesen, die nur verschleiert sind.",
+  "Mountli does not know how its names are encrypted.": "Mountli weiss nicht, wie seine Namen verschlüsselt sind.",
   "Mountli cannot read names that are written in {}.": "Mountli kann Namen nicht lesen, die in {} geschrieben sind.",
   "Mountli does not find the storage in which this encrypted folder lies.": "Mountli findet den Speicher nicht, in dem dieser verschlüsselte Ordner liegt.",
   "It lies in “{}”, and Mountli cannot use that one.": "Er liegt in \"{}\", und damit kann Mountli nichts anfangen.",
@@ -215,5 +216,15 @@
   "Somebody else": "Jemand anderes",
   "If both of you save it, both versions stay.": "Wenn ihr beide speichert, bleiben beide Versionen.",
   "Delete {} files in {}?": "{} Dateien in {} löschen?",
-  "They are still on the server. Open Mountli to decide.": "Sie sind noch auf dem Server. Öffne Mountli, um zu entscheiden."
+  "They are still on the server. Open Mountli to decide.": "Sie sind noch auf dem Server. Öffne Mountli, um zu entscheiden.",
+  "there are too many files in one folder": "in einem Ordner sind zu viele Dateien",
+  "a link can only be changed on the server": "eine Verknüpfung lässt sich nur auf dem Server ändern",
+  "this folder has two names, and one of them is a link": "dieser Ordner hat zwei Namen, und einer davon ist eine Verknüpfung",
+  "the folders in it have no end": "die Ordner darin haben kein Ende",
+  "The folders in it have no end.": "Die Ordner darin haben kein Ende.",
+  "the list of files has no end": "die Liste der Dateien hat kein Ende",
+  "the list of files is too long": "die Liste der Dateien ist zu lang",
+  "the service names an address that is not its own": "der Dienst nennt eine Adresse, die nicht ihm gehört",
+  "the disk does not take files of this size": "die Festplatte nimmt keine so grossen Dateien",
+  "something is in this folder that the server does not show": "in diesem Ordner ist etwas, das der Server nicht zeigt"
 }

@@ -218,8 +218,14 @@ token = {"access_token":"x"}
     const off = { vault: "rclone", vaultNames: "off" };
     expect(await settings("filename_encryption = off\ndirectory_name_encryption = false")).toEqual(off);
     expect(await settings("filename_encryption = off\nsuffix = none")).toEqual({ ...off, vaultSuffix: "none" });
+    const obfuscated = { vault: "rclone", vaultNames: "obfuscate", vaultFolders: "off" };
+    expect(
+      await settings(
+        "filename_encryption = obfuscate\ndirectory_name_encryption = false\nfilename_encoding = base32768",
+      ),
+    ).toEqual(obfuscated);
     for (const [more, why] of [
-      ["remote = x:\nfilename_encryption = obfuscate", "obfuscated"],
+      ["remote = x:\nfilename_encryption = other", "how its names"],
       ["remote = x:\nfilename_encoding = base32768", "base32768"],
       ["remote = x:\nno_data_encryption = true", "Only the names"],
       ["remote = y:", "“y”"],

@@ -353,6 +353,17 @@ async fn many_deletions_need_a_yes() {
     assert_eq!(server.control.all().len(), 0);
     let changed = server.control.changed();
     assert!(changed[0] == "MOVE /Many" && changed[1].starts_with("DELETE /.mountli-away-") && changed.len() == 2);
+    // The yes was for these, and not for what somebody deletes by mistake later.
+    server.control.create_folder("/More");
+    for number in 0..60 {
+        server.control.write(&format!("/More/{number}.txt"), "x");
+    }
+    device.names("/").await;
+    assert_eq!(device.names("/More").await.len(), 60);
+    device.remove("/More").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.control.all().len(), 61);
+    assert_eq!(device.files.status().unwrap().asked_deletions, 61);
 }
 
 #[tokio::test]

@@ -303,9 +303,11 @@ struct Core {
     pause: Duration,
     /// Folders that the server does not let go. They are deleted where they are.
     rooted: HashSet<i64>,
-    /// A person agreed to delete this many things.
-    agreed: usize,
+    /// A person agreed to delete these, and nothing that is deleted later.
+    agreed: HashSet<i64>,
+    /// How much waits for a yes, and what belongs to it.
     asked: usize,
+    asked_about: Vec<i64>,
     space: Option<(Instant, Option<Space>)>,
     /// Documents that are open here: the folder, and the sign that a program has put into it.
     holds: HashMap<(i64, String), hold::Hold>,
@@ -373,8 +375,9 @@ impl Files {
             again: Instant::now(),
             pause: Duration::ZERO,
             rooted: HashSet::new(),
-            agreed: 0,
+            agreed: HashSet::new(),
             asked: 0,
+            asked_about: Vec::new(),
             space: None,
             holds: HashMap::new(),
             taken: HashMap::new(),
@@ -954,7 +957,8 @@ impl Files {
     pub fn agree_to_delete(&self) {
         {
             let mut core = self.shared.core();
-            core.agreed = core.asked;
+            let now = std::mem::take(&mut core.asked_about);
+            core.agreed.extend(now);
         }
         self.shared.wake.notify_one();
     }
@@ -1419,6 +1423,7 @@ impl Shared {
         for item in below.iter().chain([&row]).filter(|item| !item.folder) {
             core.drop_content(self, item)?;
         }
+        core.agreed.remove(&id);
         core.wait(id, self.options.quiet);
         drop(guard);
         self.announce_name(parent, &row.name);
@@ -1437,6 +1442,8 @@ impl Shared {
             }
         }
         core.asked = 0;
+        core.asked_about.clear();
+        core.agreed.clear();
         drop(guard);
         self.announce(Change::Status);
         Ok(())
@@ -1642,7 +1649,7 @@ impl Core {
         let mut count = 0;
         for row in self.db.elsewhere()? {
             let waits = match row.parent {
-                None => self.asked == 0 && !self.replaced(&row)?,
+                None => (self.asked == 0 || self.agreed.contains(&row.id)) && !self.replaced(&row)?,
                 Some(_) if row.changed() && !row.folder => false,
                 Some(_) => self.db.alive(row.id)? && !self.stays_here(&row)?,
             };

@@ -51,6 +51,9 @@ servers='
    "secrets": {"password": "public"}},
   {"name": "Samba", "provider": "smb",
    "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files"}, "secrets": {"password": "public"}},
+  {"name": "Samba behind a link", "provider": "smb",
+   "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files", "folder": "Behind a link"},
+   "secrets": {"password": "public"}},
   {"name": "Samba, always encrypted", "provider": "smb",
    "options": {"host": "127.0.0.1:8725", "user": "anna", "share": "files", "encryption": "always"},
    "secrets": {"password": "public"}}'
@@ -62,7 +65,10 @@ for version in "${alpines[@]}"; do
   docker run --detach --name "mountli-test-samba-$version" -e "ALPINE=$version" -p "127.0.0.1:$port:8725" "mountli-test-samba-$version" >/dev/null
   servers+=',
   {"name": "Samba of Alpine '"$version"'", "provider": "smb",
-   "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files"}, "secrets": {"password": "public"}}'
+   "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files"}, "secrets": {"password": "public"}},
+  {"name": "Samba of Alpine '"$version"' behind a link", "provider": "smb",
+   "options": {"host": "127.0.0.1:'"$port"'", "user": "anna", "share": "files", "folder": "Behind a link"},
+   "secrets": {"password": "public"}}'
 done
 
 if [ "${1:-}" = all ]; then

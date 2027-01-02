@@ -129,7 +129,12 @@ impl Shared {
             let (id, answer) = match step {
                 Step::Create { id, place, path } => (id, self.create(&storage, id, place, &path).await),
                 Step::Move { row, place, from, to } => {
-                    let answer = self.shift(&storage, &row, place, &from, &to).await;
+                    // A folder that cannot be deleted completely keeps its name.
+                    let leaves = row.folder && row.parent.is_none();
+                    let answer = match if leaves { storage.removable(&from).await } else { Ok(()) } {
+                        Err(error @ (Error::Refused(_) | Error::Unreachable(_))) => Err(error),
+                        _ => self.shift(&storage, &row, place, &from, &to).await,
+                    };
                     let only_to_delete =
                         row.parent.is_none() && matches!(answer, Err(Error::Refused(_) | Error::Locked(_)));
                     if only_to_delete {
@@ -371,7 +376,7 @@ impl Shared {
         let mut core = self.core();
         match answer {
             Ok(()) | Err(Error::Absent) => {
-                core.agreed = core.agreed.saturating_sub(1);
+                core.agreed.remove(&row.id);
                 let below = core.db.below_on_server(row.id)?;
                 core.db.change(|db| {
                     below.iter().try_for_each(|item| db.delete(item.id))?;
@@ -865,18 +870,20 @@ impl Core {
             return Ok(None);
         }
         let mut count = 0;
-        for row in &rows {
+        for row in rows.iter().filter(|row| !self.agreed.contains(&row.id)) {
             count += if row.folder { self.db.below_on_server(row.id)?.len() + 1 } else { 1 };
         }
-        if count <= shared.options.ask_above || rows.len() <= self.agreed {
+        if count <= shared.options.ask_above {
             self.asked = 0;
+            self.asked_about.clear();
         } else {
+            let (agreed, open): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| self.agreed.contains(&row.id));
+            (rows, self.asked_about) = (agreed, open.iter().map(|row| row.id).collect());
             if self.asked != count {
                 tracing::warn!("{count} deletions wait for a yes");
                 self.asked = count;
                 shared.announce(Change::Status);
             }
-            return Ok(None);
         }
         for row in rows {
             if !self.sending_in(row.id)?

@@ -360,7 +360,7 @@ impl Connection {
     }
 
     async fn list(&mut self, folder: &str) -> Result<Vec<Entry>> {
-        match self.list_once(folder).await {
+        match self.list_once(folder, true).await {
             Err(error) => self.sure(folder, true, error).await.map(|_| Vec::new()),
             entries => entries,
         }
@@ -379,7 +379,7 @@ impl Connection {
     async fn sure(&mut self, path: &str, folder: bool, error: Error) -> Result<Entry> {
         let mut at = path;
         while let (Error::Refused(_), Some((parent, name))) = (&error, at.rsplit_once('/')) {
-            match self.list_once(if parent.is_empty() { "/" } else { parent }).await {
+            match self.list_once(if parent.is_empty() { "/" } else { parent }, false).await {
                 Ok(entries) => {
                     let found = entries.into_iter().find(|entry| entry.name == name);
                     return match found {
@@ -395,7 +395,7 @@ impl Connection {
         Err(error)
     }
 
-    async fn list_once(&mut self, folder: &str) -> Result<Vec<Entry>> {
+    async fn list_once(&mut self, folder: &str, follow: bool) -> Result<Vec<Entry>> {
         if self.exact() {
             let lines = soon(self.stream.mlsd(Some(folder))).await?;
             return if lines.len() > MOST { Err(too_many()) } else { Ok(all_facts(&lines)) };
@@ -427,7 +427,7 @@ impl Connection {
             };
             // The list has the size and the time of the link, and every other answer those of the file behind it. For a
             // link to a folder there is no other answer, see `look`.
-            if file.is_symlink() {
+            if follow && file.is_symlink() {
                 links += 1;
                 if links <= LINKS {
                     let path = format!("{}/{}", folder.trim_end_matches('/'), entry.name);

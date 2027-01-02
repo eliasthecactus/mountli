@@ -1,6 +1,10 @@
 //! Shared folders of a NAS, of Windows and of Samba.
 
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::{Arc, PoisonError},
+};
 
 use bytes::Bytes;
 use futures_util::{
@@ -9,16 +13,16 @@ use futures_util::{
     stream,
 };
 use smb2::{
-    ClientConfig, DirectoryEntry, ErrorKind, FileTimes, RenameOptions, SmbClient, Tree,
+    ClientConfig, DirectoryEntry, ErrorKind, FileTimes, RenameOptions, ReparseTag, SmbClient, Tree,
     client::{Connection, FileNotifyEvent, ListOptions, Watcher, stream::FileReader},
     pack::FileTime,
     types::{flags::FileAttributes, status::NtStatus},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::{
-    AWAY, Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, away,
-    beside, too_many,
+    Entry, Error, Expect, MOST, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, away, beside,
+    too_many,
     watch::{Heard, folders},
 };
 
@@ -201,12 +205,7 @@ impl Smb {
         let answer = async {
             // Instead of a link that it does not know, a server would move what it leads to.
             if folder {
-                let way = share.way_to(&from).await?;
-                // This name is for what is deleted next. If that is not possible, the folder keeps the one it has.
-                let leaves = to.rsplit('/').next().is_some_and(|name| name.starts_with(AWAY));
-                if let Some(way) = way.filter(|_| leaves) {
-                    share.look_through(&from, way).await?;
-                }
+                share.way_to(&from).await?;
             } else if share.place_of(&from).await? == Place::Elsewhere {
                 return Err(only_there());
             }
@@ -224,6 +223,19 @@ impl Smb {
                 Expect::Same(mark.clone()).check(share.look(file, false).await)?;
             }
             share.delete(&share.path(file)).await
+        };
+        let answer = answer.await;
+        self.after(&share, answer).await
+    }
+
+    pub async fn removable(&self, folder: &str) -> Result<()> {
+        let share = self.share().await?;
+        let folder = share.path(folder);
+        let answer = async {
+            match share.way_to(&folder).await? {
+                Some(way) => share.look_through(&folder, way).await,
+                None => Ok(()),
+            }
         };
         let answer = answer.await;
         self.after(&share, answer).await
@@ -351,11 +363,13 @@ impl Share {
 
     async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
         let found = self.entries(&self.path(folder)).await?;
+        // Windows follows a junction, but it expects everybody to find the way behind a symbolic link by themselves.
+        let closed = |found: &DirectoryEntry| !found.is_directory || found.reparse_tag == Some(ReparseTag::SYMLINK);
         // Windows marks its own things this way, such as the recycle bin of a disk, and no program shows them.
         let own = |bits: FileAttributes| bits.contains(FileAttributes::HIDDEN) && bits.contains(FileAttributes::SYSTEM);
         Ok(found
             .into_iter()
-            .filter(|found| !own(found.attributes) && !(found.is_link() && !found.is_directory))
+            .filter(|found| !own(found.attributes) && !(found.is_link() && closed(found)))
             .map(|found| entry(&found.name, found.is_directory, found.size, found.modified))
             .collect())
     }
@@ -565,26 +579,48 @@ impl Share {
         }
     }
 
+    async fn around(&self, folder: &str) -> Result<Around> {
+        let real = self.real(folder).await?;
+        Ok(Around { folder: folder.to_owned(), real, found: OnceCell::new(), same: HashMap::new().into() })
+    }
+
+    /// What is in this folder, with the numbers.
+    async fn content<'a>(&self, around: &'a Around) -> Result<&'a [DirectoryEntry]> {
+        let found = around.found.get_or_try_init(|| self.everything(&around.folder, numbered())).await?;
+        Ok(found)
+    }
+
+    /// Whether this is another way to the same folder. Samba 4.19 says where a folder behind a link really is, but only
+    /// for what is in it and not for the folder itself.
+    async fn is_same(&self, around: &Around, real: &str) -> Result<bool> {
+        if real == around.real.as_deref().unwrap_or(&around.folder) {
+            return Ok(true);
+        }
+        let known = || around.same.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(same) = known().get(real) {
+            return Ok(*same);
+        }
+        let here = number(self.content(around).await?, ".");
+        let there = match self.numbers_of(real).await {
+            Ok((there, _)) => there,
+            Err(error @ Error::Unreachable(_)) => return Err(error),
+            Err(_) => None,
+        };
+        let same = here.is_some() && here == there;
+        known().insert(real.to_owned(), same);
+        Ok(same)
+    }
+
     /// Whether the server means this file or folder itself. Samba 4.20 and 4.21 show a link as what it leads to, and
-    /// would rename and delete that. `real` is what the server calls the folder, and `around` is what is in it.
-    async fn place(
-        &self,
-        folder: &str,
-        real: Option<&str>,
-        name: &str,
-        around: Option<&[DirectoryEntry]>,
-    ) -> Result<Place> {
-        let path = join(folder, name);
+    /// would rename and delete that.
+    async fn place(&self, around: &Around, name: &str) -> Result<Place> {
+        let path = join(&around.folder, name);
         let found = match self.real(&path).await {
             Ok(Some(found)) => {
                 let (above, other) = found.rsplit_once('/').unwrap_or(("", &found));
-                let here = above == real.unwrap_or(folder)
-                    && (other == name
-                        || match around {
-                            Some(around) => is_its_name(around, name, other),
-                            None => is_its_name(&self.everything(folder, numbered()).await?, name, other),
-                        });
-                if here {
+                if self.is_same(around, above).await?
+                    && (other == name || is_its_name(self.content(around).await?, name, other))
+                {
                     return Ok(Place::Here);
                 }
                 Ok(Place::Elsewhere)
@@ -604,20 +640,21 @@ impl Share {
 
     async fn place_of(&self, path: &str) -> Result<Place> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        self.place(folder, self.real(folder).await?.as_deref(), name, None).await
+        self.place(&self.around(folder).await?, name).await
     }
 
     /// Where the way through a folder begins. Nothing if it is a link, and an error if the server does not know that.
     async fn way_to(&self, folder: &str) -> Result<Option<Way>> {
-        let (around, name) = folder.rsplit_once('/').unwrap_or(("", folder));
-        let (found, real) = (self.everything(around, numbered()).await?, self.real(around).await?);
-        match self.place(around, real.as_deref(), name, Some(&found)).await? {
+        let (above, name) = folder.rsplit_once('/').unwrap_or(("", folder));
+        let around = &self.around(above).await?;
+        let found = self.content(around).await?;
+        match self.place(around, name).await? {
             Place::Here => {}
             Place::Link => return Ok(None),
             Place::Elsewhere => return Err(only_there()),
         }
-        for other in twins(&found, name) {
-            if self.place(around, real.as_deref(), other, Some(&found)).await? == Place::Here {
+        for other in twins(found, name) {
+            if self.place(around, other).await? == Place::Here {
                 return Err(two_names());
             }
         }
@@ -628,8 +665,8 @@ impl Share {
             // Many people may only look into their own folder of a share.
             Err(_) => None,
         };
-        let mut way = Way { top, above: number(&found, ".") };
-        if way.leads_away(here, up) && !self.knows_the_way_up(around, way.above).await {
+        let mut way = Way { top, above: number(found, ".") };
+        if way.leads_away(here, up) && !self.knows_the_way_up(above, way.above).await {
             way.above = None;
         }
         if way.leads_away(here, up) {
@@ -640,18 +677,17 @@ impl Share {
 
     /// What is in a folder. Nothing if it is a link, and an error if the server does not know that.
     async fn inside(&self, folder: &str, way: Way) -> Result<Option<Inside>> {
-        let found = self.everything(folder, numbered()).await?;
-        let here = number(&found, ".");
+        let around = &self.around(folder).await?;
+        let found = self.content(around).await?;
+        let here = number(found, ".");
         // Most versions of Samba show a link as the folder that it leads to. But from there, the way up is another one.
-        if way.leads_away(here, number(&found, "..")) {
+        if way.leads_away(here, number(found, "..")) {
             return if self.is_link(folder).await? { Ok(None) } else { Err(only_there()) };
         }
-        let real = self.real(folder).await?;
         let mut inside = Inside { here, way: way.below(here), ..Inside::default() };
         let all: Vec<_> = found.iter().filter(|entry| is_inside(entry)).collect();
         for some in all.chunks(AT_ONCE) {
-            let asks: Vec<_> =
-                some.iter().map(|entry| self.place(folder, real.as_deref(), &entry.name, Some(&found))).collect();
+            let asks: Vec<_> = some.iter().map(|entry| self.place(around, &entry.name)).collect();
             for (entry, place) in some.iter().zip(future::join_all(asks).await) {
                 let path = join(folder, &entry.name);
                 match place? {
@@ -702,20 +738,23 @@ impl Share {
         let mut waiting = vec![(folder, way, false)];
         while let Some((folder, way, empty)) = waiting.pop() {
             if empty {
-                self.tree.delete_directory(connection, &folder).await.map_err(|error| match error.status() {
-                    // A link that leads nowhere, for example.
-                    Some(NtStatus::DIRECTORY_NOT_EMPTY) => {
-                        Error::Refused("something is in this folder that the server does not show".to_owned())
-                    }
-                    _ => error.into(),
-                })?;
+                let answer =
+                    self.tree.delete_directory(connection, &folder).await.map_err(|error| match error.status() {
+                        // A link that leads nowhere, for example.
+                        Some(NtStatus::DIRECTORY_NOT_EMPTY) => {
+                            Error::Refused("something is in this folder that the server does not show".to_owned())
+                        }
+                        _ => error.into(),
+                    });
+                gone(answer, waiting.is_empty())?;
                 continue;
             }
             // Somebody can have changed something since the first look.
             let inside = match self.inside(&folder, way).await {
                 Ok(Some(inside)) => inside,
                 Ok(None) => {
-                    self.tree.delete_link(connection, &folder).await?;
+                    let answer = self.tree.delete_link(connection, &folder).await;
+                    gone(answer.map_err(Error::from), waiting.is_empty())?;
                     continue;
                 }
                 Err(Error::Absent) if !waiting.is_empty() => continue,
@@ -724,19 +763,30 @@ impl Share {
             waiting.push((folder, way, true));
             waiting.extend(inside.folders.into_iter().map(|folder| (folder, inside.way, false)));
             for link in &inside.links {
-                self.tree.delete_link(connection, link).await?;
+                gone(self.tree.delete_link(connection, link).await.map_err(Error::from), false)?;
             }
             let files: Vec<_> = inside.files.iter().map(String::as_str).collect();
             for answer in self.tree.delete_files(connection, &files).await {
-                match answer.map_err(Error::from) {
-                    // Somebody else was faster, and perhaps somebody is still reading it.
-                    Ok(()) | Err(Error::Absent) => {}
-                    Err(error) => return Err(error),
-                }
+                gone(answer.map_err(Error::from), false)?;
             }
         }
         Ok(())
     }
+}
+
+/// Somebody else was faster, and perhaps somebody is still reading it. That only matters for the folder as a whole.
+fn gone(answer: Result<()>, whole: bool) -> Result<()> {
+    if answer == Err(Error::Absent) && !whole { Ok(()) } else { answer }
+}
+
+/// A folder, and what somebody has to know about it to say where the things in it are.
+struct Around {
+    folder: String,
+    /// What the server calls it, with the way to it.
+    real: Option<String>,
+    found: OnceCell<Vec<DirectoryEntry>>,
+    /// Other ways, and whether they lead to this folder.
+    same: std::sync::Mutex<HashMap<String, bool>>,
 }
 
 /// What a server means with a name.

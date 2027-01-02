@@ -345,6 +345,16 @@ impl Storage {
         self.remember(service!(self, delete_file(file, mark)))
     }
 
+    /// Whether the server lets go of everything in this folder. Only network shares have to be asked, as some of them
+    /// have links that they do not know themselves.
+    pub async fn removable(&self, folder: &str) -> Result<()> {
+        self.rested()?;
+        match self.service.as_ref() {
+            Service::Smb(service) => self.remember(service.removable(folder).await),
+            _ => Ok(()),
+        }
+    }
+
     /// With everything in it. Whoever calls this has looked before.
     pub async fn delete_folder(&self, folder: &str) -> Result<()> {
         self.rested()?;

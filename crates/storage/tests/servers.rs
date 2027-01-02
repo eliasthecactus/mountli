@@ -376,6 +376,15 @@ async fn a_link_goes_without_its_target(storage: &Storage, name: &str) {
     for entry in found.iter().filter(|entry| !["Other", "Empty"].contains(&entry.name.as_str())) {
         let (path, link) = (format!("{top}/{}", entry.name), entry.name.starts_with("Link"));
         let inside = if entry.folder { names(storage.list(&path).await.unwrap()) } else { Vec::new() };
+        if link && entry.folder {
+            // Whoever opens a link works in the folder that it leads to.
+            let (new, later, folder) = (format!("{path}/New.txt"), format!("{path}/Later.txt"), format!("{path}/New"));
+            put(storage, &new, Expect::Absent, content(1, 9)).await.unwrap();
+            storage.rename(&new, &later, false).await.unwrap_or_else(|error| panic!("{name}: {new}: {error:?}"));
+            storage.delete_file(&later, None).await.unwrap_or_else(|error| panic!("{name}: {later}: {error:?}"));
+            storage.create_folder(&folder).await.unwrap();
+            storage.delete_folder(&folder).await.unwrap_or_else(|error| panic!("{name}: {folder}: {error:?}"));
+        }
         let aside = format!("{top}/Moved {}", entry.name);
         let moved = storage.rename(&path, &aside, entry.folder).await;
         others(&format!("moving {}", entry.name)).await;

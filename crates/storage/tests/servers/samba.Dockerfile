@@ -6,4 +6,4 @@ RUN apk add --no-cache samba >/dev/null \
  && adduser -D anna && mkdir -p /srv/smb && printf 'public\npublic\n' | smbpasswd -s -a anna >/dev/null
 COPY smb.conf /etc/samba/smb.conf
 COPY links.sh /etc/mountli/
-CMD ["sh", "-c", "sh /etc/mountli/links.sh /srv/smb \"Samba of Alpine $ALPINE\" && chown -R anna:anna /srv/smb && smbd --version && exec smbd --foreground --no-process-group"]
+CMD ["sh", "-c", "mkdir -p '/srv/smb/Somewhere else/Place' && ln -s 'Somewhere else/Place' '/srv/smb/Behind a link' && sh /etc/mountli/links.sh /srv/smb \"Samba of Alpine $ALPINE\" && sh /etc/mountli/links.sh '/srv/smb/Somewhere else/Place' \"Samba of Alpine $ALPINE behind a link\" && chown -R anna:anna /srv/smb && smbd --version && exec smbd --foreground --no-process-group"]

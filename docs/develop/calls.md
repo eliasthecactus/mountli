@@ -37,6 +37,7 @@ The interface, the web client and the command line use the engine through one fu
 | `files.trash` | `{ "id": "…" }` | What was deleted on the server and can come back: `{ "items": […], "more": false }`, the newest first. Each item with `id`, `name`, `kind`, the folder `place`, and `size` and `deleted`, which are `null` if the server does not say them. |
 | `files.recover` | `{ "id": "…", "item": "…" }` | Puts one of them back to where it was. Never replaces anything. Answers with its path, `{ "path": "/Work/Plan.txt" }`, which has another name if the old one was taken. |
 | `files.space` | `{ "id": "…" }` | How much room the server has, in bytes: `{ "free": 431000000000, "total": 1000000000000 }`, or `null` if it does not say it. An answer can be a minute old. |
+| `photos.allowed` | `{ "ask": true }` | Whether the app may see the photos of this iPhone: `true` or `false`. With `ask`, iOS asks the person first, or opens its settings if the answer was no before. Everywhere else it is always `true`, and on Android the window asks the system itself. |
 | `login.begin` | `{ "form": Form, "id": "…" }` | Starts a [login in the browser](#signing-in-with-the-browser) |
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |

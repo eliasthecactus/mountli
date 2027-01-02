@@ -17,7 +17,7 @@ settings:
 targetTemplates:
   App:
     type: application
-    sources: [Proof, Shared.swift]
+    sources: [App, Proof, Shared.swift]
     settings:
       base:
         PRODUCT_NAME: Mountli Proof
@@ -30,6 +30,7 @@ targetTemplates:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         MountliGroup: $(MOUNTLI_GROUP)
+        NSPhotoLibraryUsageDescription: This app proves that Mountli can bring photos into a location.
 
 targets:
   FilesMac:

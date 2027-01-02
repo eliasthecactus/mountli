@@ -8,7 +8,10 @@ use std::{
 
 use mountli_files::{Answer, Files, Never, Options, Wish};
 use mountli_storage::{Error, Secrets, Storage, Target};
-use tokio::{runtime::Runtime, sync::Notify};
+use tokio::{
+    runtime::Runtime,
+    sync::{Notify, watch},
+};
 
 use crate::{Ask, Call, Desk, Item, News, Refusal, Reply, ask::answer};
 
@@ -49,7 +52,8 @@ pub struct Location(Side);
 
 enum Side {
     App(Desk),
-    Here(Files),
+    /// The other one says that no question may take any longer.
+    Here(Files, watch::Sender<bool>),
 }
 
 #[uniffi::export]
@@ -84,7 +88,7 @@ impl Location {
                 Err(Error::Here(why)) if why == Files::IN_USE => {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                files => return Ok(Arc::new(Self(Side::Here(files?)))),
+                files => return Ok(Arc::new(Self(Side::Here(files?, watch::Sender::new(false))))),
             }
         }
         Err(Refusal::new("here", Files::IN_USE))
@@ -93,10 +97,26 @@ impl Location {
     /// What the window of Mountli wants to know or to change, as JSON, and the answer to it.
     pub fn window(&self, wish: Vec<u8>) -> Vec<u8> {
         let answer: Result<Answer, Error> = match (&self.0, serde_json::from_slice::<Wish>(&wish)) {
-            (Side::Here(files), Ok(wish)) => RUNTIME.block_on(files.answer(wish)),
+            (Side::Here(files, ended), Ok(wish)) => RUNTIME.block_on(async {
+                let mut ended = ended.subscribe();
+                tokio::select! {
+                    answer = files.answer(wish) => answer,
+                    _ = ended.wait_for(|ended| *ended) => {
+                        Err(Error::Unreachable("the settings have just changed".to_owned()))
+                    }
+                }
+            }),
             _ => Err(Error::Here(unexpected().to_string())),
         };
         serde_json::to_vec(&answer).unwrap_or_default()
+    }
+
+    /// The settings have changed, or the location is gone. Photos can be on their way for an hour, and nobody else can
+    /// open the files before they let go.
+    pub fn end(&self) {
+        if let Side::Here(_, ended) = &self.0 {
+            ended.send_replace(true);
+        }
     }
 
     pub fn about(&self, id: u64) -> Result<Item, Refusal> {
@@ -169,7 +189,7 @@ impl Location {
     pub fn settle(&self, seconds: u64) -> bool {
         match &self.0 {
             Side::App(_) => true,
-            Side::Here(files) => {
+            Side::Here(files, _) => {
                 files.wake();
                 let limit = std::time::Duration::from_secs(seconds);
                 RUNTIME.block_on(async { matches!(tokio::time::timeout(limit, files.finished()).await, Ok(Ok(()))) })
@@ -197,7 +217,7 @@ impl Location {
                 let call = Call::default();
                 desk.ask(ask, transfer.map_or(&call, |transfer| &transfer.call), arrived)
             }
-            Side::Here(files) => RUNTIME.block_on(async {
+            Side::Here(files, _) => RUNTIME.block_on(async {
                 let sum = std::sync::atomic::AtomicU64::new(0);
                 let count = |bytes| arrived(sum.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed) + bytes);
                 let cancelled = async {
@@ -217,4 +237,47 @@ impl Location {
 
 fn unexpected() -> Refusal {
     Refusal::new("question", "the app and its extension have different versions")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        thread,
+        time::{Duration, Instant, SystemTime},
+    };
+
+    use mountli_files::Photo;
+    use mountli_storage::Provider;
+    use mountli_testserver::TestServer;
+    use serde_json::json;
+
+    use super::*;
+
+    /// The server says nothing, so these photos would be on their way for minutes.
+    #[test]
+    fn a_change_of_the_settings_does_not_wait_for_photos() {
+        let _inside = RUNTIME.enter();
+        let (server, dir) = (RUNTIME.block_on(async { TestServer::empty().unwrap() }), tempfile::tempdir().unwrap());
+        let target = json!(Target::new(Provider::WebDav, &[("address", &server.address())])).to_string();
+        let secrets = json!(Secrets::default()).to_string();
+        let folder = dir.path().join("files").to_string_lossy().into_owned();
+        let open = || Location::here(folder.clone(), target.clone(), secrets.clone(), false, Vec::new(), false);
+        let first = open().unwrap();
+        first.list(Files::ROOT).unwrap();
+        server.control.fall_silent();
+        let copy = dir.path().join("copy");
+        std::fs::write(&copy, "the sea").unwrap();
+        let photo = Photo { name: "1.jpg".into(), size: 7, taken: SystemTime::now(), month: "2027/01".into(), copy };
+        let wish = serde_json::to_vec(&Wish::Photos { folder: "Photos".into(), photos: vec![photo] }).unwrap();
+        let asked = first.clone();
+        let answer = thread::spawn(move || asked.window(wish));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!answer.is_finished());
+        let start = Instant::now();
+        first.end();
+        drop(first);
+        assert!(String::from_utf8(answer.join().unwrap()).unwrap().contains("Unreachable"));
+        open().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 }

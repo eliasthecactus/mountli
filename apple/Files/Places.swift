@@ -34,13 +34,13 @@ enum Places {
     static func renew(_ name: String) {
         lock.lock()
         defer { lock.unlock() }
-        open[name] = nil
+        open.removeValue(forKey: name)?.end()
     }
 
     static func forget(_ name: String) {
         lock.lock()
         defer { lock.unlock() }
-        open[name] = nil
+        open.removeValue(forKey: name)?.end()
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         Shared.gone.removeAll { $0 == name }
     }

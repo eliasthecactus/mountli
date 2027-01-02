@@ -370,7 +370,7 @@ password2 = YmJiYmJiYmJiYmJiYmJiYp3gcEWbAw
   await expect(page.getByText("Everything is on the server")).toBeVisible();
 });
 
-test("the photos of a phone go into a folder if somebody wants that, and Android allows it", async ({
+test("the photos of a phone go into a folder if somebody wants that, and the phone allows it", async ({
   page,
   address,
 }) => {
@@ -407,15 +407,31 @@ test("the photos of a phone go into a folder if somebody wants that, and Android
 
   // The first answer is no. Then the window says so, and asks again.
   await wanted.check();
-  await expect(page.getByText("Android does not let Mountli see the photos")).toBeVisible();
+  await expect(page.getByText("Mountli may not see the photos")).toBeVisible();
   const { violations } = await new AxeBuilder({ page }).analyze();
   expect(violations.map(({ id, nodes }) => [id, nodes.map((node) => node.target)])).toEqual([]);
   await page.getByRole("button", { name: "Allow it" }).click();
-  await expect(page.getByText("Android does not let Mountli see the photos")).toBeHidden();
+  await expect(page.getByText("Mountli may not see the photos")).toBeHidden();
   await expect(page.getByLabel("Folder for the photos")).toHaveValue("/Photos");
   await page.getByLabel("Folder for the photos").fill("/Family/Anna");
   await connect.click();
   await expect.poll(() => sent.at(-1)?.form.photos).toBe("/Family/Anna");
+
+  // The iPhone asks by itself, and answers the engine instead of the window.
+  let granted = false;
+  const questions: boolean[] = [];
+  await page.route("**/api/call/photos.allowed", async (route) => {
+    questions.push(route.request().postDataJSON().ask);
+    await route.fulfill({ json: granted });
+  });
+  await page.evaluate(() => delete window.android);
+  await wanted.uncheck();
+  await wanted.check();
+  await expect(page.getByText("Mountli may not see the photos")).toBeVisible();
+  granted = true;
+  await page.getByRole("button", { name: "Allow it" }).click();
+  await expect(page.getByText("Mountli may not see the photos")).toBeHidden();
+  expect(questions).toContain(true);
 
   // Nothing can go into a location that is read only.
   await page.getByLabel("Read only").check();

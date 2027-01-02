@@ -53,7 +53,7 @@ On an iPhone, what waits leaves as soon as somebody uses the location in the Fil
 
 ## Photos of the phone
 
-On Android, a location can get the photos and videos of the camera by itself, sorted by month. [How that works](/systems/android#photos-of-the-phone)
+A location can get the photos and videos of a phone by itself, sorted by month. How that works on [Android](/systems/android#photos-of-the-phone), and on [iPhone and iPad](/systems/iphone#photos-of-the-phone)
 
 ## A limit for the speed, and when
 

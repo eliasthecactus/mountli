@@ -10,7 +10,11 @@
 use std::{
     path::PathBuf,
     ptr::NonNull,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -19,14 +23,27 @@ use block2::{DynBlock, RcBlock};
 use mountli_engine::system::{Desk, HandedOver, Order, Setup, Shown, System};
 use mountli_files::{Answer, Look, Wish};
 use mountli_storage::{Error, Result};
-use objc2::{msg_send, runtime::AnyClass};
+use objc2::{
+    msg_send,
+    runtime::{AnyClass, Bool},
+};
 use objc2_foundation::NSString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 
+use crate::{
+    ENGINE,
+    photos::{self, Camera, Copied},
+};
+
 /// iOS has to start the extension first, which then may ask the server.
 const PATIENCE: Duration = Duration::from_secs(50);
+/// A photo may have to come from iCloud first, and a person may think about a question.
+const LONG: Duration = Duration::from_secs(15 * 60);
+/// Photos that go to the server may take longer, because a video can have any size. In a second, even a slow connection
+/// brings this many bytes of it there.
+const SLOW: u64 = 64 << 10;
 /// How long the interface waits for the first answer about a location.
 const FIRST: Duration = Duration::from_millis(1_500);
 /// How old an answer may be.
@@ -45,6 +62,10 @@ enum Reply {
 
 /// Asks the part in Swift. Always from a thread that may wait.
 fn ask(question: &Value) -> std::result::Result<String, String> {
+    ask_for(question, PATIENCE)
+}
+
+fn ask_for(question: &Value, patience: Duration) -> std::result::Result<String, String> {
     let class = AnyClass::get(c"MountliPhone").ok_or("this app was built without the part for the Files app")?;
     let question = NSString::from_str(&question.to_string());
     let (tell, told) = mpsc::channel();
@@ -55,7 +76,7 @@ fn ask(question: &Value) -> std::result::Result<String, String> {
     let reply: &DynBlock<dyn Fn(NonNull<NSString>)> = &reply;
     // SAFETY: the class has this method, `+ask:reply:`, with these types. Swift copies the block and calls it once.
     let () = unsafe { msg_send![class, ask: &*question, reply: reply] };
-    let answer = told.recv_timeout(PATIENCE).map_err(|_| "iOS does not answer".to_owned())?;
+    let answer = told.recv_timeout(patience).map_err(|_| "iOS does not answer".to_owned())?;
     match serde_json::from_str(&answer).map_err(|error| error.to_string())? {
         Reply::Ok(answer) => Ok(answer),
         Reply::Error(why) => Err(why),
@@ -65,9 +86,77 @@ fn ask(question: &Value) -> std::result::Result<String, String> {
 /// Before the app starts. Only then, iOS takes work for the time when nobody has the app open.
 pub fn begin() {
     if let Some(class) = AnyClass::get(c"MountliPhone") {
-        // SAFETY: the class has this method, `+begin`, which takes nothing and answers nothing.
-        let () = unsafe { msg_send![class, begin] };
+        let photos = RcBlock::new(|| Bool::new(bring_photos()));
+        let photos: &DynBlock<dyn Fn() -> Bool> = &photos;
+        // SAFETY: the class has this method, `+begin:`, with this type. Swift copies the block. It holds on to nothing,
+        // so any thread may call it.
+        let () = unsafe { msg_send![class, begin: photos] };
     }
+}
+
+struct Swift;
+
+/// A short answer in the form that Swift and this file have agreed on.
+fn read<T: serde::de::DeserializeOwned>(question: &Value) -> Result<T> {
+    let answer = ask_for(question, LONG).map_err(Error::Here)?;
+    serde_json::from_str(&answer).map_err(|error| Error::Here(error.to_string()))
+}
+
+impl Camera for Swift {
+    fn all(&self) -> Result<Vec<String>> {
+        read(&json!({ "what": "photos" }))
+    }
+
+    fn copy(&self, photos: &[String]) -> Result<Vec<Copied>> {
+        read(&json!({ "what": "copy", "ids": photos }))
+    }
+}
+
+/// Brings new photos into all locations that want them. Says whether everything has arrived.
+fn bring_photos() -> bool {
+    static WORK: Mutex<()> = Mutex::new(());
+    static AGAIN: AtomicBool = AtomicBool::new(false);
+    AGAIN.store(true, Ordering::SeqCst);
+    // Only one at a time, because all of them want the same photos. Whoever is at work begins again after that.
+    let _work = match WORK.try_lock() {
+        Ok(work) => work,
+        Err(TryLockError::Poisoned(work)) => work.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    let mut all = false;
+    while AGAIN.swap(false, Ordering::SeqCst) {
+        all = bring_all();
+        // If iOS has ended the app in the middle, copies are left over. They would need their space for ever.
+        let _ = Swift.copy(&[]);
+    }
+    all
+}
+
+fn bring_all() -> bool {
+    let engine = ENGINE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, engine)| engine.clone());
+    let Some(engine) = engine else { return false };
+    let Ok(overview) = engine.overview() else { return false };
+    let mut wanted = overview.locations.into_iter().filter(|location| !location.photos.is_empty()).peekable();
+    if wanted.peek().is_none() {
+        return true;
+    }
+    if !Phone.sees_photos(false) {
+        return false;
+    }
+    wanted.fold(true, |all, location| {
+        let ask = |asked: &Wish| {
+            let size = match asked {
+                Wish::Photos { photos, .. } => photos.iter().map(|photo| photo.size).sum(),
+                _ => 0,
+            };
+            wish_for(&location.id, asked, LONG + Duration::from_secs(size / SLOW))
+        };
+        let answer = photos::bring(&engine, &location.id, &Swift, &ask);
+        if let Err(error) = &answer {
+            tracing::warn!("photos: {}", error.code());
+        }
+        all && answer.is_ok()
+    })
 }
 
 struct Folder {
@@ -92,6 +181,14 @@ impl System for Phone {
         true
     }
 
+    fn has_photos(&self) -> bool {
+        true
+    }
+
+    fn sees_photos(&self, asks: bool) -> bool {
+        ask_for(&json!({ "what": "see photos", "ask": asks }), LONG).is_ok_and(|answer| answer == "true")
+    }
+
     /// iOS cannot disconnect a folder, only remove it.
     fn can_pause(&self) -> bool {
         false
@@ -112,6 +209,8 @@ impl System for Phone {
             Ok(answer) => {
                 let _ = found.set(PathBuf::from(answer));
                 let _ = first.refresh();
+                // Somebody may have just said that this location gets photos.
+                let _ = ask(&json!({ "what": "bring photos" }));
             }
             Err(why) => {
                 tracing::error!("the Files app does not take a location");
@@ -177,10 +276,14 @@ fn lock(state: &Mutex<Known>) -> MutexGuard<'_, Known> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn wish(id: &str, wish: &Wish) -> Result<Answer> {
+fn wish(id: &str, asked: &Wish) -> Result<Answer> {
+    wish_for(id, asked, PATIENCE)
+}
+
+fn wish_for(id: &str, wish: &Wish, patience: Duration) -> Result<Answer> {
     let here = |why: String| Error::Here(why);
     let wish = serde_json::to_string(wish).map_err(|error| here(error.to_string()))?;
-    let answer = ask(&json!({ "what": "wish", "id": id, "wish": wish })).map_err(here)?;
+    let answer = ask_for(&json!({ "what": "wish", "id": id, "wish": wish }), patience).map_err(here)?;
     serde_json::from_str::<Result<Answer>>(&answer).map_err(|error| here(error.to_string()))?
 }
 

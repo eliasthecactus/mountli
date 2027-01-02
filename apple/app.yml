@@ -10,6 +10,8 @@ targets:
         MountliGroup: $(MOUNTLI_GROUP)
         BGTaskSchedulerPermittedIdentifiers: [ch.benavo.mountli.soon, ch.benavo.mountli.rest]
         UIBackgroundModes: [fetch, processing]
+        NSPhotoLibraryUsageDescription: Mountli brings your photos and videos into the location that you choose, if you want that.
+        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
         NSLocalNetworkUsageDescription: Mountli opens the files on servers in your network, such as a NAS.
     entitlements:
       properties: &phone { com.apple.security.application-groups: [$(MOUNTLI_GROUP)] }

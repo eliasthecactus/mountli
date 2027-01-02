@@ -10,9 +10,11 @@ import FileProvider
         var place: Shared.Place?
         var ids: [String]?
         var wish: String?
+        var ask: Bool?
     }
 
-    @objc static func begin() { Later.begin() }
+    /// `photos` brings the new ones into the locations that want them, and says whether all have arrived. That takes time.
+    @objc(begin:) static func begin(_ photos: @escaping () -> Bool) { Later.begin(photos) }
 
     @objc(ask:reply:) static func ask(_ question: String, reply: @escaping (String) -> Void) {
         Task {
@@ -43,10 +45,23 @@ import FileProvider
             return String(try await Desk.allowed(id))
         case ("wish", let id?):
             return String(decoding: try await Desk.ask(id, Data((order.wish ?? "").utf8)), as: UTF8.self)
+        case ("see photos", _):
+            return String(await Camera.sees(ask: order.ask ?? false))
+        case ("bring photos", _):
+            await Later.again()
+            return ""
+        case ("photos", _):
+            return try text(Camera.all())
+        case ("copy", _):
+            return try text(await Camera.copy(order.ids ?? []))
         default: break
         }
         throw CocoaError(.featureUnsupported)
     }
+}
+
+private func text(_ answer: some Encodable) throws -> String {
+    String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
 }
 
 enum Desk {
@@ -123,8 +138,8 @@ enum Desk {
     }
 }
 
-/// A line can break and answer at the same moment.
-private final class Once: @unchecked Sendable {
+/// Something can answer and fail at the same moment.
+final class Once: @unchecked Sendable {
     private let lock = NSLock()
     private var answer: CheckedContinuation<Data, Error>?
 

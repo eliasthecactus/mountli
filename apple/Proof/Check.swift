@@ -6,6 +6,8 @@ struct Check {
     let root: URL
     /// The address of the test server.
     let server: URL
+    /// What the system calls the folder.
+    let id: String
 
     struct Failed: Error, CustomStringConvertible {
         let description: String
@@ -58,6 +60,7 @@ struct Check {
             try write(film) { try bytes.write(to: $0) }
             try await arrives { await content("\(work)/Film.mov") == bytes }
         }
+        try await step("photos of this iPhone") { try await photos("\(work)/Camera") }
         try await step("a deletion") {
             try write(moved, .forDeleting) { try FileManager.default.removeItem(at: $0) }
             try await arrives { await status("\(work)/Archive/Old letter.txt") == 404 }
@@ -75,6 +78,41 @@ struct Check {
             let there = await content(odd.lastPathComponent.precomposedStringWithCanonicalMapping)
             guard here == there, !here.isEmpty else { throw Failed(description: "the content is different") }
         }
+    }
+
+    /// The way that `crates/system/src/photos.rs` goes as well: the app copies them, and the extension takes the copies.
+    private func photos(_ folder: String) async throws {
+        struct Wish: Encodable {
+            struct Photos: Encodable {
+                var folder: String
+                var photos: [Camera.File]
+            }
+
+            var Photos: Photos
+        }
+        guard await Camera.sees(ask: false) else { throw Failed(description: "nobody may see the photos") }
+        let all = Camera.all()
+        let copied = try await Camera.copy(Array(all.prefix(3)))
+        let files = copied.flatMap { $0 }
+        guard !copied.isEmpty, copied.allSatisfy({ !$0.isEmpty }) else {
+            throw Failed(description: "\(files.count) files of \(copied.count) photos, and there are \(all.count)")
+        }
+        let contents = files.map { try? Data(contentsOf: URL(fileURLWithPath: $0.copy)) }
+        let wish = try JSONEncoder().encode(Wish(Photos: .init(folder: folder, photos: files)))
+        let answer = String(decoding: try await Desk.ask(id, wish), as: UTF8.self)
+        guard answer == #"{"Ok":{"Photos":[\#(files.map { _ in "true" }.joined(separator: ","))]}}"# else {
+            throw Failed(description: answer)
+        }
+        for (file, here) in zip(files, contents) {
+            let there = await content("\(folder)/\(file.month)/\(file.name)")
+            guard let here, here == there, UInt64(here.count) == file.size else {
+                throw Failed(description: "\(file.name) is different on the server")
+            }
+            guard !FileManager.default.fileExists(atPath: file.copy) else {
+                throw Failed(description: "the copy of \(file.name) is still here")
+            }
+        }
+        report("\(files.count) files of \(copied.count) photos")
     }
 
     private func step(_ name: String, _ work: () async throws -> Void) async throws {

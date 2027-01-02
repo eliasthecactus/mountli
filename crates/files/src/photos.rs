@@ -80,7 +80,7 @@ impl Files {
 
     /// Whether a person has said that something with this name, or in this folder, never goes to the server.
     pub fn never_wants(&self, folder: &str, month: &str, name: &str) -> bool {
-        folder.split('/').chain(month.split('/')).chain([name]).any(|name| self.stays_here(name))
+        self.shared.options.never.stays_in(&format!("{folder}/{month}"), name)
     }
 
     /// After a new installation, nobody remembers what the server has. Two phones can have different photos with the same

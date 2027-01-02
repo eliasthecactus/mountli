@@ -91,6 +91,11 @@ impl Never {
         let name = if self.0.is_empty() { Vec::new() } else { plain(name) };
         self.0.iter().any(|pattern| fits(pattern, &name))
     }
+
+    /// The same for something in this folder, which may be a folder that stays itself.
+    pub fn stays_in(&self, folder: &str, name: &str) -> bool {
+        folder.split('/').chain([name]).any(|name| self.stays(name))
+    }
 }
 
 /// An `ü` can be one sign or two, depending on who has written it.

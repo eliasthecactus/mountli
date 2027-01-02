@@ -35,9 +35,9 @@ Mac, Windows and Linux.
 
 iPhone and iPad through TestFlight, Android as a download.
 
-- Uploads that continue when nobody has the app open
+- Uploads that continue when nobody has the app open. Done for Android. For [the iPhone](/systems/iphone#in-the-background), it is written and waits for a real one.
 - Only over Wi-Fi, for each location. Done, and for computers as well.
-- [Photos of the phone](/systems/android#photos-of-the-phone) to a location, if you want that. Done for Android. On an iPhone, this has to wait for uploads that continue without the app.
+- [Photos of the phone](/systems/android#photos-of-the-phone) to a location, if you want that. Done for Android. Not yet on an iPhone.
 
 **Done when** a photo saved in the Files app survives flight mode and a restart.
 

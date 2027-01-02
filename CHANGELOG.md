@@ -21,6 +21,7 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive, OneDrive and SharePoint.
 - **A limit for the speed** of uploads and downloads, for all locations together.
 - **More control:** names that are never uploaded, a second copy of everything in a location, limits for the speed only at certain times, all locations in one file for another computer, and changes that wait for Wi-Fi so that mobile data is saved.
+- **Phones send by themselves** what is left, also when nobody has Mountli open. On the iPhone, this has not been tried on a real one.
 - **Photos and videos of an Android phone** go to a location by themselves, sorted by month, and nothing is ever deleted.
 - **German, French and Italian** next to English.
 - **Your files in a browser**, from a NAS or home server: look, download, upload, rename, move and delete, with a password, HTTPS and a list of who is signed in. Mountli does not start for other devices without protection.

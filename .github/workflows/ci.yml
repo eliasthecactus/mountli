@@ -162,6 +162,18 @@ jobs:
       - run: npm run icons
       # The real app, with its part for the Files app inside.
       - run: scripts/apple.sh app
+      # Nobody else would notice an app that ends right after its start.
+      - run: |
+          phone=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$phone" -b
+          app=$(find src-tauri/gen/apple/build -maxdepth 3 -name 'Mountli.app' | head -1)
+          xcrun simctl install "$phone" "$app"
+          started=$(xcrun simctl launch "$phone" ch.benavo.mountli | grep -oE '[0-9]+$')
+          sleep 30
+          if ! ps -p "$started"; then
+            find ~/Library/Logs/DiagnosticReports -name 'Mountli*' -exec head -c 8000 {} \;
+            exit 1
+          fi
 
   # An app in the simulator changes files in the folder, and asks a server each time whether it arrived. Once with the
   # newest iOS, and once with an older one.

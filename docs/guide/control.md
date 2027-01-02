@@ -49,7 +49,7 @@ The system decides which network costs money, so this also works for Wi-Fi that 
 | Windows | Mobile data, and every network that is set to **Metered connection** |
 | Linux | What NetworkManager knows or guesses. Without NetworkManager, the setting is not there |
 
-On an iPhone, what waits leaves as soon as somebody uses the location in the Files app again. iOS does not wake Mountli up for it.
+On an iPhone, what waits leaves as soon as somebody uses the location in the Files app again, or when iOS [wakes Mountli up](/systems/iphone#in-the-background).
 
 ## Photos of the phone
 

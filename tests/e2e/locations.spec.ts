@@ -386,12 +386,12 @@ test("the photos of a phone go into a folder if somebody wants that, and Android
   });
   // What the app on Android offers to its window.
   await page.addInitScript(() => {
-    let allowed = false;
+    let asked = 0;
     window.android = {
       paint: () => {},
-      photos: () => allowed,
+      photos: () => asked > 1,
       askForPhotos: () => {
-        allowed = document.querySelector('[role="alert"]') !== null;
+        asked += 1;
         window.dispatchEvent(new Event("photos"));
       },
     };

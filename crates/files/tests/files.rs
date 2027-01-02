@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
-use mountli_files::{Change, Choice, Files, Link, Never, Options, State};
+use mountli_files::{Answer, Change, Choice, Files, Link, Never, Options, State, Wish};
 use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
@@ -45,6 +45,23 @@ async fn everything_that_is_done_here_happens_on_the_server() {
         assert_eq!(on_server(&server), []);
         assert_eq!(device.files.status().unwrap().here, 0);
     }
+}
+
+#[tokio::test]
+async fn waiting_ends_when_nothing_moves_and_not_before() {
+    let server = TestServer::empty().unwrap();
+    let device = device(&server);
+    device.write("/Letter.txt", "one").await.unwrap();
+    device.finish().await;
+    server.control.fall_silent();
+    device.write("/Letter.txt", "second").await.unwrap();
+    let start = Instant::now();
+    let still = Duration::from_secs(2);
+    assert!(matches!(device.files.finish(still).await, Err(Error::Unreachable(_))));
+    assert!(start.elapsed() >= still && start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    server.control.come_back();
+    assert!(matches!(device.files.answer(Wish::Finish).await, Ok(Answer::Done)));
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "second")]));
 }
 
 #[tokio::test]

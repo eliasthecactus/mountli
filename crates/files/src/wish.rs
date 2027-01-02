@@ -1,11 +1,15 @@
 //! What the interface wants from the files of a location. On the iPhone, they are in another process, so all of this can
 //! be sent.
 
+use std::time::Duration;
+
 use mountli_storage::{Result, Space, Trash, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::{Choice, Files, Item, Status};
 
+/// If nothing moves for this long, there is no use in waiting any longer.
+const STILL: Duration = Duration::from_secs(20);
 /// Nobody reads a longer list.
 const FOUND: usize = 200;
 
@@ -67,6 +71,8 @@ pub enum Wish {
     },
     /// Room on the server.
     Space,
+    /// Waits until the server has everything, as long as something moves.
+    Finish,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,6 +140,7 @@ impl Files {
             Wish::Decide { id, choice } => self.decide(id, choice)?,
             Wish::Delete { agree: true } => self.agree_to_delete(),
             Wish::Delete { agree: false } => self.undo_delete()?,
+            Wish::Finish => self.finish(STILL).await?,
         }
         Ok(Answer::Done)
     }

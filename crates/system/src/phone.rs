@@ -62,6 +62,14 @@ fn ask(question: &Value) -> std::result::Result<String, String> {
     }
 }
 
+/// Before the app starts. Only then, iOS takes work for the time when nobody has the app open.
+pub fn begin() {
+    if let Some(class) = AnyClass::get(c"MountliPhone") {
+        // SAFETY: the class has this method, `+begin`, which takes nothing and answers nothing.
+        let () = unsafe { msg_send![class, begin] };
+    }
+}
+
 struct Folder {
     id: String,
     path: Arc<OnceLock<PathBuf>>,

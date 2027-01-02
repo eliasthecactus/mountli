@@ -124,6 +124,7 @@ pub fn run() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("MOUNTLI_LOG").unwrap_or_else(|_| "warn".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
 
+    mountli_system::before_the_start();
     let mut app = tauri::Builder::default();
     #[cfg(desktop)]
     if own_dir().is_none() {

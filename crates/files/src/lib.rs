@@ -1026,10 +1026,37 @@ impl Files {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+
+    /// The same for somebody who cannot wait for ever: it ends with an error if nothing moves for this long. A server
+    /// that was away gets another chance at once.
+    pub async fn finish(&self, still: Duration) -> Result<()> {
+        if matches!(self.status()?.link, Link::Offline(_)) {
+            self.wake();
+        }
+        let (mut last, mut moved) = (None, Instant::now());
+        loop {
+            match tokio::time::timeout(LOOK, self.finished()).await {
+                Ok(Err(error)) if !matches!(error, Error::Unreachable(_)) || self.saves() => return Err(error),
+                Ok(Err(_)) => tokio::time::sleep(LOOK).await,
+                Ok(Ok(())) => return Ok(()),
+                Err(_) => {}
+            }
+            let Status { waiting_changes, waiting_bytes, transfers, .. } = self.status()?;
+            let sent: u64 = transfers.iter().map(|transfer| transfer.done).sum();
+            let now = Some((waiting_changes, waiting_bytes, sent));
+            if now != last {
+                (last, moved) = (now, Instant::now());
+            } else if moved.elapsed() >= still {
+                return Err(Error::Unreachable("nothing moves".to_owned()));
+            }
+        }
+    }
 }
 
 /// Enough for a screen.
 const SOME: usize = 20;
+/// How often somebody who waits has another look.
+const LOOK: Duration = Duration::from_millis(250);
 
 fn here_or_full(error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::StorageFull { Error::Full } else { here(error) }

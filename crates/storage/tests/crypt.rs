@@ -238,7 +238,8 @@ async fn damage_is_an_error_and_never_wrong_bytes() {
 #[tokio::test]
 async fn a_transfer_that_stops_does_not_look_like_the_end() {
     let (server, storage) = empty();
-    let content = vec![7; 3 << 20];
+    // More than a system holds ready for a program that does not read.
+    let content = vec![7; 24 << 20];
     let file = new(&server, put(&storage, "/film.mov", &Expect::Absent, content.clone())).await;
     let entry = storage.look("/film.mov", false).await.unwrap();
     let mut pieces = storage.stream("/film.mov", 0..entry.size, entry.mark.as_ref()).await.unwrap();

@@ -218,7 +218,7 @@
   "Delete {} files in {}?": "{} Dateien in {} löschen?",
   "They are still on the server. Open Mountli to decide.": "Sie sind noch auf dem Server. Öffne Mountli, um zu entscheiden.",
   "there are too many files in one folder": "in einem Ordner sind zu viele Dateien",
-  "a link can only be deleted on the server": "eine Verknüpfung lässt sich nur auf dem Server löschen",
+  "a link can only be changed on the server": "eine Verknüpfung lässt sich nur auf dem Server ändern",
   "this folder has two names, and one of them is a link": "dieser Ordner hat zwei Namen, und einer davon ist eine Verknüpfung",
   "the folders in it have no end": "die Ordner darin haben kein Ende",
   "The folders in it have no end.": "Die Ordner darin haben kein Ende.",

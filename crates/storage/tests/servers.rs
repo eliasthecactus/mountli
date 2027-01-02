@@ -260,6 +260,7 @@ async fn check(server: Server) {
     assert_eq!(storage.look(&other, false).await, Err(Error::Absent));
 
     a_link_goes_without_its_target(&storage, &name).await;
+    names_of_another_system_can_go(&storage, &name).await;
     if name == "Nextcloud" {
         the_trash_gives_everything_back(&storage, &format!("{top}/Trash & more")).await;
     } else {
@@ -375,11 +376,19 @@ async fn a_link_goes_without_its_target(storage: &Storage, name: &str) {
     for entry in found.iter().filter(|entry| !["Other", "Empty"].contains(&entry.name.as_str())) {
         let (path, link) = (format!("{top}/{}", entry.name), entry.name.starts_with("Link"));
         let inside = if entry.folder { names(storage.list(&path).await.unwrap()) } else { Vec::new() };
+        let aside = format!("{top}/Moved {}", entry.name);
+        let moved = storage.rename(&path, &aside, entry.folder).await;
+        others(&format!("moving {}", entry.name)).await;
+        if moved.is_ok() {
+            storage.rename(&aside, &path, entry.folder).await.unwrap();
+        } else if !link || name.contains("SSH") || !matches!(moved, Err(Error::Refused(_))) {
+            wrong.push(format!("moving {}: {moved:?}", entry.name));
+        }
         let answer = match entry.folder {
             true => storage.delete_folder(&path).await,
             false => storage.delete_file(&path, None).await,
         };
-        println!("{name}: {} {inside:?}: {answer:?}", entry.name);
+        println!("{name}: {} {inside:?}: {moved:?}, {answer:?}", entry.name);
         let fine = match &answer {
             Ok(()) => storage.look(&path, entry.folder).await == Err(Error::Absent),
             // Nobody hears of a link that the server does not show, until the folder is not empty at the end.
@@ -393,6 +402,28 @@ async fn a_link_goes_without_its_target(storage: &Storage, name: &str) {
         others(&entry.name).await;
     }
     assert!(wrong.is_empty(), "{name}: {wrong:#?}");
+}
+
+/// Samba shows names that Windows does not allow in another way. Mountli must not take that for a link.
+async fn names_of_another_system_can_go(storage: &Storage, name: &str) {
+    let top = format!("/Names of {name}");
+    let found = match storage.list(&top).await {
+        Err(Error::Absent) => return,
+        found => found.unwrap(),
+    };
+    println!("{name}: {:?}", names(found.clone()));
+    for entry in found {
+        let path = format!("{top}/{}", entry.name);
+        if entry.folder {
+            let away = format!("{top}/{}", storage.away(&entry.name));
+            storage.rename(&path, &away, true).await.unwrap_or_else(|error| panic!("{name}: moving {path}: {error:?}"));
+            storage.delete_folder(&away).await.unwrap_or_else(|error| panic!("{name}: {path}: {error:?}"));
+            assert_eq!(storage.look(&away, true).await, Err(Error::Absent), "{name}: {path}");
+        } else {
+            storage.delete_file(&path, None).await.unwrap_or_else(|error| panic!("{name}: {path}: {error:?}"));
+        }
+    }
+    assert_eq!(storage.list(&top).await.unwrap(), [], "{name}");
 }
 
 async fn the_trash_gives_everything_back(storage: &Storage, top: &str) {

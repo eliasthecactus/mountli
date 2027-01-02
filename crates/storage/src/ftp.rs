@@ -28,6 +28,8 @@ use crate::{
 };
 
 const PIECE: usize = 64 * 1024;
+/// Every link in a list costs two more questions, and a folder can have thousands.
+const LINKS: usize = 1_000;
 /// Every transfer needs a connection of its own, and many servers allow only a few.
 const CONNECTIONS: usize = 4;
 /// A server ends a connection that is not used, often after a minute or more.
@@ -359,34 +361,38 @@ impl Connection {
 
     async fn list(&mut self, folder: &str) -> Result<Vec<Entry>> {
         match self.list_once(folder).await {
-            Err(error) => Err(self.sure(folder, true, error).await),
+            Err(error) => self.sure(folder, true, error).await.map(|_| Vec::new()),
             entries => entries,
         }
     }
 
     async fn look(&mut self, path: &str, folder: bool) -> Result<Entry> {
         match self.look_once(path, folder).await {
-            Err(error) => Err(self.sure(path, folder, error).await),
+            Err(error) => self.sure(path, folder, error).await,
             entry => entry,
         }
     }
 
     /// Finds out whether something was refused because it is not there, from the folder that it should be in. A folder
-    /// with this name is not the file that somebody asked for.
-    async fn sure(&mut self, path: &str, folder: bool, error: Error) -> Error {
+    /// with this name is not the file that somebody asked for. About a link to a folder, some servers say nothing more
+    /// than what is in the list.
+    async fn sure(&mut self, path: &str, folder: bool, error: Error) -> Result<Entry> {
         let mut at = path;
         while let (Error::Refused(_), Some((parent, name))) = (&error, at.rsplit_once('/')) {
             match self.list_once(if parent.is_empty() { "/" } else { parent }).await {
                 Ok(entries) => {
-                    let found = entries.iter().find(|entry| entry.name == name);
-                    let other = |entry: &Entry| at == path && !folder && entry.folder;
-                    return if found.is_none_or(other) { Error::Absent } else { error };
+                    let found = entries.into_iter().find(|entry| entry.name == name);
+                    return match found {
+                        Some(entry) if at == path && !folder && !entry.folder => Ok(entry),
+                        Some(_) if at != path || folder => Err(error),
+                        _ => Err(Error::Absent),
+                    };
                 }
                 Err(Error::Refused(_)) => at = parent,
-                Err(other) => return other,
+                Err(other) => return Err(other),
             }
         }
-        error
+        Err(error)
     }
 
     async fn list_once(&mut self, folder: &str) -> Result<Vec<Entry>> {
@@ -406,22 +412,35 @@ impl Connection {
             return Err(too_many());
         }
         let parse = |line: &String| ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line)).ok();
-        let found = lines.iter().filter_map(parse);
-        let found = found.filter(|file| possible(file.name()));
-        Ok(found
-            .map(|file| {
-                let (folder, size) = (file.is_directory(), file.size() as u64);
-                // The time is only exact to the minute, and for older files to the day.
-                let day = digits(file.modified())[..8].to_owned();
-                Entry {
-                    name: file.name().to_owned(),
-                    folder,
-                    size: if folder { 0 } else { size },
-                    modified: Some(file.modified()),
-                    mark: (!folder).then(|| Mark::digits(size, &day)),
+        let found: Vec<_> = lines.iter().filter_map(parse).filter(|file| possible(file.name())).collect();
+        let (mut entries, mut links) = (Vec::with_capacity(found.len()), 0);
+        for file in found {
+            let (is_folder, size) = (file.is_directory(), file.size() as u64);
+            // The time is only exact to the minute, and for older files to the day.
+            let day = digits(file.modified())[..8].to_owned();
+            let mut entry = Entry {
+                name: file.name().to_owned(),
+                folder: is_folder,
+                size: if is_folder { 0 } else { size },
+                modified: Some(file.modified()),
+                mark: (!is_folder).then(|| Mark::digits(size, &day)),
+            };
+            // The list has the size and the time of the link, and every other answer those of the file behind it. For a
+            // link to a folder there is no other answer, see `look`.
+            if file.is_symlink() {
+                links += 1;
+                if links <= LINKS {
+                    let path = format!("{}/{}", folder.trim_end_matches('/'), entry.name);
+                    match self.look_once(&path, false).await {
+                        Ok(there) => entry = there,
+                        Err(error @ Error::Unreachable(_)) => return Err(error),
+                        Err(_) => {}
+                    }
                 }
-            })
-            .collect())
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
     }
 
     async fn look_once(&mut self, path: &str, folder: bool) -> Result<Entry> {

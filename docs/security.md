@@ -61,7 +61,7 @@ The interface in a browser cannot ask for a file with logins. A browser that som
 
 A server can answer anything. Mountli therefore has limits that no honest server reaches:
 
-- **Deleting stays inside.** Somebody else can put a link into a shared folder. Only the link is deleted, or Mountli refuses. This is tried with OpenSSH, two FTP servers and several versions of Samba on every change.
+- **Deleting stays inside.** Somebody else can put a link into a shared folder. Only the link is moved or deleted, or Mountli refuses. This is tried with OpenSSH, two FTP servers and several versions of Samba on every change. One gap stays with Samba before 4.22: somebody who replaces a folder with a link in the moment between the last look and the deletion cannot be noticed.
 - **Nothing has no end.** A folder has at most a million files, its list takes at most 15 minutes, and what should stay on this device goes at most 100 folders deep.
 - **A wrong size stops one file**, and not the others.
 - **A server cannot send Mountli anywhere it likes.** It follows to another address only over HTTPS, and within the same server also without it. A connection with HTTPS never goes on without.

@@ -40,7 +40,8 @@ If somebody has the file open for reading, such as a film, they can go on. If a 
 
 - **Changes** are recognised by size and time.
 - **Files that Windows protects**, such as the recycle bin of a disk, are left out.
-- **Links on the server** look like ordinary files and folders, as Samba does not always say that they are links. Mountli finds out and deletes only the link, never what it leads to. With Samba before 4.22, which many a NAS has, that is not possible: then Mountli says so and deletes nothing, and the link has to be deleted on the server.
+- **Links on the server** look like ordinary files and folders, as Samba does not always say that they are links. Before Mountli moves or deletes something, it finds out whether the server means a link, and then only the link moves or goes, and not what it leads to. With Samba before 4.22, which many a NAS has, the server itself cannot do this for most links. Then Mountli says so and changes nothing, and the link has to be changed on the server.
+- **A link that leads nowhere** is not shown by Samba at all. A folder with one in it loses everything else when you delete it, and then stays, and Mountli says that something is in it that the server does not show.
 - **Names** with signs that Windows does not allow, such as `?` or `:`, are stored in the same way as by a Mac. Both show them correctly.
 - **Folders that lead to another server** (DFS) work if your location begins there. Mountli does not follow such a folder in the middle, because it would have to show your password to a server that you have not named.
 - **Without a password**, leave the user name empty. That works for folders that are open to everybody.

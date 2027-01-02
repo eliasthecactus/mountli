@@ -90,7 +90,7 @@ impl Device {
         let copies: Vec<_> = copies.collect();
         let there = place.runtime.block_on(place.files.take_photos(&folder, &copies, STILL))?;
         for (photo, _) in photos.iter().zip(there).filter(|(_, there)| *there) {
-            self.engine.add_photo(&place.id, &photo.key())?;
+            self.engine.add_photo(&place.id, &photo.key(), true)?;
         }
         Ok(())
     }

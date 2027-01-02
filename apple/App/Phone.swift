@@ -47,6 +47,9 @@ import FileProvider
             return String(decoding: try await Desk.ask(id, Data((order.wish ?? "").utf8)), as: UTF8.self)
         case ("see photos", _):
             return String(await Camera.sees(ask: order.ask ?? false))
+        case ("bring photos", _):
+            await Later.again()
+            return ""
         case ("photos", _):
             return try text(Camera.all())
         case ("copy", _):

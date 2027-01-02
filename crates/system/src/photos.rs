@@ -2,12 +2,14 @@
 //! files. On Android, both is the same, so that has a way of its own: `crates/ffi/src/device/photos.rs`.
 
 use mountli_engine::Engine;
-use mountli_files::{Answer, Photo, Wish};
+use mountli_files::{Answer, Photo, Wish, only_these};
 use mountli_storage::{Error, Result};
 use serde::Deserialize;
 
 /// At most this many are copied before the server has them.
 const SOME: usize = 8;
+/// After so many portions in a row that the server does not want, it is not about single photos.
+const REFUSED: usize = 5;
 
 /// The photos of this phone. Only Swift can reach them.
 pub trait Camera {
@@ -22,7 +24,8 @@ pub trait Camera {
 #[derive(Debug, Deserialize)]
 pub struct Copied(pub Vec<Photo>);
 
-/// Everything that this location has never got. `ask` reaches its files.
+/// Everything that this location has never got. `ask` reaches its files. What the server does not take is an error at the
+/// end, after all the others have arrived.
 pub fn bring(
     engine: &Engine,
     location: &str,
@@ -41,7 +44,7 @@ pub fn bring(
     take(folder, Vec::new())?;
     let mut new = camera.all()?;
     new.retain(|photo| !known.contains(photo));
-    let mut left = &new[..];
+    let (mut left, mut answer, mut refused) = (&new[..], Ok(()), 0);
     while !left.is_empty() {
         let copied = camera.copy(&left[..left.len().min(SOME)])?;
         if copied.is_empty() || copied.len() > left.len() {
@@ -50,17 +53,33 @@ pub fn bring(
         let (now, next) = left.split_at(copied.len());
         left = next;
         // Somebody may have changed their mind in the meantime.
-        let (folder, _) = engine.photos(location)?;
-        let files = copied.iter().flat_map(|Copied(files)| files.clone()).collect();
-        let mut there = take(folder, files)?.into_iter();
+        let ((folder, _), never) = (engine.photos(location)?, engine.never(location)?);
+        let wanted = |photo: &&Photo| !never.stays_in(&format!("{folder}/{}", photo.month), &photo.name);
+        let files: Vec<Photo> = copied.iter().flat_map(|Copied(files)| files).filter(wanted).cloned().collect();
+        let mut there = if files.is_empty() {
+            Vec::new().into_iter()
+        } else {
+            match take(folder.clone(), files) {
+                Ok(there) => {
+                    refused = 0;
+                    there.into_iter()
+                }
+                Err(error) if only_these(&error) && refused + 1 < REFUSED => {
+                    (answer, refused) = (Err(error.into()), refused + 1);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         for (photo, Copied(files)) in now.iter().zip(&copied) {
-            let arrived = there.by_ref().take(files.len()).filter(|arrived| *arrived).count();
-            if arrived == files.len() && arrived > 0 {
-                engine.add_photo(location, photo)?;
+            let wanted = files.iter().filter(wanted).count();
+            let arrived = there.by_ref().take(wanted).filter(|arrived| *arrived).count();
+            if arrived == wanted && !files.is_empty() {
+                engine.add_photo(location, photo, wanted > 0)?;
             }
         }
     }
-    Ok(())
+    answer
 }
 
 #[cfg(test)]
@@ -159,6 +178,44 @@ mod tests {
         bring().unwrap();
         assert_eq!(there(), ["/Camera/2027/01/1.HEIC", "/Camera/2027/01/2.HEIC", "/Camera/2027/01/3.HEIC"]);
         assert_eq!(album.copied.get(), 4);
+
+        // The server never takes one of them, and that stops nobody else.
+        album.photos.borrow_mut().splice(
+            0..0,
+            [
+                ("g", vec![("7.MOV", "a long film")]),
+                ("f", vec![("6.HEIC", "a bird")]),
+                ("e", vec![("5.HEIC", "a dog")]),
+            ],
+        );
+        let small = |wish: &Wish| match wish {
+            Wish::Photos { photos, .. } if photos.iter().any(|photo| photo.name == "7.MOV") => {
+                photos.iter().for_each(|photo| fs::remove_file(&photo.copy).unwrap());
+                Err(Error::Refused("too large".to_owned()))
+            }
+            wish => ask(wish),
+        };
+        assert!(super::bring(&engine, &id, &album, &small).is_err());
+        assert!(there().contains(&"/Camera/2027/01/5.HEIC".to_owned()));
+        let known = engine.photos(&id).unwrap().1;
+        assert!(known.contains("e") && !known.contains("g"));
+
+        // Nobody wants films there. They are copied once to find out their names, and come as soon as the rule is gone.
+        let change = |never: serde_json::Value| {
+            let mut form = form("Camera");
+            form["never"] = never;
+            engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        };
+        change(json!(["*.mov"]));
+        bring().unwrap();
+        let before = album.copied.get();
+        bring().unwrap();
+        assert_eq!(album.copied.get(), before);
+        assert!(there().contains(&"/Camera/2027/01/6.HEIC".to_owned()));
+        assert!(!there().contains(&"/Camera/2027/01/7.MOV".to_owned()));
+        change(json!([]));
+        bring().unwrap();
+        assert!(there().contains(&"/Camera/2027/01/7.MOV".to_owned()));
 
         // No answer, and the photo is not forgotten.
         album.photos.borrow_mut().insert(0, ("d", vec![("4.HEIC", "a tree")]));

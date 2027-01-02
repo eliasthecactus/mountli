@@ -10,6 +10,8 @@ use crate::{Choice, Files, Item, Photo, Status};
 
 /// If nothing moves for this long, there is no use in waiting any longer.
 const STILL: Duration = Duration::from_secs(20);
+/// After the last piece of a large video, a server can need some minutes until it says that it has it.
+const THINKS: Duration = Duration::from_secs(200);
 /// Nobody reads a longer list.
 const FOUND: usize = 200;
 
@@ -138,7 +140,7 @@ impl Files {
             Wish::Trash => return Ok(Answer::Trash(self.trash().await?)),
             Wish::Recover { id } => return Ok(Answer::Recovered(self.recover(&id).await?)),
             Wish::Photos { folder, photos } => {
-                return Ok(Answer::Photos(self.take_photos(&folder, &photos, STILL).await?));
+                return Ok(Answer::Photos(self.take_photos(&folder, &photos, THINKS).await?));
             }
             Wish::Space => return Ok(Answer::Space(self.space().await)),
             Wish::Restore { id, version } => self.restore(id, &version).await?,

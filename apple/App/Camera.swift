@@ -22,8 +22,8 @@ enum Camera {
     private static let parts: [PHAssetResourceType] = [.photo, .alternatePhoto, .video, .pairedVideo, .audio]
     /// More than that is not copied at once, because it needs its space twice until the server has it.
     private static let most: UInt64 = 200 << 20
-    /// Some have to come from iCloud first. One that takes longer does not keep the others waiting, and iOS goes on with
-    /// it, so the next time it may be there.
+    /// Some have to come from iCloud first. One that takes longer does not keep the others waiting, and begins again the
+    /// next time.
     private static let patience: TimeInterval = 10 * 60
     /// After this, no other one begins, so that Rust gets its answer in time.
     private static let enough: TimeInterval = 4 * 60
@@ -39,11 +39,13 @@ enum Camera {
         return status == .authorized || status == .limited
     }
 
-    /// The newest first, without screenshots and without albums of others.
+    /// The newest first, without screenshots, hidden photos and albums of others.
     static func all() -> [String] {
         let wish = PHFetchOptions()
         wish.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         wish.includeAssetSourceTypes = .typeUserLibrary
+        // Without this, only the best picture of a burst would come. What somebody has hidden stays hidden.
+        wish.includeAllBurstAssets = true
         var found: [String] = []
         PHAsset.fetchAssets(with: wish).enumerateObjects { photo, _, _ in
             if !photo.mediaSubtypes.contains(.photoScreenshot) { found.append(photo.localIdentifier) }
@@ -59,7 +61,9 @@ enum Camera {
         try? FileManager.default.removeItem(at: folder)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var known: [String: PHAsset] = [:]
-        PHAsset.fetchAssets(withLocalIdentifiers: photos, options: nil).enumerateObjects { photo, _, _ in
+        let wish = PHFetchOptions()
+        wish.includeAllBurstAssets = true
+        PHAsset.fetchAssets(withLocalIdentifiers: photos, options: wish).enumerateObjects { photo, _, _ in
             known[photo.localIdentifier] = photo
         }
         let start = Date()
@@ -78,10 +82,11 @@ enum Camera {
         form.locale = Locale(identifier: "en_US_POSIX")
         form.dateFormat = "yyyy/MM"
         var files: [File] = []
+        let end = Date() + patience
         for part in PHAssetResource.assetResources(for: photo) where parts.contains(part.type) {
             let copy = folder.appendingPathComponent(UUID().uuidString)
             do {
-                try await write(part, to: copy)
+                try await write(part, to: copy, until: end)
                 let size = try copy.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 let taken = File.Moment(
                     secs_since_epoch: UInt64(max(0, date.timeIntervalSince1970)), nanos_since_epoch: 0)
@@ -99,7 +104,7 @@ enum Camera {
         return files
     }
 
-    private static func write(_ part: PHAssetResource, to file: URL) async throws {
+    private static func write(_ part: PHAssetResource, to file: URL, until end: Date) async throws {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         _ = try await withCheckedThrowingContinuation { answer in
@@ -107,7 +112,7 @@ enum Camera {
             PHAssetResourceManager.default().writeData(for: part, toFile: file, options: options) { error in
                 once.done(error.map { .failure($0) } ?? .success(Data()))
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + patience) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + max(0, end.timeIntervalSinceNow)) {
                 once.done(.failure(CocoaError(.userCancelled)))
             }
         }

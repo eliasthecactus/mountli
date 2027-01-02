@@ -381,15 +381,20 @@ impl Engine {
         }
     }
 
-    /// The folder in a location that gets the photos of this phone, and the photos that it has got already.
+    /// The folder in a location that gets the photos of this phone, and the photos about which nothing is left to do.
     pub fn photos(&self, id: &str) -> Result<(String, HashSet<String>)> {
         let store = &lock(&self.state).store;
         Ok((store.location(id)?.photos, store.photos(id)?))
     }
 
-    /// From now on, the location has this photo.
-    pub fn add_photo(&self, id: &str, photo: &str) -> Result<()> {
-        lock(&self.state).store.add_photo(id, photo)
+    /// The names that never go to this location.
+    pub fn never(&self, id: &str) -> Result<Never> {
+        Ok(Never::new(lock(&self.state).store.location(id)?.never))
+    }
+
+    /// From now on, the location has this photo. Or nobody wants it there, as long as the rules stay the same.
+    pub fn add_photo(&self, id: &str, photo: &str, wanted: bool) -> Result<()> {
+        lock(&self.state).store.add_photo(id, photo, wanted)
     }
 
     fn ask(&self, id: &str, wish: Wish) -> Result<Answer> {

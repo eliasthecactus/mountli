@@ -10,7 +10,11 @@
 use std::{
     path::PathBuf,
     ptr::NonNull,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -35,8 +39,11 @@ use crate::{
 
 /// iOS has to start the extension first, which then may ask the server.
 const PATIENCE: Duration = Duration::from_secs(50);
-/// A photo may have to come from iCloud first and then go to the server, and a person may think about a question.
+/// A photo may have to come from iCloud first, and a person may think about a question.
 const LONG: Duration = Duration::from_secs(15 * 60);
+/// Photos that go to the server may take longer, because a video can have any size. In a second, even a slow connection
+/// brings this many bytes of it there.
+const SLOW: u64 = 64 << 10;
 /// How long the interface waits for the first answer about a location.
 const FIRST: Duration = Duration::from_millis(1_500);
 /// How old an answer may be.
@@ -108,8 +115,24 @@ impl Camera for Swift {
 /// Brings new photos into all locations that want them. Says whether everything has arrived.
 fn bring_photos() -> bool {
     static WORK: Mutex<()> = Mutex::new(());
-    // One after the other, because all of them want the same photos.
-    let _work = WORK.lock().unwrap_or_else(PoisonError::into_inner);
+    static AGAIN: AtomicBool = AtomicBool::new(false);
+    AGAIN.store(true, Ordering::SeqCst);
+    // Only one at a time, because all of them want the same photos. Whoever is at work begins again after that.
+    let _work = match WORK.try_lock() {
+        Ok(work) => work,
+        Err(TryLockError::Poisoned(work)) => work.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    let mut all = false;
+    while AGAIN.swap(false, Ordering::SeqCst) {
+        all = bring_all();
+        // If iOS has ended the app in the middle, copies are left over. They would need their space for ever.
+        let _ = Swift.copy(&[]);
+    }
+    all
+}
+
+fn bring_all() -> bool {
     let engine = ENGINE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, engine)| engine.clone());
     let Some(engine) = engine else { return false };
     let Ok(overview) = engine.overview() else { return false };
@@ -121,7 +144,13 @@ fn bring_photos() -> bool {
         return false;
     }
     wanted.fold(true, |all, location| {
-        let ask = |asked: &Wish| wish_for(&location.id, asked, LONG);
+        let ask = |asked: &Wish| {
+            let size = match asked {
+                Wish::Photos { photos, .. } => photos.iter().map(|photo| photo.size).sum(),
+                _ => 0,
+            };
+            wish_for(&location.id, asked, LONG + Duration::from_secs(size / SLOW))
+        };
         let answer = photos::bring(&engine, &location.id, &Swift, &ask);
         if let Err(error) = &answer {
             tracing::warn!("photos: {}", error.code());
@@ -180,8 +209,8 @@ impl System for Phone {
             Ok(answer) => {
                 let _ = found.set(PathBuf::from(answer));
                 let _ = first.refresh();
-                // Somebody may have just said that this location gets them.
-                bring_photos();
+                // Somebody may have just said that this location gets photos.
+                let _ = ask(&json!({ "what": "bring photos" }));
             }
             Err(why) => {
                 tracing::error!("the Files app does not take a location");

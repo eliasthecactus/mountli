@@ -35,6 +35,8 @@ const STEPS: &[&str] = &[
      CREATE TABLE photo (
         location TEXT NOT NULL REFERENCES location (id) ON DELETE CASCADE,
         photo TEXT NOT NULL,
+        -- For a photo with a name that nobody wants there: the rules from that time. With others, it may be wanted.
+        unwanted TEXT,
         PRIMARY KEY (location, photo)
      ) STRICT, WITHOUT ROWID;",
 ];
@@ -178,15 +180,22 @@ impl Store {
         Ok(())
     }
 
-    /// The photos that this location has got already.
+    /// The photos that this location has got already, and those with a name that nobody wants there.
     pub fn photos(&self, id: &str) -> Result<HashSet<String>> {
-        let mut query = self.db.prepare("SELECT photo FROM photo WHERE location = ?1")?;
+        let mut query = self.db.prepare(
+            "SELECT photo FROM photo JOIN location ON location.id = photo.location
+             WHERE location.id = ?1 AND (unwanted IS NULL OR unwanted = location.photos || location.never)",
+        )?;
         let photos = query.query_map([id], |row| row.get(0))?;
         Ok(photos.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn add_photo(&self, id: &str, photo: &str) -> Result<()> {
-        self.db.execute("INSERT OR IGNORE INTO photo (location, photo) VALUES (?1, ?2)", [id, photo])?;
+    pub fn add_photo(&self, id: &str, photo: &str, wanted: bool) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO photo (location, photo, unwanted)
+             SELECT id, ?2, CASE WHEN ?3 THEN NULL ELSE photos || never END FROM location WHERE id = ?1",
+            params![id, photo, wanted],
+        )?;
         Ok(())
     }
 
@@ -236,8 +245,12 @@ mod tests {
         }
         assert_eq!(store.locations().unwrap(), [place("a"), place("b")]);
         for _ in 0..2 {
-            store.add_photo("a", "1").unwrap();
+            store.add_photo("a", "1", true).unwrap();
         }
+        store.add_photo("b", "2", false).unwrap();
+        assert_eq!(store.photos("b").unwrap(), ["2".to_owned()].into());
+        // With other rules, somebody may want it.
+        store.set_location(&Saved { never: vec!["*.mov".to_owned()], ..place("b") }).unwrap();
         // They stay known when the location changes, and not when it is removed.
         store.set_location(&Saved { photos: String::new(), ..place("a") }).unwrap();
         assert_eq!(store.photos("a").unwrap(), ["1".to_owned()].into());

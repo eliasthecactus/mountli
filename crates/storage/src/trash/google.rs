@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{Back, ENOUGH, SHOWN, Trash, Trashed, fits, known_as};
 use crate::{
-    Error, Result,
+    Error, Result, documents,
     drive::{AT_ONCE, Drive, FOLDER, GOOGLE, PAGES, address, called, list, nonsense, number, time},
 };
 
@@ -191,7 +191,8 @@ impl Drive {
         }
         let mut change = json!({ "trashed": false });
         if found["name"] != json!(item.name) {
-            change["name"] = json!(item.name);
+            let document = documents::is_one(&found);
+            change["name"] = json!(if document { documents::at_google(&item.name) } else { &item.name });
         }
         let change = change.to_string();
         let url = address(GOOGLE, &[id], &[("fields", WANTED), ("supportsAllDrives", "true")])?;

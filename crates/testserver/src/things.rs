@@ -27,11 +27,20 @@ struct Thing {
     above: String,
     /// A folder has none.
     text: Option<String>,
+    /// How Google calls it, if it is no file.
+    kind: Option<String>,
     modified: u64,
     /// When somebody has deleted this itself, and not only a folder around it.
     gone: Option<u64>,
     /// Whether this person may bring it back.
     mine: bool,
+}
+
+impl Thing {
+    fn mime(&self) -> &str {
+        let usual = if self.text.is_some() { "text/plain" } else { FOLDER };
+        self.kind.as_deref().unwrap_or(usual)
+    }
 }
 
 #[derive(Default)]
@@ -100,9 +109,17 @@ impl Things {
                 let from = word(&question.query, "pageToken").parse().unwrap_or_default();
                 json(Some(self.google_list(&word(&question.query, "q"), &fields, from)))
             }
-            Some(id) if question.change => json(self.google_change(&id[1..], &question.body, &fields)),
+            Some(id) if question.change => {
+                let above = word(&question.query, "addParents");
+                json(self.google_change(&id[1..], &question.body, &above, &fields))
+            }
             Some(id) if question.query.contains("alt=media") => {
-                self.text(&id[1..]).map_or_else(nothing, IntoResponse::into_response)
+                let document = self.all.get(&id[1..]).is_some_and(|thing| thing.kind.is_some());
+                let why = json!({ "error": { "code": 403, "errors": [{ "reason": "fileNotDownloadable" }] } });
+                match self.text(&id[1..]) {
+                    None if document => (StatusCode::FORBIDDEN, Json(why)).into_response(),
+                    text => text.map_or_else(nothing, IntoResponse::into_response),
+                }
             }
             Some(id) => json(self.google_about(&id[1..], &fields)),
             None => nothing(),
@@ -121,7 +138,8 @@ impl Things {
     fn add(&mut self, above: &str, name: &str, text: Option<String>) -> String {
         let modified = self.tick();
         let id = format!("n{modified:08}");
-        let thing = Thing { name: name.to_owned(), above: above.to_owned(), text, modified, gone: None, mine: true };
+        let (name, above) = (name.to_owned(), above.to_owned());
+        let thing = Thing { name, above, text, kind: None, modified, gone: None, mine: true };
         self.all.insert(id.clone(), thing);
         id
     }
@@ -155,6 +173,13 @@ impl Things {
             self.child(&above, name).unwrap_or_else(|| self.add(&above, name, None))
         });
         self.add(&above, name, text.map(str::to_owned))
+    }
+
+    /// At Google, such as a `document`. Nobody can read it as a file.
+    pub fn put_document(&mut self, path: &str, kind: &str) -> String {
+        let id = self.put(path, None);
+        self.all.get_mut(&id).expect("the new one").kind = Some(format!("application/vnd.google-apps.{kind}"));
+        id
     }
 
     pub fn throw_away(&mut self, path: &str) -> String {
@@ -196,7 +221,7 @@ impl Things {
             Some(thing) => {
                 let mut all = json!({
                     "id": id, "name": thing.name, "modifiedTime": time(thing.modified), "trashed": self.trashed(id),
-                    "mimeType": if thing.text.is_some() { "text/plain" } else { FOLDER },
+                    "mimeType": thing.mime(),
                     "explicitlyTrashed": thing.gone.is_some(), "capabilities": { "canUntrash": thing.mine },
                     "parents": [thing.above],
                 });
@@ -223,15 +248,22 @@ impl Things {
             let (_, rest) = question.split_once(before)?;
             rest.split_once(after).map(|(part, _)| part.replace(r"\'", "'").replace(r"\\", r"\"))
         };
-        let name = part("name = '", "' and ");
+        // Either a file with this name, or a document with another one.
+        let either = part("(name = '", "' or (").zip(part(" or (name = '", "' and mimeType = '"));
+        let kind = part("' and mimeType = '", "'))");
+        let name = part("name = '", "' and ").filter(|_| either.is_none());
+        let question = question.split_once(")) and ").map_or(question, |(_, rest)| rest);
         let places: Vec<_> = question.split(" in parents").filter_map(|text| text.rsplit('\'').nth(1)).collect();
         let places: Vec<_> = places.into_iter().map(|id| if id == "root" { TOP } else { id }).collect();
         let fits = |id: &str, thing: &Thing| {
             name.as_ref().is_none_or(|name| *name == thing.name)
+                && either.as_ref().is_none_or(|(file, document)| {
+                    *file == thing.name || (*document == thing.name && kind == thing.kind)
+                })
                 && (!question.contains(" in parents") || places.contains(&thing.above.as_str()))
                 && question.contains(&format!("trashed = {}", self.trashed(id)))
-                && !(question.contains("mimeType = ") && thing.text.is_some())
-                && !(question.contains("mimeType != ") && thing.text.is_none())
+                && !(question.contains("mimeType = ") && thing.mime() != FOLDER)
+                && !(question.contains("mimeType != ") && thing.mime() == FOLDER)
         };
         let mut found: Vec<_> = self.all.iter().filter(|(id, thing)| fits(id, thing)).collect();
         found.sort_by_key(|(_, thing)| std::cmp::Reverse(thing.modified));
@@ -244,7 +276,7 @@ impl Things {
         answer
     }
 
-    fn google_change(&mut self, id: &str, change: &Value, fields: &str) -> Option<Value> {
+    fn google_change(&mut self, id: &str, change: &Value, above: &str, fields: &str) -> Option<Value> {
         let now = self.tick();
         let thing = self.all.get_mut(id)?;
         match change["trashed"].as_bool() {
@@ -255,7 +287,7 @@ impl Things {
         if let Some(name) = change["name"].as_str() {
             name.clone_into(&mut thing.name);
         }
-        if let Some(above) = change["addParents"][0].as_str() {
+        if !above.is_empty() {
             above.clone_into(&mut thing.above);
         }
         self.google(id, fields)
@@ -394,7 +426,7 @@ impl Things {
         }
         self.all.remove(&id);
         let id = format!("n{modified:08}");
-        let thing = Thing { name: name.to_owned(), above, text, modified, gone: None, mine: true };
+        let thing = Thing { name: name.to_owned(), above, text, kind: None, modified, gone: None, mine: true };
         self.all.insert(id.clone(), thing);
         Ok(self.dropbox(&id).unwrap_or_default())
     }

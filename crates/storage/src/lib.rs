@@ -7,6 +7,7 @@
 mod certificates;
 mod cloud;
 mod dal;
+mod documents;
 mod drive;
 mod dropbox;
 mod error;

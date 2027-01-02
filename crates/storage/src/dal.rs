@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AWAY, Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target,
-    beside, cloud,
+    beside, cloud, documents,
     drive::Drive,
     http::{Extra, LATER, Transport, base64},
     locks::Locks,
@@ -283,6 +283,14 @@ impl Dal {
     /// For big files, OneDrive and Google need more as well.
     fn onedrive(&self) -> Option<&Drive> {
         self.drive.as_ref().filter(|drive| drive.provider == Provider::OneDrive)
+    }
+
+    /// Whether this only stands for a document on the website of Google.
+    async fn document(&self, file: &str) -> Result<bool> {
+        match self.google().filter(|_| documents::ending(file).is_some()) {
+            Some(drive) => Ok(documents::is_one(&drive.google_file(file).await?)),
+            None => Ok(false),
+        }
     }
 
     fn google(&self) -> Option<&Drive> {
@@ -586,6 +594,9 @@ impl Dal {
             dropbox.save(file, expect, source, progress).await?;
             return self.arrived(file, source).await;
         }
+        if matches!(expect, Expect::Same(_)) && self.document(file).await? {
+            return Err(Error::Refused("this document can only be changed in the browser".to_owned()));
+        }
         let can = self.operator.info().capability();
         let server = !self.beside
             && match expect {
@@ -726,7 +737,11 @@ impl Dal {
                 Err(error) => return Err(error),
             }
         }
-        let operator = self.with(Extra { folder, ..Extra::default() });
+        let document = !folder && self.document(from).await?;
+        if document && documents::ending(from) != documents::ending(to) {
+            return Err(Error::Refused("the name of a document of Google keeps its end".to_owned()));
+        }
+        let operator = self.with(Extra { folder, document, ..Extra::default() });
         let result = operator.rename_with(from, to).if_not_exists(can.rename_with_if_not_exists()).await;
         result.map_err(|error| Expect::Absent.meant(error))
     }

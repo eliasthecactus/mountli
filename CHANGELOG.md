@@ -14,6 +14,7 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **Locks for open documents** of Office and LibreOffice, for WebDAV and Nextcloud: others see who has a document open, and you see it from them.
 - **Changes of others within seconds** in Finder and Explorer: Nextcloud, network shares and Dropbox say at once that something has changed, and Google Drive and OneDrive get one short question instead of many.
 - **A folder of this computer** as a location, for a disk that you plug in and for encrypted folders that another program keeps in step.
+- **Google Docs, Sheets and Slides** are shown next to your files and open in the browser.
 - **Earlier versions** of a file come back with one click, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox.
 - **The trash of the server** in the app and in the browser: what was deleted comes back to where it was, for Nextcloud, Google Drive and Dropbox. Nothing is ever replaced.
 - **A search** for the names of files and folders, in the app, in a browser and on Android.

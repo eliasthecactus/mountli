@@ -86,6 +86,11 @@ impl Accounts {
         lock(&self.book).things.put(path, text)
     }
 
+    /// A document on the website of Google, such as a `spreadsheet`. Nobody can read it as a file.
+    pub fn put_document(&self, path: &str, kind: &str) -> String {
+        lock(&self.book).things.put_document(path, kind)
+    }
+
     /// Somebody else deletes this.
     pub fn throw_away(&self, path: &str) -> String {
         lock(&self.book).things.throw_away(path)

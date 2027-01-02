@@ -56,6 +56,51 @@ async fn earlier_versions_are_found_by_every_name() {
     }
 }
 
+#[tokio::test]
+async fn a_document_of_google_is_a_page_that_leads_to_it() {
+    let accounts = Accounts::start().unwrap();
+    let storage = storage(&accounts, Provider::GoogleDrive, "");
+    accounts.put("/Work/Letter.txt", Some("Hello"));
+    accounts.put("/Work/Old", None);
+    let plan = accounts.put_document("/Work/Anna's plan", "document");
+    accounts.put_document("/Work/Money", "spreadsheet");
+    accounts.put_document("/Work/Somewhere else", "shortcut");
+    let names = async |folder: &str| {
+        let mut names: Vec<_> = storage.list(folder).await.unwrap().into_iter().map(|entry| entry.name).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names("/Work").await, ["Anna's plan.gdoc.html", "Letter.txt", "Money.gsheet.html", "Old"]);
+
+    let file = "/Work/Anna's plan.gdoc.html";
+    let now = storage.look(file, false).await.unwrap();
+    let text = read(&storage, file).await;
+    let text = String::from_utf8(text.unwrap_or_else(|error| panic!("{error}, {:?}", accounts.asked()))).unwrap();
+    assert_eq!(text.len() as u64, now.size);
+    assert!(text.contains(&format!("url=https://docs.google.com/document/d/{plan}/edit\"")), "{text}");
+    let part = storage.stream(file, 2..9, now.mark.as_ref()).await.unwrap();
+    assert_eq!(part.try_collect::<Vec<_>>().await.unwrap().concat(), b"doctype");
+
+    // Google would make a new letter out of whatever arrives.
+    let expect = Expect::Same(now.mark.unwrap());
+    let sent = storage.replace(file, &expect, &Source::bytes("<p>"), &Progress::default()).await;
+    assert!(matches!(sent, Err(Error::Refused(_))), "{sent:?}");
+    let other = storage.rename(file, "/Work/Plan.txt", false).await;
+    assert!(matches!(other, Err(Error::Refused(_))), "{other:?}");
+
+    storage.rename(file, "/Work/Old/The plan.gdoc.html", false).await.unwrap();
+    storage.rename("/Work/Letter.txt", "/Work/Old/Letter.txt", false).await.unwrap();
+    assert_eq!(names("/Work").await, ["Money.gsheet.html", "Old"]);
+    assert_eq!(names("/Work/Old").await, ["Letter.txt", "The plan.gdoc.html"]);
+    assert!(accounts.there().contains_key("/Work/Old/The plan"), "{:?}", accounts.there());
+    storage.delete_file("/Work/Old/The plan.gdoc.html", None).await.unwrap();
+    assert!(!accounts.there().contains_key("/Work/Old/The plan"));
+    let trash = storage.trash().await.unwrap();
+    assert_eq!(trash.items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(), ["The plan.gdoc.html"]);
+    storage.recover(&trash.items[0].id).await.unwrap();
+    assert!(accounts.there().contains_key("/Work/Old/The plan"), "{:?}", accounts.there());
+}
+
 /// Signed in, with a library of SharePoint in place of the own OneDrive.
 fn library(accounts: &Accounts, site: &str) -> Storage {
     let mut service = Service::of(Provider::OneDrive).unwrap();

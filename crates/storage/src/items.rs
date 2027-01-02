@@ -1,12 +1,12 @@
-//! Some services have things between the files that are none: a notebook of OneNote, a document of Google, a shortcut to
-//! the folder of somebody else. Nobody can read or write them as a file, and one of them is enough to make `OpenDAL`
-//! give up a whole folder of `OneDrive`. So they are taken out of a list before it is read.
+//! Some services have things between the files that are none: a notebook of OneNote, a shortcut to the folder of somebody
+//! else. Nobody can read or write them as a file, and one of them is enough to make `OpenDAL` give up a whole folder of
+//! `OneDrive`. So they are taken out of a list before it is read. Documents of Google become small pages.
 
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 use serde_json::{Map, Value, json};
 
-const GOOGLE: &str = "application/vnd.google-apps.";
+use crate::documents;
 
 /// Whether the answer to this question is a list, or says something about one item.
 pub fn concerns(url: &Url) -> bool {
@@ -16,6 +16,7 @@ pub fn concerns(url: &Url) -> bool {
         return false;
     }
     path.ends_with("/v3/files")
+        || documents::about_one(url)
         || path.contains("/files/list_folder")
         // Content and versions are behind the number of an item, or behind a colon, which no name can have.
         || in_onedrive(path).is_some_and(|rest| !rest.starts_with("items/") && !rest.ends_with(":/content"))
@@ -34,10 +35,7 @@ pub fn only_files(answer: &[u8]) -> Option<Vec<u8>> {
         items.retain(|item| item.get("file").or_else(|| item.get("folder")).is_some());
         items.iter_mut().filter_map(Value::as_object_mut).for_each(complete);
     } else if let Some(Value::Array(items)) = answer.get_mut("files") {
-        items.retain(|item| {
-            let kind = item["mimeType"].as_str().and_then(|kind| kind.strip_prefix(GOOGLE));
-            kind.is_none_or(|kind| kind == "folder")
-        });
+        items.retain_mut(|item| item.as_object_mut().is_some_and(documents::show));
     } else if let Some(Value::Array(items)) = answer.get_mut("entries") {
         items.retain(|item| item["is_downloadable"] != json!(false));
     } else if answer.contains_key("parentReference") {
@@ -46,6 +44,8 @@ pub fn only_files(answer: &[u8]) -> Option<Vec<u8>> {
             answer.entry("file").or_insert_with(|| json!({}));
         }
         complete(&mut answer);
+    } else if answer.contains_key("mimeType") {
+        documents::show(&mut answer);
     } else {
         return None;
     }
@@ -67,6 +67,7 @@ fn complete(item: &mut Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::documents::GOOGLE;
 
     fn names(answer: &Value, list: &str) -> Vec<String> {
         let tidy: Value = serde_json::from_slice(&only_files(answer.to_string().as_bytes()).unwrap()).unwrap();
@@ -82,11 +83,12 @@ mod tests {
         ]});
         assert_eq!(names(&onedrive, "value"), ["Letter.txt", "Photos"]);
         let google = json!({ "files": [
-            { "name": "Letter.txt", "mimeType": "text/plain" }, { "name": "Plan", "mimeType": format!("{GOOGLE}document") },
+            { "name": "Letter.txt", "mimeType": "text/plain" },
+            { "id": "1", "name": "Plan", "mimeType": format!("{GOOGLE}document") },
             { "name": "Photos", "mimeType": format!("{GOOGLE}folder") },
             { "name": "Shared", "mimeType": format!("{GOOGLE}shortcut") },
         ]});
-        assert_eq!(names(&google, "files"), ["Letter.txt", "Photos"]);
+        assert_eq!(names(&google, "files"), ["Letter.txt", "Plan.gdoc.html", "Photos"]);
         let dropbox = json!({ "entries": [
             { "name": "Letter.txt", "is_downloadable": true }, { "name": "Photos" },
             { "name": "Ideas.paper", "is_downloadable": false },

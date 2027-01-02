@@ -49,7 +49,7 @@ Your files in a browser, served by a NAS or home server: password, HTTPS, upload
 
 ## Release 0.4: cloud accounts
 
-OneDrive, Google Drive and Dropbox already work with [an app of your own](/storage/cloud-accounts#an-app-of-your-own). With this release they are registered by Mountli, so that nobody needs that any more. SharePoint has joined them. Google Docs and Sheets open in the browser.
+OneDrive, Google Drive and Dropbox already work with [an app of your own](/storage/cloud-accounts#an-app-of-your-own). With this release they are registered by Mountli, so that nobody needs that any more. SharePoint has joined them. Google Docs and Sheets already open in the browser.
 
 **Done when** they pass the same tests as the others, with real accounts.
 

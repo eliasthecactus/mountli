@@ -9,11 +9,11 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture, stream};
 use http::{HeaderName, HeaderValue, Method, Request, Response, header};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, Result};
 
-use crate::{PATIENCE, Progress, items, oauth::Tokens, sharepoint::Library};
+use crate::{PATIENCE, Progress, documents, items, oauth::Tokens, sharepoint::Library};
 
 /// What is sent at once.
 const PIECE: usize = 128 * 1024;
@@ -50,6 +50,8 @@ pub struct Extra {
     pub folder: bool,
     /// For WebDAV: this device has locked the file that changes, and this proves it.
     pub token: Option<String>,
+    /// For Google: what gets another name is a document, and its name has a different end there.
+    pub document: bool,
 }
 
 fn client() -> reqwest::ClientBuilder {
@@ -218,7 +220,7 @@ fn no_library(error: crate::Error) -> Error {
 
 impl HttpTransport for Transport {
     async fn fetch(&self, request: Request<Buffer>) -> Result<Response<HttpBody>> {
-        let (mut parts, body) = request.into_parts();
+        let (mut parts, mut body) = request.into_parts();
         self.headers(&mut parts);
         let mut url = reqwest::Url::parse(&parts.uri.to_string())
             .map_err(|_| Error::new(ErrorKind::ConfigInvalid, "this is not an address"))?;
@@ -229,6 +231,16 @@ impl HttpTransport for Transport {
         if let Some(library) = &self.library {
             url = library.aim(url, self).await.map_err(no_library)?;
         }
+        let mut url = documents::question(url);
+        if parts.method == Method::PATCH
+            && body.len() <= SMALL
+            && let document = self.upload.as_ref().is_some_and(|extra| extra.document)
+            && let Some(change) = documents::change(&mut url, &body.to_bytes(), document)
+        {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            body = change.into();
+        }
+        let asked = url.clone();
         let url = tokens.aim(url);
         // Some addresses carry their permission in themselves, and a key would be wrong there.
         let signed = parts.headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()?.split(' ').nth(1));
@@ -243,6 +255,13 @@ impl HttpTransport for Transport {
             value.set_sensitive(true);
             parts.headers.insert(header::AUTHORIZATION, value);
             let answer = self.send(parts.clone(), url.clone(), body.clone()).await?;
+            if answer.status() == http::StatusCode::FORBIDDEN
+                && let Some(doubt) = documents::doubt(&asked)
+                && let Ok(about) = self.about(doubt).await
+                && let Some(page) = documents::content(&about, &parts.headers)
+            {
+                return Ok(page);
+            }
             if answer.status() != http::StatusCode::UNAUTHORIZED {
                 return if answer.status().is_success() && items::concerns(&url) {
                     tidy(answer).await
@@ -274,6 +293,18 @@ async fn tidy(answer: Response<HttpBody>) -> Result<Response<HttpBody>> {
 }
 
 impl Transport {
+    fn about(&self, url: reqwest::Url) -> BoxFuture<'_, Result<serde_json::Value>> {
+        async move {
+            let request = Request::get(url.as_str()).header(header::AUTHORIZATION, format!("Bearer {LATER}"));
+            let request = request.body(Buffer::new());
+            let request = request.map_err(|_| Error::new(ErrorKind::Unexpected, "this is not an address"))?;
+            let answer = self.fetch(request).await?.into_body().to_buffer().await?;
+            serde_json::from_slice(&answer.to_bytes())
+                .map_err(|_| Error::new(ErrorKind::Unexpected, "the answer makes no sense"))
+        }
+        .boxed()
+    }
+
     async fn send(
         &self,
         mut parts: http::request::Parts,

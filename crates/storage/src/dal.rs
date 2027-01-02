@@ -90,6 +90,20 @@ impl std::fmt::Debug for Transport {
     }
 }
 
+/// Only what belongs to the key of a service account. Google has other kinds of such files, and those can name a file, a
+/// variable or a program of this computer, whose content then goes to any address. Somebody else may have made this one.
+fn google_key(file: &str) -> Result<String> {
+    #[derive(Serialize, Deserialize)]
+    struct Key {
+        r#type: String,
+        client_email: String,
+        private_key: String,
+    }
+    let key = serde_json::from_str::<Key>(file).ok().filter(|key| key.r#type == "service_account");
+    let key = key.ok_or_else(|| Error::Address("this is not the key file of a service account".to_owned()))?;
+    serde_json::to_string(&key).map_err(|error| Error::Here(error.to_string()))
+}
+
 impl Dal {
     pub fn new(target: &Target, secrets: &Secrets, access: &Access) -> Result<Self> {
         // Parts of a big file are sent next to each other, on the runtime that is already there.
@@ -127,14 +141,16 @@ impl Dal {
                     .bucket(target.need("bucket")?)
                     .root(&folder)
                     .region(region)
-                    .disable_config_load();
+                    .disable_config_load()
+                    .disable_ec2_metadata();
                 if !target.get("address").is_empty() {
                     service = service.endpoint(target.get("address").trim_end_matches('/'));
                 }
                 if target.get("address").is_empty() || target.get("style") == "host" {
                     service = service.enable_virtual_host_style();
                 }
-                service = if target.get("user").is_empty() {
+                // With half a login, the library would look for one of the computer itself, and use that one.
+                service = if target.get("user").is_empty() || secrets.get("password").is_empty() {
                     service.skip_signature()
                 } else {
                     service.access_key_id(target.get("user")).secret_access_key(secrets.get("password"))
@@ -153,7 +169,9 @@ impl Dal {
                     .root(&folder);
                 let key = secrets.get("password").trim();
                 // A signature for shared access looks like the end of an address.
-                let service = if key.contains("sig=") {
+                let service = if key.is_empty() {
+                    service.skip_signature()
+                } else if key.contains("sig=") {
                     service.sas_token(key.trim_start_matches('?'))
                 } else {
                     service.account_key(key)
@@ -172,8 +190,8 @@ impl Dal {
                 }
                 service = match secrets.get("password") {
                     "" => service.skip_signature(),
-                    // The file that Google hands out is wanted in this form.
-                    key => service.credential(&base64(key.as_bytes())),
+                    // The library wants it in this form.
+                    key => service.credential(&base64(google_key(key)?.as_bytes())),
                 };
                 (by, flat) = (By::Number, true);
                 Operator::new(service)?
@@ -1047,4 +1065,55 @@ fn as_folder(path: &str) -> String {
 
 pub fn name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+
+    #[test]
+    fn only_the_key_of_a_service_account_reaches_the_library() {
+        let good =
+            r#"{"type":"service_account","client_email":"a@example.ch","private_key":"k","token_uri":"https://a"}"#;
+        let taken = serde_json::from_str::<serde_json::Value>(&google_key(good).unwrap()).unwrap();
+        let wanted =
+            serde_json::json!({ "type": "service_account", "client_email": "a@example.ch", "private_key": "k" });
+        assert_eq!(taken, wanted, "nothing else of it is of use");
+        let source =
+            r#""audience":"x","subject_token_type":"x","token_url":"https://a","credential_source":{"file":"/f"}"#;
+        for wrong in [
+            format!(r#"{{"type":"external_account",{source}}}"#),
+            format!(r#"{{"type":"external_account","client_email":"a","private_key":"k",{source}}}"#),
+            format!(
+                r#"{{"type":"service_account","type":"external_account","client_email":"a","private_key":"k",{source}}}"#
+            ),
+            r#"{"type":"authorized_user","client_id":"a","client_secret":"b","refresh_token":"c"}"#.to_owned(),
+            r#"{"client_email":"a@example.ch","private_key":"k"}"#.to_owned(),
+            "/etc/passwd".to_owned(),
+        ] {
+            assert!(matches!(google_key(&wrong), Err(Error::Address(_))), "{wrong}");
+        }
+    }
+
+    /// A cloud machine has a login of its own. It is not meant for whoever leaves the key out.
+    #[tokio::test]
+    async fn without_a_key_nothing_of_this_computer_is_used() {
+        for (provider, bucket) in [(Provider::S3, "bucket"), (Provider::Azure, "container")] {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}", server.local_addr().unwrap());
+            let named = [("address", &*address), (bucket, "a"), ("account", "a"), ("user", "somebody")];
+            let dal = Dal::new(&Target::new(provider, &named), &Secrets::default(), &Access::default()).unwrap();
+            let asking = tokio::spawn(async move { dal.operator.stat("a").await });
+            let mut head = Vec::new();
+            let (mut stream, _) = server.accept().await.unwrap();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            asking.abort();
+            let head = String::from_utf8(head).unwrap().to_lowercase();
+            assert!(head.starts_with("head /a") && !head.contains("authorization"), "{head}");
+        }
+    }
 }

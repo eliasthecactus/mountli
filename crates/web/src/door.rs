@@ -1,19 +1,16 @@
 //! Where the browsers come in, with or without encryption.
 
 use std::{
+    collections::HashMap,
     io,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::Path,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll},
     time::Duration,
 };
 
-use axum::{
-    extract::connect_info::Connected,
-    serve::{IncomingStream, Listener},
-};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
@@ -28,15 +25,60 @@ use tokio_rustls::{
     server::TlsStream,
 };
 
+use crate::sessions::whole;
+
 /// Whoever needs longer to say hello has no good reason.
-const HELLO: Duration = Duration::from_secs(10);
+pub const HELLO: Duration = Duration::from_secs(10);
 /// So many may say hello at the same time. The others wait at the door.
 const GREETINGS: usize = 200;
+/// A browser opens about six connections, so this is enough for a family behind one address. Without a limit, a single
+/// computer could take every place and keep all others out.
+pub const FROM_ONE: usize = 60;
 
 pub struct Door {
     listener: TcpListener,
     tls: Option<TlsAcceptor>,
-    greetings: JoinSet<Option<(Stream, SocketAddr)>>,
+    greetings: JoinSet<Option<Guest>>,
+    places: Arc<Places>,
+    /// Behind a proxy, everybody comes from the same address, and counting is up to the proxy.
+    proxy: bool,
+}
+
+/// Somebody who came in. The place is free again when this is gone.
+pub struct Guest {
+    pub stream: Stream,
+    pub peer: Peer,
+    pub place: Option<Place>,
+}
+
+#[derive(Default)]
+struct Places(Mutex<HashMap<IpAddr, usize>>);
+
+pub struct Place(Arc<Places>, IpAddr);
+
+impl Places {
+    fn take(self: &Arc<Self>, from: IpAddr) -> Option<Place> {
+        let from = whole(from);
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken = all.entry(from).or_default();
+        if *taken >= FROM_ONE {
+            return None;
+        }
+        *taken += 1;
+        Some(Place(self.clone(), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut all = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(taken) = all.get_mut(&self.1) {
+            *taken -= 1;
+            if *taken == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
 }
 
 pub enum Stream {
@@ -49,8 +91,46 @@ pub enum Stream {
 pub struct Peer(pub IpAddr);
 
 impl Door {
-    pub fn new(listener: TcpListener, tls: Option<TlsAcceptor>) -> Self {
-        Self { listener, tls, greetings: JoinSet::new() }
+    pub fn new(listener: TcpListener, tls: Option<TlsAcceptor>, proxy: bool) -> Self {
+        Self { listener, tls, greetings: JoinSet::new(), places: Arc::default(), proxy }
+    }
+
+    /// The next one who said hello. Nobody is lost if this is dropped while it waits.
+    pub async fn next(&mut self) -> Guest {
+        loop {
+            tokio::select! {
+                Some(greeted) = self.greetings.join_next() => {
+                    if let Ok(Some(guest)) = greeted {
+                        return guest;
+                    }
+                }
+                arrived = self.listener.accept(), if self.greetings.len() < GREETINGS => {
+                    let (stream, from) = match arrived {
+                        Ok(arrived) => arrived,
+                        // Mostly, too many files are open. That gets better, and not by asking again at once.
+                        Err(error) => {
+                            tracing::warn!("nobody can come in: {error}");
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            continue;
+                        }
+                    };
+                    let place = if self.proxy { None } else { Some(self.places.take(from.ip())) };
+                    let place = match place {
+                        Some(None) => continue,
+                        place => place.flatten(),
+                    };
+                    let _ = stream.set_nodelay(true);
+                    let peer = Peer(from.ip());
+                    let Some(tls) = self.tls.clone() else {
+                        return Guest { stream: Stream::Plain(stream), peer, place };
+                    };
+                    self.greetings.spawn(async move {
+                        let stream = tokio::time::timeout(HELLO, tls.accept(stream)).await.ok()?.ok()?;
+                        Some(Guest { stream: Stream::Tls(Box::new(stream)), peer, place })
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -70,41 +150,6 @@ pub fn certificate(certificate: &Path, key: &Path) -> io::Result<TlsAcceptor> {
         .map_err(|error| wrong(certificate, &error))?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
-}
-
-impl Listener for Door {
-    type Io = Stream;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (Stream, SocketAddr) {
-        loop {
-            tokio::select! {
-                Some(greeted) = self.greetings.join_next() => {
-                    if let Ok(Some(guest)) = greeted {
-                        return guest;
-                    }
-                }
-                (stream, from) = Listener::accept(&mut self.listener), if self.greetings.len() < GREETINGS => {
-                    let _ = stream.set_nodelay(true);
-                    let Some(tls) = self.tls.clone() else { return (Stream::Plain(stream), from) };
-                    self.greetings.spawn(async move {
-                        let stream = tokio::time::timeout(HELLO, tls.accept(stream)).await.ok()?.ok()?;
-                        Some((Stream::Tls(Box::new(stream)), from))
-                    });
-                }
-            }
-        }
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
-    }
-}
-
-impl Connected<IncomingStream<'_, Door>> for Peer {
-    fn connect_info(stream: IncomingStream<'_, Door>) -> Self {
-        Self(stream.remote_addr().ip())
-    }
 }
 
 impl AsyncRead for Stream {

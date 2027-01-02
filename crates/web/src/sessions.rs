@@ -69,9 +69,14 @@ impl Sessions {
         }
     }
 
-    /// Answers with what the browser has to show from now on.
-    pub fn begin(&self, name: String) -> io::Result<String> {
+    /// Answers with what the browser has to show from now on, or with nothing if the password of that time does not
+    /// count any more.
+    pub fn begin(&self, name: String, password: Option<SystemTime>) -> io::Result<Option<String>> {
         let (id, token, now) = (random()?, random()?, SystemTime::now());
+        let known = lock(&self.password);
+        if *known != password {
+            return Ok(None);
+        }
         let mut all = lock(&self.all);
         if all.len() >= MOST
             && let Some(oldest) = (0..all.len()).min_by_key(|at| all[*at].last)
@@ -79,7 +84,7 @@ impl Sessions {
             all.remove(oldest);
         }
         all.push(Session { id, token: token.clone(), name, since: now, last: now });
-        Ok(token)
+        Ok(Some(token))
     }
 
     /// The number of the session, if there is one.
@@ -146,10 +151,10 @@ impl Tries {
     }
 }
 
-/// One customer of a provider has a whole network of IPv6 addresses.
-fn whole(address: IpAddr) -> IpAddr {
+/// One customer of a provider has many networks of IPv6 addresses.
+pub fn whole(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
-        IpAddr::V6(six) => IpAddr::V6((u128::from(six) >> 64 << 64).into()),
+        IpAddr::V6(six) => IpAddr::V6((u128::from(six) >> 72 << 72).into()),
         four => four,
     }
 }
@@ -161,7 +166,8 @@ mod tests {
     #[test]
     fn a_session_ends_when_somebody_ends_it() {
         let sessions = Sessions::default();
-        let (one, two) = (sessions.begin("One".to_owned()).unwrap(), sessions.begin("Two".to_owned()).unwrap());
+        let begin = |name: &str| sessions.begin(name.to_owned(), None).unwrap().unwrap();
+        let (one, two) = (begin("One"), begin("Two"));
         let (first, second) = (sessions.find(&one).unwrap(), sessions.find(&two).unwrap());
         assert!(first != one && first != second, "the list does not open anything");
         assert_eq!(sessions.find(&first), None);
@@ -179,9 +185,21 @@ mod tests {
     #[test]
     fn there_is_room_for_a_hundred_devices() {
         let sessions = Sessions::default();
-        let tokens: Vec<_> = (0..MOST + 5).map(|_| sessions.begin(String::new()).unwrap()).collect();
+        let tokens: Vec<_> = (0..MOST + 5).map(|_| sessions.begin(String::new(), None).unwrap().unwrap()).collect();
         assert_eq!(sessions.list("").len(), MOST);
         assert!(sessions.find(&tokens[0]).is_none() && sessions.find(&tokens[MOST]).is_some());
+    }
+
+    #[test]
+    fn whoever_was_let_in_with_an_old_password_stays_outside() {
+        let (sessions, old) = (Sessions::default(), SystemTime::now());
+        sessions.only_since(Some(old));
+        let inside = sessions.begin(String::new(), Some(old)).unwrap().unwrap();
+        // The password changes while somebody is still being checked with the old one.
+        sessions.only_since(Some(old + Duration::from_secs(1)));
+        assert!(sessions.find(&inside).is_none());
+        assert!(sessions.begin(String::new(), Some(old)).unwrap().is_none());
+        assert!(sessions.list("").is_empty());
     }
 
     #[test]
@@ -192,7 +210,8 @@ mod tests {
             assert_eq!(tries.begin(address("2001:db8::1")), Ok(()));
         }
         assert!(tries.begin(address("2001:db8::ffff")).is_err(), "the same network");
-        assert_eq!(tries.begin(address("2001:db8:0:1::1")), Ok(()));
+        assert!(tries.begin(address("2001:db8:0:ff::1")).is_err(), "the same customer");
+        assert_eq!(tries.begin(address("2001:db8:0:100::1")), Ok(()));
         assert_eq!(tries.begin(address("192.0.2.1")), Ok(()));
         lock(&tries.0).insert(whole(address("2001:db8::1")), (40, Instant::now()));
         let wait = tries.begin(address("2001:db8::1")).unwrap_err();

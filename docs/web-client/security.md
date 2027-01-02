@@ -16,7 +16,9 @@ Whoever gets into the web client sees your files. So it starts closed, and you o
 | With it, Mountli needs a password and HTTPS, and does not start without them | Nobody has to remember to switch protection on |
 | It answers only under this one address | A page you visit cannot talk to Mountli behind your back, and a stranger's name that points to your server is of no use |
 | The password has at least 12 characters, and only a slow hash of it is stored (Argon2id) | Whoever gets the file cannot read the password, and trying is expensive |
-| After three wrong passwords, the next attempt from there has to wait, longer every time, up to a minute | Guessing leads nowhere |
+| After three wrong passwords, the next attempt from there has to wait, longer every time, up to a minute | Guessing from one place leads nowhere. Somebody with thousands of addresses can still try more, so take a password that you use nowhere else. |
+| From one address, only 60 connections are open at once, and whoever says nothing for 30 seconds is out | One computer cannot keep all others away. Behind a proxy, this is the task of the proxy. |
+| A browser that was here once takes only HTTPS from then on, for a year. Not if the address has a port. | In a foreign Wi-Fi, nobody can show you a false page without encryption |
 | A new password ends all sessions | Whoever knew the old one is out |
 
 On your own computer, a secret of 256 bits in the address takes the place of the password. It is new at every start. It comes after the `#`, which a browser never sends, and the page removes it at once. The address is printed in your terminal. If you send the output of `mountli serve` to a file, that file contains the secret too.
@@ -38,6 +40,10 @@ The interface itself may load nothing from elsewhere either, and no other page c
 ## Show less
 
 With `--only`, the browser sees only the locations that you name. For everybody who gets in, the others do not exist. With `--read-only`, nobody changes anything, whatever they send. Both rules are kept by the server and not only by the page.
+
+Whoever is signed in and may see everything can also add a location. Your server then connects to the address that they choose, and that can be one in your home network. A folder of the server itself cannot be added from a browser. With `--only` or `--read-only`, nobody adds or changes locations.
+
+Everybody who is signed in sees the list under **Signed in** and can sign out the others, also with `--only` and `--read-only`.
 
 There is one password for everybody who uses the same Mountli. For somebody who may see less, start a second one with a data folder and a password of its own.
 

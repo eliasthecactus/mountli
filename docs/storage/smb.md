@@ -2,7 +2,7 @@
 
 <Status is="works" />
 
-Almost every NAS and every Windows computer can share folders in this way. Windows calls it a network drive, and a Mac finds it under **Connect to Server**. Nothing has to be installed on the server. The tests run against Samba, which is in most NAS devices, and against Windows itself.
+Almost every NAS and every Windows computer can share folders in this way. Windows calls it a network drive, and a Mac finds it under **Connect to Server**. Nothing has to be installed on the server. The tests run against Samba, which is in most NAS devices, and against Windows itself. They were also tried once with the file sharing of macOS 15. A Mac does not say when somebody else changes something, so Mountli notices it a little later.
 
 If your NAS offers Nextcloud or WebDAV as well, compare the two: [what is better for what](#smb-or-webdav).
 

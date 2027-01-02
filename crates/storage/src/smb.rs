@@ -361,7 +361,14 @@ impl Share {
     }
 
     async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
-        let found = self.tree.stat(&mut self.connection(), &self.path(path)).await?;
+        let path = &self.path(path);
+        let mut found = self.tree.stat(&mut self.connection(), path).await?;
+        // A list of Samba describes what a link leads to, and this answer the link itself.
+        if found.is_link()
+            && let Ok(there) = self.tree.resolve(&mut self.connection(), path).await
+        {
+            found = there.info;
+        }
         if found.is_directory != folder {
             return Err(Error::Absent);
         }

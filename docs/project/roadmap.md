@@ -59,7 +59,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 - Vaults of Cryptomator: open, change and create them. Done.
 - Both on the iPhone, where a program for files gets very little memory. Done in the simulator, a real iPhone still has to show it.
-- Folders of rclone crypt: open, change and create them. Done, except for names that are only obfuscated.
+- Folders of rclone crypt: open, change and create them. Done.
 
 **Done when** both programs can read what Mountli has written, and the other way round.
 

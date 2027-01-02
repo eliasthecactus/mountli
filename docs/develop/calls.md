@@ -111,7 +111,7 @@ Only the format of rclone has more:
 | Name | |
 |---|---|
 | `vaultSalt` | A secret: the second password. Whoever sends a new `vault` has to send this one again as well, otherwise there is none from then on. |
-| `vaultNames` | `off` if the names of files are not encrypted |
+| `vaultNames` | `obfuscate` if the names are only obfuscated, `off` if the names of files are not encrypted |
 | `vaultFolders` | `off` if only the names of folders are not encrypted |
 | `vaultEncoding` | `base64` if the names are not written in `base32` |
 | `vaultSuffix` | The ending of files whose names are not encrypted. `.bin` without it, and `none` for no ending |

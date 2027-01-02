@@ -22,12 +22,21 @@ const TIME: &str = "-v0000-00-00-000000-000";
 #[derive(Debug, Clone)]
 pub enum Way {
     Sealed {
-        letters: Encoding,
+        signs: Signs,
         /// Folders as well, and not only files.
         folders: bool,
     },
     /// Everybody can read the names. Files have this at the end.
     Plain { end: String },
+}
+
+/// How a sealed name is written.
+#[derive(Debug, Clone)]
+pub enum Signs {
+    Letters(Encoding),
+    /// What rclone calls obfuscated: every sign becomes another one of its kind. That hides a name from a quick look and
+    /// from nobody else, and it keeps the length.
+    Turned,
 }
 
 /// What a name on the server is.
@@ -45,6 +54,8 @@ pub enum Found {
 pub struct Names {
     cipher: Aes256,
     tweak: u128,
+    /// How much further every sign is turned.
+    turn: u32,
     way: Way,
 }
 
@@ -54,8 +65,9 @@ fn unusable(why: &str) -> Error {
 
 impl Way {
     pub fn of(target: &Target) -> Result<Self> {
-        match target.get("vaultNames") {
-            "" | "standard" => {}
+        let turned = match target.get("vaultNames") {
+            "" | "standard" => false,
+            "obfuscate" => true,
             "off" => {
                 let end = match target.get("vaultSuffix") {
                     "" => ".bin".to_owned(),
@@ -68,9 +80,8 @@ impl Way {
                 }
                 return Ok(Self::Plain { end });
             }
-            "obfuscate" => return Err(unusable("its names are only obfuscated, which Mountli cannot read")),
             _ => return Err(unusable("Mountli does not know this way to encrypt names")),
-        }
+        };
         let letters = match target.get("vaultEncoding") {
             "" | "base32" => BASE32_DNSSEC,
             "base64" => BASE64URL_NOPAD,
@@ -82,18 +93,20 @@ impl Way {
             "off" => false,
             _ => return Err(unusable("\"vaultFolders\" has to be on or off")),
         };
-        Ok(Self::Sealed { letters, folders })
+        let signs = if turned { Signs::Turned } else { Signs::Letters(letters) };
+        Ok(Self::Sealed { signs, folders })
     }
 }
 
 impl Names {
     pub fn new(key: &Key, way: Way) -> Self {
-        Self { cipher: Aes256::new(key.names().into()), tweak: u128::from_le_bytes(*key.tweak()), way }
+        let turn = key.names().iter().copied().map(u32::from).sum();
+        Self { cipher: Aes256::new(key.names().into()), tweak: u128::from_le_bytes(*key.tweak()), turn, way }
     }
 
-    /// Whether a name can show that the password is right.
+    /// Whether a name can show that the password is right. Turned ones look right with many others as well.
     pub fn prove(&self, folder: bool) -> bool {
-        matches!(self.way, Way::Sealed { folders, .. } if folders || !folder)
+        matches!(self.way, Way::Sealed { signs: Signs::Letters(_), folders } if folders || !folder)
     }
 
     /// The path on the server.
@@ -110,18 +123,30 @@ impl Names {
             Way::Plain { .. } if folder => name.to_owned(),
             Way::Plain { end } => format!("{name}{end}"),
             Way::Sealed { folders: false, .. } if folder => name.to_owned(),
-            Way::Sealed { letters, .. } => match time_of(name).filter(|_| !folder) {
+            Way::Sealed { signs, .. } => match time_of(name).filter(|_| !folder) {
                 // rclone leaves such a time as it is, and does not find the file otherwise.
-                Some((name, time)) => format!("{}{time}", self.seal_one(letters, &name)),
-                None => self.seal_one(letters, name),
+                Some((name, time)) => {
+                    let sealed = self.seal_one(signs, &name);
+                    let (stem, end) = parts(&sealed);
+                    format!("{stem}{time}{end}")
+                }
+                None => self.seal_one(signs, name),
             },
         }
     }
 
-    fn seal_one(&self, letters: &Encoding, name: &str) -> String {
+    fn seal_one(&self, signs: &Signs, name: &str) -> String {
         if name.is_empty() {
             return String::new();
         }
+        let Signs::Letters(letters) = signs else {
+            let number = sum(name);
+            let turned = name.chars().flat_map(|sign| match turn(sign, number + self.turn, false) {
+                Some(turned) => [Some(turned), None],
+                None => [Some(QUOTE), Some(sign)],
+            });
+            return format!("{number}.{}", turned.flatten().collect::<String>());
+        };
         let missing = BLOCK - name.len() % BLOCK;
         let mut text = name.as_bytes().to_vec();
         text.resize(name.len() + missing, missing as u8);
@@ -137,8 +162,8 @@ impl Names {
                 None => Found::Foreign,
             },
             Way::Sealed { folders: false, .. } if folder => Found::Name(sealed.to_owned()),
-            Way::Sealed { letters, .. } => match time_of(sealed).filter(|_| !folder) {
-                Some((name, time)) => match self.open_one(letters, &name) {
+            Way::Sealed { signs, .. } => match time_of(sealed).filter(|_| !folder) {
+                Some((name, time)) => match self.open_one(signs, &name) {
                     Found::Name(name) => {
                         let (stem, end) = parts(&name);
                         Found::Name(format!("{stem}{time}{end}"))
@@ -146,7 +171,7 @@ impl Names {
                     other => other,
                 },
                 None if sealed.is_empty() => Found::Foreign,
-                None => self.open_one(letters, sealed),
+                None => self.open_one(signs, sealed),
             },
         };
         match found {
@@ -155,10 +180,11 @@ impl Names {
         }
     }
 
-    fn open_one(&self, letters: &Encoding, sealed: &str) -> Found {
+    fn open_one(&self, signs: &Signs, sealed: &str) -> Found {
         if sealed.is_empty() {
             return Found::Name(String::new());
         }
+        let Signs::Letters(letters) = signs else { return self.turn_back(sealed) };
         let Ok(mut text) = letters.decode(sealed.as_bytes()) else { return Found::Foreign };
         if text.is_empty() || !text.len().is_multiple_of(BLOCK) || text.len() > LONGEST {
             return Found::Foreign;
@@ -171,6 +197,20 @@ impl Names {
         text.truncate(text.len() - missing);
         // With a wrong password, one of 256 names gets this far. Almost none of those is a text.
         String::from_utf8(text).map_or(Found::Locked, Found::Name)
+    }
+
+    fn turn_back(&self, sealed: &str) -> Found {
+        let Some((number, turned)) = sealed.split_once('.') else { return Found::Foreign };
+        let Some(number) = number.parse::<u32>().ok().filter(|number| *number < 256) else { return Found::Foreign };
+        let (mut name, mut signs) = (String::new(), turned.chars());
+        while let Some(sign) = signs.next() {
+            let Some(sign) = turn(sign, number + self.turn, true).or_else(|| signs.next()) else {
+                return Found::Foreign;
+            };
+            name.push(sign);
+        }
+        // rclone does not look at this. It is also how a wrong password shows, most of the time.
+        if sum(&name) == number { Found::Name(name) } else { Found::Locked }
     }
 
     /// EME of Halevi and Rogaway: every bit of the result depends on every bit of the name. Both directions are the
@@ -210,16 +250,53 @@ impl Names {
 
     /// Says so if a new name is too long. The server would only refuse it with words that help nobody.
     pub fn fits(&self, name: &str, folder: bool) -> Result<()> {
-        let Way::Sealed { letters, .. } = &self.way else { return Ok(()) };
+        let Way::Sealed { signs, .. } = &self.way else { return Ok(()) };
         let sealed = self.seal(name, folder);
         if sealed == name || sealed.len() <= ROOM {
             return Ok(());
         }
-        let blocks = (1..).take_while(|blocks| letters.encode_len(blocks * BLOCK) <= ROOM).count();
-        let most = blocks * BLOCK - 1;
+        let most = match signs {
+            Signs::Letters(letters) => {
+                (1..).take_while(|blocks| letters.encode_len(blocks * BLOCK) <= ROOM).count() * BLOCK - 1
+            }
+            Signs::Turned => ROOM - "255.".len(),
+        };
         let why = format!("in this encrypted folder, a name has room for {most} letters. Accents and emoji need more");
         Err(Error::Refused(why))
     }
+}
+
+/// Stands in front of a sign that stays, and of itself.
+const QUOTE: char = '!';
+
+/// The number in front of a turned name.
+fn sum(name: &str) -> u32 {
+    name.chars().fold(0, |sum, sign| (sum + u32::from(sign)) % 256)
+}
+
+/// Another sign of the same kind, or nothing if this one needs a [`QUOTE`]. Everything else stays what it is.
+fn turn(sign: char, by: u32, back: bool) -> Option<char> {
+    let code = u32::from(sign);
+    // The first one of its kind, how many there are, and how far each of them goes.
+    let (first, many, far) = match sign {
+        QUOTE => return None,
+        '0'..='9' => (u32::from('0'), 10, by % 9 + 1),
+        'A'..='Z' | 'a'..='z' => (0, 52, by % 25 + 1),
+        '\u{a0}'..='\u{ff}' => (0xa0, 96, by % 95 + 1),
+        '\u{100}'.. => (code - code % 256, 256, by % 127 + 1),
+        _ => return Some(sign),
+    };
+    let place = match sign {
+        'A'..='Z' => code - u32::from('A'),
+        'a'..='z' => code - u32::from('a') + 26,
+        _ => code - first,
+    };
+    let new = (place + if back { many - far } else { far }) % many;
+    char::from_u32(match (first, new) {
+        (0, ..26) => u32::from('A') + new,
+        (0, _) => u32::from('a') + new - 26,
+        _ => first + new,
+    })
 }
 
 /// Twice as much, in the field that EME calculates in.
@@ -377,6 +454,47 @@ mod tests {
     }
 
     #[test]
+    fn turned_names_are_the_same_as_those_of_rclone() {
+        let turned = [("vaultNames", "obfuscate")];
+        let (right, other) = (names(&KNOWN_PASSWORD, "", &turned), names(&password(), "", &turned));
+        for (name, sealed) in [
+            ("a", "97.c"),
+            ("Grüsse aus Zürich.txt", "19.eP\u{b9}QQC ySQ x\u{b9}PGAF.RVR"),
+            ("Gru\u{308}sse.txt", "15.aLO\u{318}MMy.NRN"),
+            ("日本語 🏔️.txt", "64.\u{6526}\u{676d}\u{8adf} \u{1f315}\u{fe50}.MQM"),
+            ("Wow! 100% (2).txt", "101.cuC!! 433% (5).zDz"),
+            ("09 AZ az.mp3", "93.43 Xw xW.JM7"),
+            ("report-v2001-02-03-040506-123.txt", "42.NALKNP-v2001-02-03-040506-123.PTP"),
+            (".potato-v2001-02-03-040506-123", "197.-v2001-02-03-040506-123.rqvcvq"),
+            ("no end-v2001-02-03-040506-123", "52-v2001-02-03-040506-123.uv luk"),
+            ("!", "33.!!"),
+            ("\u{ff}\u{a0}\u{100}\u{ffef}\u{10fffd}", "139.\u{d5}\u{d6}\u{10d}\u{fffc}\u{10ff0a}"),
+        ] {
+            assert_eq!(right.seal(name, false), sealed);
+            assert_eq!(right.open(sealed, false), Found::Name(name.to_owned()));
+        }
+        // Every sign there is comes back.
+        for sign in (1..=u32::from(char::MAX)).step_by(7).chain(1..0x400).filter_map(char::from_u32) {
+            let name = format!("{sign}a");
+            if sign != '/' {
+                assert_eq!(right.open(&right.seal(&name, true), true), Found::Name(name));
+            }
+        }
+        let long = right.seal(&"n".repeat(251), false);
+        assert!(long.starts_with("218.KK") && long.len() == 255 && right.fits(&"n".repeat(251), false).is_ok());
+        let Err(Error::Refused(why)) = right.fits(&"n".repeat(253), true) else { panic!("too long") };
+        assert!(why.contains(" 251 "), "{why}");
+        // They say nothing for a password, and not always something against one.
+        assert!(!right.prove(true) && !right.prove(false));
+        let sealed = (0..500).map(|number| right.seal(&format!("file {number}.txt"), false));
+        assert!(sealed.filter(|sealed| matches!(other.open(sealed, false), Found::Name(_))).count() < 500);
+        for foreign in ["", "a", "Letter.txt", "256.c", "-1.c", "97.c!", "!.a"] {
+            assert_eq!(right.open(foreign, false), Found::Foreign, "{foreign}");
+        }
+        assert_eq!((right.open("98.c", false), right.open("097.c", false)), (Found::Locked, Found::Odd));
+    }
+
+    #[test]
     fn a_time_at_the_end_stays_in_files_but_not_in_folders() {
         let names = names(&KNOWN_PASSWORD, "", &[]);
         for name in ["a-v2001-02-03-040506-123", "a-v2000-02-29-235959-000.gz", "-v2001-02-03-040506-123"] {
@@ -412,7 +530,7 @@ mod tests {
         // The same in capital letters would be written in another way, so nobody could open or delete it.
         assert_eq!(right.open("NPT5RRGKF9PPB9QS34N36NUNS8", false), Found::Odd);
         for strange in [".", "..", "a/b", "a\0b"] {
-            let sealed = right.seal_one(&BASE32_DNSSEC, strange);
+            let sealed = right.seal_one(&Signs::Letters(BASE32_DNSSEC), strange);
             assert_eq!(right.open(&sealed, false), Found::Odd, "{strange}");
         }
     }
@@ -437,7 +555,6 @@ mod tests {
     #[test]
     fn what_mountli_does_not_know_is_refused() {
         for (name, value) in [
-            ("vaultNames", "obfuscate"),
             ("vaultNames", "strange"),
             ("vaultEncoding", "base32768"),
             ("vaultEncoding", "strange"),

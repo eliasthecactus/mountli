@@ -92,6 +92,7 @@ const vault: Field[] = [
     hint: "All settings of the names have to be the same as in rclone.",
     choices: [
       ["", "Encrypted (usual)"],
+      ["obfuscate", "Only obfuscated"],
       ["off", "Not encrypted"],
     ],
     when: ofRclone,
@@ -112,7 +113,7 @@ const vault: Field[] = [
       ["", "base32 (usual)"],
       ["base64", "base64"],
     ],
-    when: sealedNames,
+    when: (typed, stored) => ofRclone(typed, stored) && !typed.vaultNames,
   },
   {
     name: "vaultSuffix",

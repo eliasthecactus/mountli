@@ -11,7 +11,9 @@ static PASSWORD: LazyLock<String> = LazyLock::new(password);
 
 const PLAIN_FOLDERS: &[(&str, &str)] = &[("vaultFolders", "off")];
 const PLAIN: &[(&str, &str)] = &[("vaultNames", "off")];
-const WAYS: [&[(&str, &str)]; 4] = [&[], PLAIN_FOLDERS, PLAIN, &[("vaultNames", "off"), ("vaultSuffix", "none")]];
+const TURNED: &[(&str, &str)] = &[("vaultNames", "obfuscate")];
+const WAYS: [&[(&str, &str)]; 5] =
+    [&[], PLAIN_FOLDERS, PLAIN, &[("vaultNames", "off"), ("vaultSuffix", "none")], TURNED];
 
 fn open_with(server: &TestServer, password: &str, second: &str, options: &[(&str, &str)]) -> Storage {
     let address = server.address();
@@ -193,7 +195,7 @@ async fn files_that_nobody_has_encrypted_are_not_hidden_in_silence() {
 #[tokio::test]
 async fn a_format_that_mountli_does_not_know_is_refused() {
     let server = TestServer::empty().unwrap();
-    for (name, value) in [("vault", "other"), ("vaultNames", "obfuscate"), ("vaultEncoding", "base32768")] {
+    for (name, value) in [("vault", "other"), ("vaultNames", "other"), ("vaultEncoding", "base32768")] {
         let mut target = Target::new(Provider::WebDav, &[("address", &server.address()), ("vault", "rclone")]);
         target.options.insert(name.to_owned(), value.to_owned());
         assert!(matches!(Storage::new(&target, &Secrets::default()), Err(Error::Vault(_))), "{name}");

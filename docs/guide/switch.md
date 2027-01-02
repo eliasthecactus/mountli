@@ -34,5 +34,5 @@ Passwords come along. rclone writes them in a way that is not readable at first 
 | The bucket, from rclone | rclone writes it into every command and not into the file. |
 | Logins for Dropbox, Google Drive and OneDrive | They belong to the other program. You sign in again with the browser. |
 | Box, Backblaze without S3, and others | Mountli does not know them yet. It names every entry that it leaves out. |
-| Some encrypted folders of rclone crypt | Those with obfuscated names, and a few [other settings](/storage/encrypted#the-format-of-rclone). All others come along, with their passwords. |
+| Some encrypted folders of rclone crypt | Those with a few [rare settings](/storage/encrypted#the-format-of-rclone). All others come along, with their passwords. |
 | Settings for speed and local copies | Mountli has its own |

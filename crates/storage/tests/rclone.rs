@@ -29,7 +29,7 @@ struct Way {
     rclone: &'static [(&'static str, &'static str)],
 }
 
-const WAYS: [Way; 6] = [
+const WAYS: [Way; 7] = [
     Way { second: "", options: &[], rclone: &[] },
     Way { second: SECOND, options: &[], rclone: &[] },
     Way { second: "", options: &[("vaultFolders", "off")], rclone: &[("directory_name_encryption", "false")] },
@@ -39,6 +39,7 @@ const WAYS: [Way; 6] = [
         options: &[("vaultNames", "off"), ("vaultSuffix", "none")],
         rclone: &[("filename_encryption", "off"), ("suffix", "none")],
     },
+    Way { second: SECOND, options: &[("vaultNames", "obfuscate")], rclone: &[("filename_encryption", "obfuscate")] },
     Way { second: "", options: &[("vaultEncoding", "base64")], rclone: &[("filename_encoding", "base64")] },
 ];
 

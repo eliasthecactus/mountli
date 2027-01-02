@@ -83,9 +83,9 @@ rclone writes none of these settings into the folder, so they have to be the sam
 | In rclone | In Mountli |
 |---|---|
 | `password` and `password2` | Yes. `password2` is also called salt |
-| `filename_encryption` | `standard` and `off`. Names that are only obfuscated cannot be read |
+| `filename_encryption` | `standard`, `obfuscate` and `off`. Obfuscated names are only hidden from a quick look, so choose `standard` for a new folder |
 | `directory_name_encryption` | On and off |
-| `filename_encoding` | `base32` and `base64`, but not `base32768` |
+| `filename_encoding` | `base32` and `base64`, but not `base32768`. Only for `standard` |
 | `suffix` | Yes, if the names are not encrypted |
 | `no_data_encryption` | No. Mountli opens only folders whose content is encrypted |
 

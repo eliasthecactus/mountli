@@ -58,6 +58,9 @@ if [ "$1" = phone ] || [ "$1" = check ]; then
   xcrun simctl install "$simulator" "$app"
   xcrun simctl addmedia "$simulator" src-tauri/icons/icon.png
   xcrun simctl privacy "$simulator" grant photos ch.benavo.mountli.proof
+  # Apple's tool writes this in the form from before there were "selected photos", and iOS takes that as no answer.
+  sqlite3 "$(xcrun simctl getenv "$simulator" HOME)/Library/TCC/TCC.db" \
+    "UPDATE access SET auth_version = 2 WHERE client = 'ch.benavo.mountli.proof'"
   launch() {
     shown=0
     SIMCTL_CHILD_MOUNTLI_CHECK=http://127.0.0.1:8719/ xcrun simctl launch --console --terminate-running-process \

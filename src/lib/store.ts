@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { type Draft, type Found, read } from "./import";
+import { follow as speak } from "./language";
 import { parse, type Route, toLocation, toLocations } from "./route";
 import type { Form, Hit, Listing, Login, Overview, Problem, Room, Settings, Trash, Version } from "./types";
 
@@ -168,6 +169,7 @@ export const openLogin = async (login: string, address: string) => {
 export async function start(): Promise<void> {
   paint();
   dark.addEventListener("change", paint);
+  useStore.subscribe(({ overview }) => overview && speak(overview.settings.language));
   await signIn().catch(() => {});
   const follow = () => useStore.setState({ route: parse(location.hash), problem: null });
   addEventListener("hashchange", follow);

@@ -42,6 +42,7 @@ Mountli tries the location before it adds it. For an SFTP server that it does no
 | `vault=rclone` | The encrypted folder has the [format of rclone](/storage/encrypted#the-format-of-rclone). Mountli also asks for the second password, or takes it from `MOUNTLI_VAULT_SALT`. [Its other settings](/develop/calls#encrypted-folders) |
 | `--never node_modules` | Never upload files and folders with this name. Can be given more than once. [Patterns](./control#names-that-are-never-uploaded) |
 | `--everything` | Keep all files on this device as well |
+| `--save-money` | Changes wait for a network that costs nothing. [What counts](./control#saving-mobile-data) |
 | `--read-only` | Never change anything on the server |
 | `--untested` | Add it without trying whether it works |
 

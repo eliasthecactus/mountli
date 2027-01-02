@@ -45,12 +45,16 @@ pub struct Place {
     pub never: Vec<String>,
     #[serde(default)]
     pub everything: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_money: bool,
 }
 
 impl From<Saved> for Place {
     fn from(saved: Saved) -> Self {
-        let Saved { name, target: Target { provider, options }, read_only, limit, never, everything, .. } = saved;
-        Self { name, provider, options, read_only, limit, never, everything }
+        let Saved {
+            name, target: Target { provider, options }, read_only, limit, never, everything, save_money, ..
+        } = saved;
+        Self { name, provider, options, read_only, limit, never, everything, save_money }
     }
 }
 
@@ -141,26 +145,28 @@ mod tests {
             limit: 1,
             never: vec!["*.tmp".to_owned()],
             everything: false,
+            save_money: false,
         }
     }
 
     fn secrets() -> Secrets {
-        Secrets([("password".to_owned(), "geheim".to_owned())].into())
+        Secrets([("password".to_owned(), "invented".to_owned())].into())
     }
 
     #[test]
     fn logins_only_come_out_with_the_password_and_for_the_same_server() {
         let places = || vec![place("https://cloud.example.ch")];
-        let password = "correct horse";
+        let password = mountli_testserver::password();
+        let (password, other) = (password.as_str(), format!("{password}x"));
         let text = write(places(), Some((password, vec![secrets()]))).unwrap();
-        assert!(!text.contains("geheim"));
+        assert!(!text.contains("invented"));
         assert_eq!(read(&text, Some(password)).unwrap(), [(place("https://cloud.example.ch"), secrets())]);
         let code = |text: &str, password| read(text, password).unwrap_err().code();
         assert_eq!(code(&text, None), "file-password");
-        assert_eq!(code(&text, Some("correct horsf")), "file-password-wrong");
+        assert_eq!(code(&text, Some(&other)), "file-password-wrong");
         // The login must not go to a server that somebody else has written into the file.
         assert_eq!(code(&text.replace("cloud.example", "evil.example"), Some(password)), "file-password-wrong");
-        assert_eq!(write(places(), Some(("short", vec![secrets()]))).unwrap_err().code(), "file-password-short");
+        assert_eq!(write(places(), Some((&password[..5], vec![secrets()]))).unwrap_err().code(), "file-password-short");
 
         let plain = write(places(), None).unwrap();
         assert_eq!(read(&plain, None).unwrap(), [(place("https://cloud.example.ch"), Secrets::default())]);

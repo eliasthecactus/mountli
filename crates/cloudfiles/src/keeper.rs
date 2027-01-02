@@ -955,8 +955,9 @@ impl Keeper {
 
     /// In the background, because the server may be slow.
     fn fetch(&self, path: PathBuf) {
-        let places = self.fetches.clone();
+        let (places, free) = (self.fetches.clone(), self.files.until_free());
         self.runtime.spawn(async move {
+            free.await;
             let Ok(_place) = places.acquire().await else { return };
             let work = tokio::task::spawn_blocking(move || disk::fetch(&path)).await;
             if let Ok(Err(error)) = work {

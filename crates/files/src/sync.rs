@@ -10,7 +10,7 @@ use std::{
 
 use futures_util::{StreamExt, stream};
 use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source, Storage};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::{
     Change, Core, Link, SOME, Shared, Upload,
@@ -434,6 +434,9 @@ impl Shared {
     }
 
     fn start_uploads(self: &Arc<Self>) -> Result<Duration> {
+        if self.saves() {
+            return Ok(IDLE);
+        }
         let mut core = self.core();
         let mut wait = IDLE;
         for row in core.waiting()? {
@@ -893,10 +896,27 @@ pub async fn keep(shared: Arc<Shared>) {
     }
 }
 
+/// Stops what is on its way when the network begins to cost money, and goes on when it no longer does.
+pub async fn save_money(shared: Arc<Shared>, mut costly: watch::Receiver<bool>) {
+    while costly.changed().await.is_ok() {
+        if shared.saves() {
+            tracing::info!("content waits, because the network costs money");
+            shared.core().uploads.values().for_each(|upload| upload.cancel.notify_one());
+        } else {
+            shared.wake.notify_one();
+            shared.keep.notify_one();
+        }
+        shared.announce(Change::Status);
+    }
+}
+
 impl Shared {
     async fn fetch_kept(self: &Arc<Self>) -> Result<()> {
         let mut waiting: Vec<Row> = self.core().db.kept()?;
         while let Some(row) = waiting.pop() {
+            if self.saves() {
+                return Ok(());
+            }
             if !row.folder {
                 self.fetch(row.id).await?;
                 continue;
@@ -924,6 +944,9 @@ impl Shared {
             Err(error) => return Err(error),
         };
         for block in 0..blocks(handle.content.size()) {
+            if self.saves() {
+                break;
+            }
             let fetched = handle.content.fetch(block, || {
                 let row = self.core().db.get(id)?;
                 self.reader(&row, &handle.content)

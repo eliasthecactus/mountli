@@ -77,6 +77,32 @@ test("a location is added, looked at, changed and removed", async ({ page, addre
   );
 });
 
+test("the interface speaks the language that somebody has chosen", async ({ page, address }) => {
+  await page.goto(address);
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByLabel("Language").selectOption({ label: "Deutsch" });
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Einstellungen");
+  await expect(page.locator("html")).toHaveAttribute("lang", "de");
+
+  // What the engine and the forms say is translated as well.
+  await page.goto(`${new URL(address).origin}/#/add/webdav`);
+  await page.getByLabel("Adresse").fill("http://127.0.0.1:9");
+  await page.getByRole("button", { name: "Verbinden" }).click();
+  await expect(page.getByRole("alert")).toContainText("Der Server ist nicht erreichbar");
+
+  await page.goto(`${new URL(address).origin}/#/settings`);
+  await page.getByLabel("Sprache").selectOption({ label: "Wie das System" });
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+});
+
+test.describe("somebody with a French browser", () => {
+  test.use({ locale: "fr-CH" });
+  test("gets French without asking", async ({ page, address }) => {
+    await page.goto(address);
+    await expect(page.getByRole("link", { name: "Ajouter un emplacement" }).last()).toBeVisible();
+  });
+});
+
 test("a bookmark of another program becomes a location", async ({ page, address }) => {
   const { hostname, port, pathname } = new URL(cloud);
   const values = { Protocol: "dav", Nickname: "From the duck", Hostname: hostname, Port: port, Path: pathname };

@@ -55,7 +55,7 @@ export function useLogin(onDone: (login: string) => void, onProblem: (problem: P
         after.current.onDone(waiting);
       } else {
         end();
-        after.current.onProblem(state.problem);
+        after.current.onProblem(toProblem(state.problem));
       }
     }, PULSE);
     return () => clearInterval(timer);

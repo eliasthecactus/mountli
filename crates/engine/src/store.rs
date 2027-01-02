@@ -28,6 +28,7 @@ const STEPS: &[&str] = &[
     ) STRICT;",
     "ALTER TABLE location ADD COLUMN never TEXT NOT NULL DEFAULT '[]';
      ALTER TABLE location ADD COLUMN everything INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE location ADD COLUMN save_money INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// A location as it is stored.
@@ -43,6 +44,8 @@ pub struct Saved {
     pub never: Vec<String>,
     /// All files are always on this device as well.
     pub everything: bool,
+    /// No content goes over a network that costs money, unless somebody asks for it.
+    pub save_money: bool,
 }
 
 pub struct Store {
@@ -108,7 +111,7 @@ impl Store {
     /// In the order in which they were added.
     pub fn locations(&self) -> Result<Vec<Saved>> {
         let mut query = self.db.prepare(
-            "SELECT id, name, target, read_only, paused, space, never, everything FROM location ORDER BY rowid",
+            "SELECT id, name, target, read_only, paused, space, never, everything, save_money FROM location ORDER BY rowid",
         )?;
         let rows = query.query_map([], |row| {
             let (target, never): (String, String) = (row.get(2)?, row.get(6)?);
@@ -123,6 +126,7 @@ impl Store {
                 limit: row.get(5)?,
                 never: serde_json::from_str(&never).map_err(wrong)?,
                 everything: row.get(7)?,
+                save_money: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -136,11 +140,22 @@ impl Store {
     pub fn set_location(&self, saved: &Saved) -> Result<()> {
         let (target, never) = (serde_json::json!(saved.target).to_string(), serde_json::json!(saved.never).to_string());
         self.db.execute(
-            "INSERT INTO location (id, name, target, read_only, paused, space, never, everything)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO location (id, name, target, read_only, paused, space, never, everything,
+                 save_money)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT (id) DO UPDATE SET name = ?2, target = ?3, read_only = ?4, paused = ?5, space = ?6,
-                 never = ?7, everything = ?8",
-            params![saved.id, saved.name, target, saved.read_only, saved.paused, saved.limit, never, saved.everything],
+                 never = ?7, everything = ?8, save_money = ?9",
+            params![
+                saved.id,
+                saved.name,
+                target,
+                saved.read_only,
+                saved.paused,
+                saved.limit,
+                never,
+                saved.everything,
+                saved.save_money
+            ],
         )?;
         Ok(())
     }

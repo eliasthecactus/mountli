@@ -81,8 +81,9 @@ impl Running {
         let mut running = Self { files: None, shown: None, problem: None };
         let started = login.and_then(|(secrets, access)| {
             let _inside = runtime.enter();
-            let Saved { id, name, target, read_only, never, .. } = saved;
-            let order = Order { id, name, read_only: *read_only, never, target, secrets: &secrets };
+            let Saved { id, name, target, read_only, never, save_money, .. } = saved;
+            let order =
+                Order { id, name, read_only: *read_only, never, save_money: *save_money, target, secrets: &secrets };
             if let Some(answer) = system.hand_over(order) {
                 let HandedOver { shown, desk } = answer.map_err(Error::System)?;
                 running.shown = Some(shown);
@@ -92,7 +93,9 @@ impl Running {
             let system_keeps = system.keeps_files();
             let limit = if system_keeps { 0 } else { saved.limit };
             let never = Never::new(never);
-            let options = Options { limit, read_only: saved.read_only, never, system_keeps, ..Options::default() };
+            let costly = if saved.save_money { system.costly() } else { None };
+            let options =
+                Options { limit, read_only: saved.read_only, never, system_keeps, costly, ..Options::default() };
             let storage = Storage::with(&saved.target, &secrets, &access)?;
             let files = open(&dir(data, &saved.id), storage, options)?;
             if files.about(Files::ROOT)?.kept != saved.everything {
@@ -242,6 +245,7 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         read_only: saved.read_only,
         never: saved.never.clone(),
         everything: saved.everything,
+        save_money: saved.save_money,
         versions: saved.target.keeps_versions(),
         trash: saved.target.has_trash(),
         folder: None,
@@ -282,7 +286,11 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         location.problem = Some(Problem::from(&Error::from(error.clone())));
     }
     location.unreachable_since = matches!(status.link, Link::Offline(_)).then(|| seconds(status.since));
-    location.waiting = Waiting { changes: status.waiting_changes as u32, bytes: status.waiting_bytes };
+    location.waiting = Waiting {
+        changes: status.waiting_changes as u32,
+        bytes: status.waiting_bytes,
+        saving: status.saving && reachable,
+    };
     location.deletions = status.asked_deletions as u32;
     location.space.used = status.here;
     location.place = if !reachable {

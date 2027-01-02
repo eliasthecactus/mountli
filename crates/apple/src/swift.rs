@@ -68,12 +68,14 @@ impl Location {
         secrets: String,
         read_only: bool,
         never: Vec<String>,
+        save_money: bool,
     ) -> Result<Arc<Self>, Refusal> {
         let wrong = |error: serde_json::Error| Refusal::new("here", error);
         let target: Target = serde_json::from_str(&target).map_err(wrong)?;
         let secrets: Secrets = serde_json::from_str(&secrets).map_err(wrong)?;
-        let options =
-            Options { limit: 0, read_only, never: Never::new(never), system_keeps: true, ..Options::default() };
+        let costly = save_money.then(crate::costly);
+        let never = Never::new(never);
+        let options = Options { limit: 0, read_only, never, system_keeps: true, costly, ..Options::default() };
         let _inside = RUNTIME.enter();
         let storage = Storage::new(&target, &secrets)?;
         // After a change of the settings, the last answers of the one before may take a moment.

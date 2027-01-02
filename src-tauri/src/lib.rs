@@ -38,6 +38,12 @@ async fn call(app: AppHandle, name: String, params: Value) -> Result<Value, Valu
                 Ok(state)
             }
             #[cfg(desktop)]
+            "settings.set" => {
+                let overview = engine.call(&name, params).map_err(|error| json!(error))?;
+                desktop::speak(&app, &engine);
+                Ok(overview)
+            }
+            #[cfg(desktop)]
             "locations.save" => desktop::save_locations(&app, &engine, &params),
             #[cfg(desktop)]
             "login.start" => desktop::starts_at_login(&app, &params).map_err(|error| problem(&error)),
@@ -92,6 +98,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     if own_dir().is_none() {
         desktop::tray(app)?;
         if let Ok(engine) = engine {
+            desktop::speak(app.handle(), &engine);
             desktop::notices(app, engine)?;
         }
     }

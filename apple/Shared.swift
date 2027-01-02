@@ -16,6 +16,8 @@ enum Shared {
         var readOnly = false
         /// Names that are never uploaded. Mountli 0.1 has written nothing about them.
         var never: [String]? = nil
+        /// No content goes over mobile data, unless somebody asks for it. Nothing for the same reason.
+        var saveMoney: Bool? = nil
     }
 
     /// The name under which the app finds the extension.

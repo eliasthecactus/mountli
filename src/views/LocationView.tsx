@@ -4,7 +4,7 @@ import { inApp } from "../lib/engine";
 import { choice, kindOf } from "../lib/providers";
 import { toEdit, toLocations } from "../lib/route";
 import { decide, decideDeletions, openFolder, pause, remove, retry, room } from "../lib/store";
-import { detail, happened, placeOf, summary, text } from "../lib/text";
+import { detail, happened, placeOf, say, summary, text } from "../lib/text";
 import type { Abilities, Conflict, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
 import { FilesView, icons } from "./FilesView";
@@ -125,7 +125,7 @@ export function LocationView({ location, can, narrow }: Props) {
           <ul>
             {location.refused.map(({ name, reason }) => (
               <li key={name}>
-                {name}: {reason}
+                {name}: {say(reason)}
               </li>
             ))}
           </ul>

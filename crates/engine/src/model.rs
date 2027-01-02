@@ -56,6 +56,9 @@ pub struct Form {
     /// All files are always on this device as well, and not only those that somebody has opened.
     #[serde(default)]
     pub everything: bool,
+    /// Changes wait as long as the network costs money, and so does what is fetched ahead.
+    #[serde(default)]
+    pub save_money: bool,
 }
 
 fn usual_limit() -> u64 {
@@ -179,6 +182,7 @@ pub struct Location {
     pub never: Vec<String>,
     /// All files are always on this device as well.
     pub everything: bool,
+    pub save_money: bool,
     /// A person has disconnected it.
     pub paused: bool,
     pub problem: Option<Problem>,
@@ -220,6 +224,8 @@ pub struct Waiting {
     /// Files and folders that are new, changed, moved or deleted here.
     pub changes: u32,
     pub bytes: u64,
+    /// For a network that costs nothing.
+    pub saving: bool,
 }
 
 /// How much of this device a location uses, in bytes.
@@ -281,6 +287,8 @@ pub struct Abilities {
     pub manage: bool,
     /// A folder of this computer can be a location as well. On a phone, no app sees the folders of the others.
     pub local: bool,
+    /// This system says when the network costs money, as mobile data does.
+    pub save_money: bool,
 }
 
 /// Everything the first screen needs.
@@ -337,4 +345,6 @@ pub struct Settings {
     pub hours: Option<Hours>,
     /// No notices of the system, such as for a conflict.
     pub quiet: bool,
+    /// Nothing stands for the language of the system.
+    pub language: Option<crate::Language>,
 }

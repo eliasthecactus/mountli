@@ -13,7 +13,7 @@ Your locations appear in the file picker of the system, wherever an app lets you
 Mountli is a [documents provider](https://developer.android.com/guide/topics/providers/create-document-provider), the way in that Android offers for storage. Open the menu of the file picker, and your locations are listed next to **Downloads**.
 
 - Large files are read [piece by piece](https://developer.android.com/reference/android/os/storage/StorageManager), so a video can start before all of it has arrived. An app can also change a part of a file.
-- What an app saves is on your device first, and you can go on without a network. A system job brings it to the server, also when you leave the app, when Android ends it, and after a restart of the device. It waits for a network, which can be Wi-Fi or mobile data.
+- What an app saves is on your device first, and you can go on without a network. A system job brings it to the server, also when you leave the app, when Android ends it, and after a restart of the device. It waits for a network, which can be Wi-Fi or mobile data. With [Save mobile data](/guide/control#saving-mobile-data), it waits for Wi-Fi.
 - A file stays the same one when you rename or move it. An app that has opened it before finds it again.
 
 ## What to know

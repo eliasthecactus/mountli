@@ -5,6 +5,8 @@ pub mod documents;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "linux", windows))]
+mod network;
 #[cfg(target_os = "ios")]
 mod phone;
 #[cfg(windows)]

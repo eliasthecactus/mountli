@@ -142,13 +142,14 @@ describe("sentences", () => {
     readOnly: false,
     never: [],
     everything: false,
+    saveMoney: false,
     versions: false,
     trash: false,
     folder: null,
     paused: false,
     problem: null,
     place: "sending",
-    waiting: { changes: 1, bytes: 5000 },
+    waiting: { changes: 1, bytes: 5000, saving: false },
     conflicts: [{ id: 1, mine: "/a (from this device, 1 Jan)", other: "/a", at: 0 }],
     refused: [],
     shared: [],
@@ -160,15 +161,20 @@ describe("sentences", () => {
   };
   it("counts one and many", () => {
     expect(summary(location)).toBe("1 change on its way");
-    expect(summary({ ...location, waiting: { changes: 2, bytes: 0 } })).toBe("2 changes on their way");
+    expect(summary({ ...location, waiting: { changes: 2, bytes: 0, saving: false } })).toBe("2 changes on their way");
     expect(summary({ ...location, place: "conflict" })).toBe("1 file changed in two places");
+  });
+  it("says that a change waits for a network that costs nothing", () => {
+    const saving: Location = { ...location, waiting: { changes: 3, bytes: 0, saving: true } };
+    expect(summary(saving)).toBe("3 changes wait for Wi-Fi");
+    expect(detail(saving)).toBe("This network may cost money. What you open still comes.");
   });
   it("says what waits when a server is gone", () => {
     const gone: Location = { ...location, place: "unreachable", unreachableSince: 400 };
     expect(detail(gone, 1000)).toBe(
       "Last seen 10 minutes ago. 1 change waits on this device. Mountli tries again by itself.",
     );
-    expect(detail({ ...gone, unreachableSince: null, waiting: { changes: 0, bytes: 0 } })).toBe(
+    expect(detail({ ...gone, unreachableSince: null, waiting: { changes: 0, bytes: 0, saving: false } })).toBe(
       "Mountli tries again by itself.",
     );
   });

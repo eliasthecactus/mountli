@@ -47,7 +47,7 @@ test("the appearance changes at once and stays", async ({ page, address }) => {
   expect(await background()).toBe("rgb(28, 32, 36)");
 
   // "Like the system" follows while the app is open.
-  await page.getByLabel("Like the system").click();
+  await page.getByRole("radio", { name: "Like the system" }).click();
   await expect.poll(background).toBe("rgb(255, 255, 255)");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect.poll(background).toBe("rgb(28, 32, 36)");

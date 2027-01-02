@@ -31,6 +31,26 @@ This is a copy and no archive: a file that somebody deletes on the server disapp
 
 It works on Mac, Windows, Linux and Android. On an iPhone, Apple does not allow it. For a single folder, use **Keep on this device** in the list of files.
 
+## Saving mobile data
+
+With **Save mobile data**, a location leaves a network that costs money to what you ask for yourself:
+
+- **What you change stays on this device** until there is Wi-Fi or a cable, and then goes on its way by itself. The location says so: **2 changes wait for Wi-Fi**.
+- **What is kept on this device** is fetched later as well.
+- **What you open always comes**, and so do names, new folders and deletions, because they need next to nothing.
+
+The system decides which network costs money, so this also works for Wi-Fi that comes from a phone:
+
+| System | What counts |
+|---|---|
+| Android | Mobile data, and Wi-Fi that you have marked as metered |
+| iPhone and iPad | Mobile data, the hotspot of another phone, and Low Data Mode |
+| Mac | The hotspot of a phone, and Low Data Mode |
+| Windows | Mobile data, and every network that is set to **Metered connection** |
+| Linux | What NetworkManager knows or guesses. Without NetworkManager, the setting is not there |
+
+On an iPhone, what waits leaves as soon as somebody uses the location in the Files app again. iOS does not wake Mountli up for it.
+
 ## A limit for the speed, and when
 
 Under **Settings**, all locations together get a limit for uploads and one for downloads. With **Only at certain times**, the limits count from one time to another, for example during working hours, and only from Monday to Friday if you like. From 22:00 until 6:00 is one night. At all other times there is no limit.
@@ -46,3 +66,11 @@ Mountli goes by the clock of the device and follows within half a minute. On an 
 - A browser never gives the logins out. Use the app, or [`mountli export`](./command-line#export).
 
 Nobody can put another server into a file with logins without its password, because Mountli checks that as well. [How it is encrypted](/security#a-file-for-another-computer)
+
+## The language
+
+Mountli speaks English, German, French and Italian, as they are written in Switzerland. It takes the language of your system, or the one of your browser. **Settings**, **Language** chooses another one, for the window, the notices and the menu next to the clock.
+
+A server that runs `mountli serve` has one setting for everybody. As long as it says **Like the system**, each browser gets its own language.
+
+Names of folders, messages in the log and the command line stay English.

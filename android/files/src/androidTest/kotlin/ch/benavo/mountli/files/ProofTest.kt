@@ -3,6 +3,7 @@ package ch.benavo.mountli.files
 import android.app.ActivityManager
 import android.content.ContentProviderClient
 import android.database.ContentObserver
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -32,6 +33,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -278,6 +280,28 @@ class ProofTest {
     }
 
     @Test
+    fun aChangeWaitsForWifiIfSomebodyWantsThat() {
+        val networks = context.getSystemService(ConnectivityManager::class.java)
+        // Not every device of these tests has both.
+        assumeFalse(networks.isActiveNetworkMetered)
+        top = newLocation(saveMoney = true)
+        try {
+            shell("svc wifi disable")
+            eventually(30) { networks.activeNetwork != null && networks.isActiveNetworkMetered }
+            val note = create(top, "text/plain", "Later.txt")
+            write(note, "wt", "on the train")
+            assertEquals("on the train", String(read(note)))
+            // What somebody opens comes anyway.
+            assertArrayEquals(server("/Notes/Deep.txt"), read(find(find(top, "Notes"), "Deep.txt")))
+            SystemClock.sleep(5_000)
+            assertNull(server("/Later.txt"))
+        } finally {
+            shell("svc wifi enable")
+        }
+        eventually(120) { server("/Later.txt").contentEquals("on the train".toByteArray()) }
+    }
+
+    @Test
     fun aReadOnlyLocationRefusesEveryChange() {
         top = newLocation(readOnly = true)
         val notes = find(top, "Notes")
@@ -312,7 +336,7 @@ class ProofTest {
     }
 
     /** One location, and no files from an earlier test on this device. */
-    private fun newLocation(readOnly: Boolean = false): String {
+    private fun newLocation(readOnly: Boolean = false, saveMoney: Boolean = false): String {
         val known = engine("overview").getJSONArray("locations")
         for (place in 0..<known.length()) {
             engine("location.remove", JSONObject().put("id", known.getJSONObject(place).getString("id")).put("force", true))
@@ -322,6 +346,7 @@ class ProofTest {
             .put("provider", "webdav")
             .put("options", JSONObject().put("address", SERVER))
             .put("readOnly", readOnly)
+            .put("saveMoney", saveMoney)
         engine("location.add", JSONObject().put("form", form))
         return provider { provider ->
             val columns = arrayOf(Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY)

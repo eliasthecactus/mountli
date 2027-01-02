@@ -25,7 +25,7 @@ enum Places {
         guard let place else { throw NSFileProviderError(.notAuthenticated) }
         let location = try Location.here(
             folder: folder.appendingPathComponent(name).path, target: place.target, secrets: place.secrets,
-            readOnly: place.readOnly, never: place.never ?? [])
+            readOnly: place.readOnly, never: place.never ?? [], saveMoney: place.saveMoney ?? false)
         open[name] = location
         return location
     }

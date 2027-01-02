@@ -1,6 +1,7 @@
 // What people can choose from, and what each choice needs to know. Most services speak one of a few languages, so a
 // choice is often only a name, an address that is filled in, and the right words.
 
+import { say } from "./text";
 import type { Provider } from "./types";
 
 export type Field = {
@@ -509,7 +510,19 @@ const plainChoices: Choice[] = [
   },
 ];
 
-export const choices: Choice[] = plainChoices.map((each) => ({ ...each, fields: [...each.fields, ...vault] }));
+const inWords = (field: Field): Field => ({
+  ...field,
+  label: say(field.label),
+  hint: field.hint && say(field.hint),
+  choices: field.choices?.map(([value, label]) => [value, say(label)]),
+});
+
+export const choices: Choice[] = plainChoices.map((each) => ({
+  ...each,
+  name: say(each.name),
+  note: each.note && say(each.note),
+  fields: [...each.fields, ...vault].map(inWords),
+}));
 
 const byId = new Map(choices.map((choice) => [choice.id, choice]));
 /** For changing a location: the choice that shows everything as it is stored. */

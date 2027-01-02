@@ -1,5 +1,7 @@
 // What the engine tells the interface. `crates/engine/src/model.rs` is the other side of this file.
 
+import type { Language } from "./language";
+
 export type Place = "both" | "sending" | "server" | "conflict" | "unreachable";
 export type Provider =
   | "webdav"
@@ -48,6 +50,8 @@ export type Location = {
   never: string[];
   /** All files are always on this device as well. */
   everything: boolean;
+  /** Changes wait as long as the network costs money, and so does what is fetched ahead. */
+  saveMoney: boolean;
   /** Whether the storage may have earlier versions of a file. */
   versions: boolean;
   /** Whether what was deleted there can come back. */
@@ -56,7 +60,8 @@ export type Location = {
   paused: boolean;
   problem: Problem | null;
   place: Place;
-  waiting: { changes: number; bytes: number };
+  /** `saving`: for a network that costs nothing. */
+  waiting: { changes: number; bytes: number; saving: boolean };
   conflicts: Conflict[];
   refused: { name: string; reason: string }[];
   /** Documents that are open here and somewhere else as well. */
@@ -79,6 +84,7 @@ export type Form = {
   limit: number;
   never: string[];
   everything: boolean;
+  saveMoney: boolean;
 };
 
 /** What the engine says about a login in the browser. */
@@ -133,6 +139,8 @@ export type Settings = {
   hours: Hours | null;
   /** No notices of the system, such as for a conflict. */
   quiet: boolean;
+  /** Nothing stands for the language of the system. */
+  language: Language | null;
 };
 
 /** What is different from system to system. */
@@ -147,6 +155,8 @@ export type Abilities = {
   manage: boolean;
   /** A folder of this computer can be a location as well. */
   local: boolean;
+  /** This system says when the network costs money, as mobile data does. */
+  saveMoney: boolean;
 };
 
 /** A browser that is signed in. Times are seconds since 1970. */

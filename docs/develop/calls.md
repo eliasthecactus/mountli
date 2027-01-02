@@ -199,7 +199,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 | `opened` | `at` |
 | `changed`, `held` | nothing |
 
-The engine sends facts, never sentences. The words are in the interface, in one file, so that a second language can be added.
+The engine sends facts, never sentences. The words are in the interface, one file for each [language](./interface#languages). Only problems come as English sentences, and the interface translates those as well.
 
 ## Problems
 

@@ -4,6 +4,7 @@
 // sections, in which passwords are only made unreadable for a quick look. The key for that is public.
 
 import { choice } from "./providers";
+import { say } from "./text";
 
 /** Something that only has to be completed and tried. */
 export type Draft = { id: number; name: string; choice: string; typed: Record<string, string>; note?: string };
@@ -30,12 +31,13 @@ export async function read(files: File[]): Promise<Found> {
     }
     for (const [name, answer] of await inside(file.name, content)) {
       if (answer === null || typeof answer === "string") {
-        found.left.push({ name, why: answer ?? "Mountli does not know this kind of storage." });
+        found.left.push({ name, why: say(answer ?? "Mountli does not know this kind of storage.") });
       } else {
         // Only what somebody can see in the form. Everything else would be a surprise.
         const known = new Set(choice(answer.choice)?.fields.map((field) => field.name));
         const typed = Object.entries(answer.typed).filter(([field, value]) => known.has(field) && value);
-        found.drafts.push({ ...answer, id: ++count, name, typed: Object.fromEntries(typed) });
+        const note = answer.note && say(answer.note);
+        found.drafts.push({ ...answer, id: ++count, name, typed: Object.fromEntries(typed), note });
       }
     }
   }

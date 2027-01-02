@@ -6,6 +6,7 @@
 mod engine;
 mod error;
 mod examples;
+mod language;
 mod locations;
 mod login;
 mod model;
@@ -18,6 +19,7 @@ pub mod vault;
 
 pub use engine::Engine;
 pub use error::{Error, Result};
+pub use language::Language;
 pub use model::*;
 pub use notice::{Notice, Notices};
 

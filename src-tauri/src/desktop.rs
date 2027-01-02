@@ -2,7 +2,7 @@
 
 use std::{error::Error, io::Write, sync::Arc, time::Duration};
 
-use mountli_engine::{Engine, Notices};
+use mountli_engine::{Engine, Language, Notices};
 use serde_json::{Value, json};
 use tauri::{
     App, AppHandle, Builder, Manager, WindowEvent, Wry,
@@ -42,15 +42,31 @@ pub fn show(app: &AppHandle) {
     }
 }
 
+/// The language that a person has chosen, or else the one of the system.
+fn language(chosen: Option<Language>) -> Language {
+    chosen.unwrap_or_else(|| sys_locale::get_locale().map_or_else(Language::default, |name| Language::of(&name)))
+}
+
+/// What can be clicked in the menu of the icon, and how it is called in English.
+struct Words([(MenuItem<Wry>, &'static str); 2]);
+
+/// Says the menu in the language that is chosen now.
+pub fn speak(app: &AppHandle, engine: &Engine) {
+    let (Some(words), Ok(overview)) = (app.try_state::<Words>(), engine.overview()) else { return };
+    let language = language(overview.settings.language);
+    for (item, english) in &words.0 {
+        let _ = item.set_text(language.say(english, &[]));
+    }
+}
+
 pub fn tray(app: &App) -> Result<(), Box<dyn Error>> {
-    let menu = Menu::with_items(
-        app,
-        &[
-            &MenuItem::with_id(app, "show", "Open Mountli", true, None::<&str>)?,
-            &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit Mountli", true, None::<&str>)?,
-        ],
-    )?;
+    let item = |id: &str, english: &'static str| {
+        MenuItem::with_id(app, id, english, true, None::<&str>).map(|item| (item, english))
+    };
+    let words = Words([item("show", "Open Mountli")?, item("quit", "Quit Mountli")?]);
+    let [(show_item, _), (quit_item, _)] = &words.0;
+    let menu = Menu::with_items(app, &[show_item, &PredefinedMenuItem::separator(app)?, quit_item])?;
+    app.manage(words);
     let tray = TrayIconBuilder::with_id("main");
     // A Mac paints the icon in the colour of the menu bar, the others show it as it is.
     #[cfg(target_os = "macos")]
@@ -85,7 +101,7 @@ pub fn notices(app: &App, engine: Arc<Engine>) -> Result<(), Box<dyn Error>> {
             let Ok(overview) = engine.overview() else { continue };
             let looking = app.get_webview_window("main").is_some_and(|window| window.is_focused().unwrap_or(false));
             // They are remembered as said in any case.
-            let found = notices.look(&overview);
+            let found = notices.look(&overview, language(overview.settings.language));
             if looking || overview.settings.quiet {
                 continue;
             }

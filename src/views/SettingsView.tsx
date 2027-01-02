@@ -2,6 +2,7 @@ import { BookOpen, Bug, Code, Info } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { inApp, toProblem } from "../lib/engine";
 import { bytes } from "../lib/format";
+import { type Language, languages } from "../lib/language";
 import { links } from "../lib/links";
 import { setSettings, setStartsAtLogin, startsAtLogin, writeOut } from "../lib/store";
 import { text } from "../lib/text";
@@ -35,6 +36,22 @@ export function SettingsView({ overview }: { overview: Overview }) {
             </label>
           ))}
         </fieldset>
+      )}
+      {overview.can.manage && (
+        <label className="field">
+          <span>{text.language}</span>
+          <select
+            value={overview.settings.language ?? ""}
+            onChange={(event) => void setSettings({ language: (event.target.value || null) as Language | null })}
+          >
+            <option value="">{text.ownLanguage}</option>
+            {Object.entries(languages).map(([each, name]) => (
+              <option key={each} value={each} lang={each}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
       {atLogin !== null && (
         <label className="check">

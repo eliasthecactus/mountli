@@ -26,6 +26,7 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         read_only: false,
         never: Vec::new(),
         everything: false,
+        save_money: false,
         versions: matches!(provider, Provider::WebDav | Provider::S3),
         trash: provider == Provider::WebDav,
         folder: None,
@@ -58,7 +59,7 @@ pub fn locations() -> Vec<Location> {
 
     vec![
         Location {
-            waiting: Waiting { changes: 2, bytes: 214 * MB },
+            waiting: Waiting { changes: 2, bytes: 214 * MB, saving: false },
             space: Space { used: 3_200 * MB, limit: 20 * GB },
             kept: kept(&[(Folder, "Meeting notes"), (File, "Budget 2027.xlsx")]),
             options: preset("nextcloud"),
@@ -115,7 +116,7 @@ pub fn locations() -> Vec<Location> {
             )
         },
         Location {
-            waiting: Waiting { changes: 1, bytes: 12_000 },
+            waiting: Waiting { changes: 1, bytes: 12_000, saving: false },
             unreachable_since: Some(ago(45 * MINUTE)),
             space: Space { used: 100 * MB, limit: 5 * GB },
             kept: kept(&[(File, "index.html")]),

@@ -34,7 +34,7 @@ use tokio::{
     sync::{
         broadcast::error::RecvError,
         mpsc::{UnboundedReceiver, unbounded_channel},
-        oneshot,
+        oneshot, watch,
     },
     task::{AbortHandle, JoinSet},
 };
@@ -125,6 +125,10 @@ impl Finder {
 impl System for Finder {
     fn keeps_files(&self) -> bool {
         true
+    }
+
+    fn costly(&self) -> Option<watch::Receiver<bool>> {
+        Some(mountli_apple::costly())
     }
 
     fn show(&self, setup: Setup<'_>, runtime: &Handle) -> Result<Box<dyn Shown>, String> {
@@ -420,6 +424,7 @@ async fn fetch(identifier: String, name: String, files: Files, mut wanted: Unbou
             }
             let mut later = Vec::new();
             while let Some(id) = waiting.pop() {
+                files.until_free().await;
                 if !files.stays(id).unwrap_or_default() {
                     continue;
                 }

@@ -34,6 +34,7 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
   const [readOnly, setReadOnly] = useState(location?.readOnly ?? false);
   const [everything, setEverything] = useState(location?.everything ?? false);
   const [never, setNever] = useState((location?.never ?? []).join("\n"));
+  const [saveMoney, setSaveMoney] = useState(location?.saveMoney ?? false);
   const [limit, setLimit] = useState(location?.space.limit ?? 10 * GB);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -76,7 +77,15 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
     // What is changed is already complete, so nothing is added to it again.
     const form = toForm(chosen, { ...answers, ...more }, location ? (options) => options : undefined);
     if (location?.options.preset) form.options.preset = location.options.preset;
-    return { ...form, name: name.trim() || chosen.name, readOnly, limit, everything, never: never.split("\n") };
+    return {
+      ...form,
+      name: name.trim() || chosen.name,
+      readOnly,
+      limit,
+      everything,
+      saveMoney,
+      never: never.split("\n"),
+    };
   }
 
   async function submit(more: { fingerprint?: string; login?: string; create?: boolean } = {}) {
@@ -173,6 +182,12 @@ export function FormView({ chosen, location, draft, can, signIn }: Props) {
           <label className="check">
             <input type="checkbox" checked={everything} onChange={(event) => setEverything(event.target.checked)} />
             {text.add.everything}
+          </label>
+        )}
+        {can.saveMoney && (
+          <label className="check">
+            <input type="checkbox" checked={saveMoney} onChange={(event) => setSaveMoney(event.target.checked)} />
+            {text.add.saveMoney}
           </label>
         )}
         <label className="check">

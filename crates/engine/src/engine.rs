@@ -155,6 +155,7 @@ impl Engine {
                 limit: !self.system.keeps_files(),
                 manage: true,
                 local: !cfg!(any(target_os = "ios", target_os = "android")),
+                save_money: self.system.knows_costs(),
             },
             settings: state.store.settings()?,
             sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },
@@ -491,8 +492,8 @@ impl Engine {
             let id = new_id()?;
             let name = self.free_name(&id, &place.name, &target)?;
             let never = names(&place.never)?;
-            let Place { read_only, limit, everything, .. } = place;
-            let saved = Saved { id, name, target, read_only, paused: false, limit, never, everything };
+            let Place { read_only, limit, everything, save_money, .. } = place;
+            let saved = Saved { id, name, target, read_only, paused: false, limit, never, everything, save_money };
             lock(&self.vault).set(&saved.id, Some(secrets))?;
             lock(&self.state).store.set_location(&saved)?;
             self.run(&saved)?;
@@ -524,6 +525,7 @@ impl Engine {
             limit: form.limit,
             never,
             everything: form.everything,
+            save_money: form.save_money,
         };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
@@ -788,7 +790,7 @@ mod tests {
         let after = engine.call("settings.set", json!({ "settings": { "theme": "dark" } })).unwrap();
         assert_eq!(
             after["settings"],
-            json!({ "theme": "dark", "upload": 0, "download": 0, "hours": null, "quiet": false })
+            json!({ "theme": "dark", "upload": 0, "download": 0, "hours": null, "quiet": false, "language": null })
         );
     }
 
@@ -822,6 +824,57 @@ mod tests {
         assert_eq!(code("settings.set", json!({ "settings": { "colour": 1 } })), "invalid");
         assert_eq!(code("settings.set", json!({ "settings": { "hours": { "from": 0, "to": 1440 } } })), "invalid");
         assert_eq!(code("examples.show", json!("on")), "invalid");
+    }
+
+    /// A system that says when the network costs money.
+    struct Mobile(tokio::sync::watch::Sender<bool>);
+
+    impl System for Mobile {
+        fn costly(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+            Some(self.0.subscribe())
+        }
+
+        fn show(
+            &self,
+            _: crate::system::Setup<'_>,
+            _: &tokio::runtime::Handle,
+        ) -> std::result::Result<Box<dyn crate::system::Shown>, String> {
+            Ok(Box::new(Nothing))
+        }
+    }
+
+    #[test]
+    fn changes_wait_while_the_network_costs_money() {
+        let (server, dir) = (TestServer::local().unwrap(), tempfile::tempdir().unwrap());
+        let network = tokio::sync::watch::channel(true).0;
+        let safe = Box::new(KeyFile(dir.path().join("vault.key")));
+        let engine = Engine::open(dir.path(), Box::new(Mobile(network.clone())), safe).unwrap();
+        engine.start().unwrap();
+        assert!(engine.overview().unwrap().can.save_money);
+        for (name, file, saves) in [("Saves", "later.txt", true), ("Spends", "now.txt", false)] {
+            let mut form = form(&server);
+            (form["name"], form["saveMoney"]) = (json!(name), json!(saves));
+            let added = engine.call("location.add", json!({ "form": form })).unwrap();
+            let place = added["locations"].as_array().unwrap().iter().find(|place| place["name"] == name).unwrap();
+            assert_eq!(place["saveMoney"], saves);
+            drop(engine.files(place["id"].as_str().unwrap()).unwrap().create_file(Files::ROOT, file).unwrap());
+        }
+        let here = |path: &str| {
+            for _ in 0..200 {
+                if server.control.read(path).is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{path} never arrives");
+        };
+        here("/now.txt");
+        let waits = until(&engine, |saves| saves.waiting.saving);
+        assert_eq!((waits.waiting.changes, waits.place), (1, crate::Place::Sending));
+        assert!(server.control.read("/later.txt").is_none());
+        network.send_replace(false);
+        here("/later.txt");
+        assert!(!until(&engine, |saves| saves.waiting.changes == 0).waiting.saving);
     }
 
     #[test]

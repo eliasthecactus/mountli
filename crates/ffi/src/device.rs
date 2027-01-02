@@ -117,8 +117,8 @@ pub trait Observer: Send + Sync {
     fn locations(&self);
     /// A folder has other entries. Without a folder, anything in this location may be different.
     fn folder(&self, location: String, folder: Option<u64>);
-    /// The server does not have everything yet.
-    fn waiting(&self);
+    /// The server does not have everything yet. With `saving`, all of it waits for a network that costs nothing.
+    fn waiting(&self, saving: bool);
 }
 
 /// The engine of this app. The window uses the same one.
@@ -269,6 +269,18 @@ impl Device {
         !self.left().is_empty()
     }
 
+    /// Whether all of that waits for a network that costs nothing.
+    pub fn saving(&self) -> bool {
+        let saves = |(id, ..): (String, usize, u64, u64)| self.place(&id).is_ok_and(|place| place.files.saves());
+        let left = self.left();
+        !left.is_empty() && left.into_iter().all(saves)
+    }
+
+    /// Android has another network, or the same one costs something else now.
+    pub fn network(&self, costly: bool) {
+        self.documents.network(costly);
+    }
+
     /// Waits until the servers have everything, or until nothing moves any more. Says whether something is left.
     pub fn finish(&self) -> bool {
         for place in self.documents.all() {
@@ -281,6 +293,9 @@ impl Device {
             let left = self.left();
             if left.is_empty() {
                 return false;
+            }
+            if self.saving() {
+                return true;
             }
             if left != last {
                 (last, moved) = (left, Instant::now());
@@ -337,7 +352,7 @@ impl Device {
                 observer.folder(location, folder);
             }
             if self.waiting() {
-                observer.waiting();
+                observer.waiting(self.saving());
             }
             let mut next = news.blocking_recv().map_err(|error| matches!(error, RecvError::Lagged(_)));
             // Where something happens, more follows, and then one answer is enough for all of it.
@@ -506,8 +521,8 @@ mod tests {
             self.0.lock().unwrap().push(format!("folder {folder:?}"));
         }
 
-        fn waiting(&self) {
-            self.0.lock().unwrap().push("waiting".to_owned());
+        fn waiting(&self, saving: bool) {
+            self.0.lock().unwrap().push(if saving { "saving" } else { "waiting" }.to_owned());
         }
     }
 

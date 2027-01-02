@@ -1,6 +1,9 @@
 package ch.benavo.mountli.files
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.DocumentsContract
 import uniffi.mountli_ffi.Device
@@ -13,7 +16,19 @@ internal object Mountli {
     /** Waits until the locations are there. The window uses the same folder, see `src-tauri/src/lib.rs`. */
     @Synchronized
     fun device(context: Context): Device =
-        device ?: Device.open(context.noBackupFilesDir.path, News(context.applicationContext)).also { device = it }
+        device ?: Device.open(context.noBackupFilesDir.path, News(context.applicationContext)).also {
+            device = it
+            listen(context, it)
+        }
+
+    /** Android says at once which network there is, and then every change. Without one, nothing can be sent anyway. */
+    private fun listen(context: Context, device: Device) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, can: NetworkCapabilities) =
+                device.network(!can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+        }
+        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(callback)
+    }
 
     fun authority(context: Context): String = "${context.packageName}.files"
 
@@ -32,7 +47,7 @@ internal object Mountli {
             },
         )
 
-        override fun waiting() = SendJob.plan(context)
+        override fun waiting(saving: Boolean) = SendJob.plan(context, saving)
 
         private fun tell(what: Uri) = context.contentResolver.notifyChange(what, null)
     }

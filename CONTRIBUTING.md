@@ -51,7 +51,7 @@ GitHub runs all of this on Mac, Windows and Linux, and builds the apps for iPhon
 - An adapter for a system decides nothing. Decisions belong into the engine.
 - Logins never reach the interface, and neither logins nor file names reach a log.
 - A test that is skipped counts as failed.
-- Every word that people read is in `src/lib/text.ts`. It says what happened and what to do next.
+- Every word that people read is in `src/lib/words/`, `src/lib/providers.ts` or `words/`, in every language. It says what happened and what to do next.
 - Libraries need an open licence. `deny.toml` and `scripts/licences.mjs` have the list.
 - The documentation says what works today. It changes in the same pull request as the program.
 

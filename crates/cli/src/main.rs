@@ -64,6 +64,9 @@ enum Command {
         /// Never upload files and folders with this name, such as node_modules or '*.iso'. Can be given more than once
         #[arg(long, value_name = "PATTERN")]
         never: Vec<String>,
+        /// Save mobile data: changes wait for a network that costs nothing, and only what you open is fetched
+        #[arg(long)]
+        save_money: bool,
         /// Never change anything on the server
         #[arg(long)]
         read_only: bool,
@@ -215,14 +218,29 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, browser, vault, everything, never, read_only, untested } => {
+        Command::Add {
+            data,
+            name,
+            provider,
+            options,
+            browser,
+            vault,
+            everything,
+            never,
+            save_money,
+            read_only,
+            untested,
+        } => {
             let engine = data.open()?.with_browser();
             // Whoever names a format has an encrypted folder.
             let vault = vault.or(options.iter().any(|option| option.starts_with("vault=")).then_some(Vault::Open));
             let rclone = options.iter().any(|option| option == OF_RCLONE);
             let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_passwords(vault, rclone)?)));
             let vault = vault.transpose()?;
-            add(&engine, &name, &provider, &options, browser, vault, everything, &never, read_only, untested)
+            add(
+                &engine, &name, &provider, &options, browser, vault, everything, &never, save_money, read_only,
+                untested,
+            )
         }
         Command::Export { data, file, logins } => export(&data.open()?, &file, logins),
         Command::Import { data, file } => import(&data.open()?, &file),
@@ -259,6 +277,9 @@ fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
     for location in overview.locations {
         let state = match location.place {
             Place::Both => "everything saved".to_owned(),
+            Place::Sending if location.waiting.saving => {
+                format!("{} waiting for a network that costs nothing", changes(location.waiting.changes))
+            }
             Place::Sending => format!("{} on the way to the server", changes(location.waiting.changes)),
             Place::Server => "everything is on the server".to_owned(),
             Place::Conflict => format!("{} changed in two places", files(location.conflicts.len() as u32)),
@@ -327,6 +348,7 @@ fn add(
     vault: Option<(Vault, BTreeMap<String, String>)>,
     everything: bool,
     never: &[String],
+    save_money: bool,
     read_only: bool,
     untested: bool,
 ) -> Result<(), Box<dyn Error>> {
@@ -352,7 +374,7 @@ fn add(
     secrets.extend(vault.into_iter().flat_map(|(_, passwords)| passwords));
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
-        "never": never, "everything": everything,
+        "never": never, "everything": everything, "saveMoney": save_money,
     });
     if browser {
         form["login"] = sign_in(engine, &form)?;

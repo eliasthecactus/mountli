@@ -29,7 +29,7 @@ use futures_util::StreamExt;
 use mountli_storage::{AWAY, Error, Mark, Progress, Result, Space, Storage};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{Notify, broadcast},
+    sync::{Notify, broadcast, watch},
     task::{AbortHandle, JoinHandle},
 };
 
@@ -58,6 +58,9 @@ pub struct Options {
     /// The system has its own copies, as Finder does. Then only changes are stored here, and folders that somebody has
     /// looked into are looked at again from time to time, because the system never asks twice.
     pub system_keeps: bool,
+    /// Says whether the network costs money at the moment. As long as it does, no content is sent, and none is fetched
+    /// ahead. What somebody opens comes anyway.
+    pub costly: Option<watch::Receiver<bool>>,
 }
 
 impl Default for Options {
@@ -71,6 +74,7 @@ impl Default for Options {
             read_only: false,
             never: Never::default(),
             system_keeps: false,
+            costly: None,
         }
     }
 }
@@ -178,6 +182,9 @@ pub struct Status {
     /// Files and folders that are new, changed, moved or deleted here, and the server does not know it yet.
     pub waiting_changes: usize,
     pub waiting_bytes: u64,
+    /// Content is ready, but the network costs money at the moment.
+    #[serde(default)]
+    pub saving: bool,
     /// Deletions that wait for a yes.
     pub asked_deletions: usize,
     pub transfers: Vec<Transfer>,
@@ -374,6 +381,9 @@ impl Files {
             shared.spawn(sync::keep(shared.clone()));
         }
         shared.spawn(sync::tidy(shared.clone()));
+        if let Some(costly) = shared.options.costly.clone() {
+            shared.spawn(sync::save_money(shared.clone(), costly));
+        }
         shared.hold_again();
         Ok(Self { shared: shared.clone(), _tasks: Arc::new(Tasks(shared)) })
     }
@@ -385,6 +395,22 @@ impl Files {
     /// Whether something new with this name never goes to the server.
     pub fn stays_here(&self, name: &str) -> bool {
         self.shared.options.never.stays(name)
+    }
+
+    /// The network costs money at the moment, and this location leaves it to what somebody asks for.
+    pub fn saves(&self) -> bool {
+        self.shared.saves()
+    }
+
+    /// Ends when that is over. Whoever fetches something that nobody has asked for waits for this first. It does not
+    /// keep the location open.
+    pub fn until_free(&self) -> impl Future<Output = ()> + Send + use<> {
+        let costly = self.shared.options.costly.clone();
+        async move {
+            if let Some(mut costly) = costly {
+                let _ = costly.wait_for(|costly| !costly).await;
+            }
+        }
     }
 
     pub fn read_only(&self) -> bool {
@@ -975,7 +1001,9 @@ impl Files {
     }
 
     pub fn status(&self) -> Result<Status> {
-        self.shared.core().status()
+        let core = self.shared.core();
+        let saving = self.shared.saves() && !core.waiting()?.is_empty();
+        Ok(Status { saving, ..core.status()? })
     }
 
     /// Waits until the server has everything. For programs that end afterwards.
@@ -990,6 +1018,9 @@ impl Files {
                 }
                 if !core.unfinished()? {
                     return Ok(());
+                }
+                if self.shared.saves() && !core.waiting()?.is_empty() && core.elsewhere()? == 0 {
+                    return Err(Error::Unreachable("the files wait for a network that costs nothing".to_owned()));
                 }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1007,6 +1038,10 @@ fn here_or_full(error: std::io::Error) -> Error {
 impl Shared {
     fn core(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn saves(&self) -> bool {
+        self.options.costly.as_ref().is_some_and(|costly| *costly.borrow())
     }
 
     /// Work that ends together with the location.
@@ -1515,6 +1550,7 @@ impl Core {
             link: self.link.clone(),
             waiting_changes: waiting.len() + self.elsewhere()?,
             waiting_bytes: waiting.iter().map(|row| row.size).sum(),
+            saving: false,
             asked_deletions: self.asked,
             transfers,
             conflicts: self.db.conflicts()?.into_iter().map(conflict).collect(),

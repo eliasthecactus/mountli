@@ -20,7 +20,8 @@ Mountli starts again from scratch, for computers, phones and browsers. There is 
 - **A search** for the names of files and folders, in the app, in a browser and on Android.
 - **Signing in with the browser** for Nextcloud, Dropbox, Google Drive, OneDrive and SharePoint.
 - **A limit for the speed** of uploads and downloads, for all locations together.
-- **More control:** names that are never uploaded, a second copy of everything in a location, limits for the speed only at certain times, and all locations in one file for another computer.
+- **More control:** names that are never uploaded, a second copy of everything in a location, limits for the speed only at certain times, all locations in one file for another computer, and changes that wait for Wi-Fi so that mobile data is saved.
+- **German, French and Italian** next to English.
 - **Your files in a browser**, from a NAS or home server: look, download, upload, rename, move and delete, with a password, HTTPS and a list of who is signed in. Mountli does not start for other devices without protection.
 - **Switching is easy:** Mountli takes over bookmarks from Mountain Duck and Cyberduck, and an `rclone.conf` with its encrypted folders.
 - **Logins are encrypted**, and the key is in the safe of your system.

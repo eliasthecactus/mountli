@@ -63,7 +63,9 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 | How much room the server has | Yes, for Nextcloud and WebDAV, SFTP and network shares, if the server says it |
 | [Your files in a browser](/web-client/), from any device | Yes, with a password and HTTPS. A container image to download comes with 0.3 |
 | Light and dark | Yes |
+| [English, German, French and Italian](./control#the-language) | Yes. The command line and this documentation are English |
 | A limit for the speed of uploads and downloads, always or [at certain times](./control#a-limit-for-the-speed-and-when) | Yes, except on iPhone |
+| [Saving mobile data](./control#saving-mobile-data): changes wait for Wi-Fi or a cable | Yes |
 | [Names that are never uploaded](./control#names-that-are-never-uploaded) | Yes |
 | [All locations in a file](./control#another-computer) for another computer, with or without the logins | Yes |
 | Updates that install themselves | 0.1 |

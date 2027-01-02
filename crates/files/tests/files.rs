@@ -414,6 +414,64 @@ async fn what_programs_write_for_themselves_stays_here() {
     assert_eq!(device.names("/").await, [".DS_Store", ".Letter.txt.swp", "Letter.docx"]);
 }
 
+async fn eventually(happens: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !happens() {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never happens");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn content_waits_while_the_network_costs_money() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Photos");
+    server.control.write("/Photos/kept.jpg", "picture");
+    server.control.write("/read.txt", "text");
+    let (network, costly) = tokio::sync::watch::channel(true);
+    let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
+    // What somebody asks for comes, and names cost next to nothing.
+    assert_eq!(device.read("/read.txt").await.unwrap(), "text");
+    device.files.create_folder(Files::ROOT, "New").unwrap();
+    device.write("/New/big.bin", "content").await.unwrap();
+    device.rename("/read.txt", "/New/read.txt").await.unwrap();
+    let photos = device.files.at("/Photos").await.unwrap();
+    device.files.keep(photos.id, true).unwrap();
+    let waiting = async || tokio::time::timeout(Duration::from_secs(10), device.files.finished()).await.unwrap();
+    assert!(matches!(waiting().await, Err(Error::Unreachable(_))));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let now = [("/New/", ""), ("/New/read.txt", "text"), ("/Photos/", ""), ("/Photos/kept.jpg", "picture")];
+    assert_eq!(on_server(&server), texts(&now));
+    let status = device.files.status().unwrap();
+    assert_eq!((status.saving, status.waiting_changes, status.link), (true, 1, Link::Online));
+    assert!(server.control.asked("/Photos/kept.jpg").is_empty());
+
+    network.send_replace(false);
+    device.finish().await;
+    assert_eq!(server.control.read("/New/big.bin").unwrap(), "content");
+    assert!(!device.files.status().unwrap().saving);
+    eventually(|| device.files.about(photos.id).is_ok() && !server.control.asked("/Photos/kept.jpg").is_empty()).await;
+}
+
+#[tokio::test]
+async fn an_upload_stops_when_the_network_begins_to_cost_money() {
+    let server = TestServer::empty().unwrap();
+    let (network, costly) = tokio::sync::watch::channel(true);
+    let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
+    device.write("/film.mp4", "a long film").await.unwrap();
+    server.control.fall_silent();
+    network.send_replace(false);
+    eventually(|| !device.files.status().unwrap().transfers.is_empty()).await;
+    network.send_replace(true);
+    eventually(|| device.files.status().is_ok_and(|status| status.transfers.is_empty() && status.saving)).await;
+    server.control.come_back();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(server.control.read("/film.mp4").is_none());
+    network.send_replace(false);
+    device.finish().await;
+    assert_eq!(server.control.read("/film.mp4").unwrap(), "a long film");
+}
+
 #[tokio::test]
 async fn names_that_a_person_has_excluded_stay_here() {
     let server = TestServer::empty().unwrap();

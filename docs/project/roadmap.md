@@ -36,7 +36,7 @@ Mac, Windows and Linux.
 iPhone and iPad through TestFlight, Android as a download.
 
 - Uploads that continue when nobody has the app open
-- Only over Wi-Fi, for each location
+- Only over Wi-Fi, for each location. Done, and for computers as well.
 - Photos of the phone to a location, if you want that
 
 **Done when** a photo saved in the Files app survives flight mode and a restart.
@@ -78,7 +78,7 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 - Folders and patterns that are never uploaded. Done.
 - A location that is always there completely, for a backup. Done.
 - Several computers with the same locations, through a file that you move yourself. Done.
-- German, French and Italian
+- German, French and Italian. Done. This documentation stays English.
 
 ## Release 0.8: more storage
 

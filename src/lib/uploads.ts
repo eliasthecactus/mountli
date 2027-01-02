@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { addressOf } from "./engine";
 import { list } from "./store";
-import { text } from "./text";
+import { say, text } from "./text";
 
 export type Upload = {
   id: number;
@@ -55,7 +55,7 @@ async function work(): Promise<void> {
     } catch (reason) {
       const { code, message } = reason as { code?: string; message?: string };
       if (code === "exists") change(next.id, { state: "exists" });
-      else change(next.id, { state: "failed", message: message ?? text.uploads.broken });
+      else change(next.id, { state: "failed", message: message ? say(message) : text.uploads.broken });
     }
   }
   busy = false;

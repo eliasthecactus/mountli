@@ -2,9 +2,11 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
-use crate::{Error, Result, VAULT};
+use crate::{Error, Result, VAULT, VAULT_OPTIONS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,6 +25,8 @@ pub enum Provider {
     Dropbox,
     GoogleDrive,
     OneDrive,
+    /// A folder of this computer.
+    Local,
 }
 
 /// Everything about a storage that is not secret. It may be written to the disk as it is.
@@ -56,7 +60,12 @@ impl Secrets {
 }
 
 /// The options that say which files of a server belong to a location.
-const PLACE: [&str; 6] = ["folder", "share", "bucket", "container", "library", VAULT];
+const PLACE: [&str; 7] = ["folder", "share", "bucket", "container", "library", "site", VAULT];
+
+/// The same, together with the settings of an encrypted folder. With other ones, the files have other names.
+fn place() -> impl Iterator<Item = &'static str> {
+    PLACE.into_iter().chain(VAULT_OPTIONS)
+}
 
 impl Target {
     pub fn new(provider: Provider, options: &[(&str, &str)]) -> Self {
@@ -97,14 +106,16 @@ impl Target {
     /// Whether the login of the other one would get to the same server in the same way. Otherwise it must not be used:
     /// whoever can change an address could read the password that way.
     pub fn may_use_login_of(&self, other: &Self) -> bool {
-        let inside = |name: &str| PLACE.contains(&name) || ["fingerprint", "preset"].contains(&name);
+        let inside = |name: &str| place().any(|place| place == name) || ["fingerprint", "preset"].contains(&name);
         let mut names = self.options.keys().chain(other.options.keys()).filter(|name| !inside(name));
-        self.provider == other.provider && names.all(|name| self.get(name) == other.get(name))
+        // For a library of SharePoint, a person has to allow more than for the own OneDrive.
+        let allowed = self.get("site").is_empty() == other.get("site").is_empty();
+        self.provider == other.provider && allowed && names.all(|name| self.get(name) == other.get(name))
     }
 
     /// Whether both show the same files. A server with a new address still has them, but another folder has others.
     pub fn same_files(&self, other: &Self) -> bool {
-        self.provider == other.provider && PLACE.iter().all(|name| self.get(name) == other.get(name))
+        self.provider == other.provider && place().all(|name| self.get(name) == other.get(name))
     }
 
     /// Whether the storage may have earlier versions of a file. Some have to be told first that they should keep them.
@@ -115,6 +126,36 @@ impl Target {
             Provider::WebDav => self.get("address").contains(crate::versions::FILES),
             _ => false,
         }
+    }
+
+    /// Whether what was deleted there can come back. In an encrypted folder, the server only knows names that say nothing.
+    pub fn has_trash(&self) -> bool {
+        let keeps = match self.provider {
+            Provider::Dropbox | Provider::GoogleDrive => true,
+            Provider::WebDav => self.get("address").contains(crate::versions::FILES),
+            _ => false,
+        };
+        keeps && self.get(VAULT).is_empty()
+    }
+
+    /// Some people write their login into the address, as in `https://anna:secret@example.ch`. It does not stay there: an
+    /// address is shown, and goes into files for other computers. What has a field of its own counts more. Says whether
+    /// there was one.
+    pub fn take_login(&mut self, secrets: &mut Secrets) -> bool {
+        let Ok(mut address) = Url::parse(self.get("address")) else { return false };
+        let plain = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+        let (user, password) = (plain(address.username()), plain(address.password().unwrap_or_default()));
+        if user.is_empty() && password.is_empty() {
+            return false;
+        }
+        for (all, name, value) in [(&mut self.options, "user", user), (&mut secrets.0, "password", password)] {
+            if !value.is_empty() {
+                all.entry(name.to_owned()).or_insert(value);
+            }
+        }
+        let _ = address.set_password(None).and_then(|()| address.set_username(""));
+        self.options.insert("address".to_owned(), address.into());
+        true
     }
 
     /// What a person recognises the location by. Never contains a login.
@@ -133,7 +174,9 @@ impl Target {
             Provider::PCloud => "pcloud.com".to_owned(),
             Provider::Dropbox => "dropbox.com".to_owned(),
             Provider::GoogleDrive => "drive.google.com".to_owned(),
+            Provider::OneDrive if !self.get("site").is_empty() => plain(self.get("site")),
             Provider::OneDrive => "onedrive.com".to_owned(),
+            Provider::Local => self.get("folder").to_owned(),
         }
     }
 }
@@ -160,5 +203,13 @@ mod tests {
         assert_eq!(format!("{secrets:?}"), r#"["password"]"#);
         let target = Target::new(Provider::WebDav, &[("address", "https://anna:secret@cloud.example.ch/dav")]);
         assert_eq!(target.address(), "cloud.example.ch");
+        let mut secrets = Secrets::default();
+        let mut moved = target.clone();
+        assert!(moved.take_login(&mut secrets) && !moved.take_login(&mut secrets));
+        assert_eq!((moved.get("address"), moved.get("user")), ("https://cloud.example.ch/dav", "anna"));
+        assert_eq!(secrets.get("password"), "secret");
+        let mut typed = Target::new(Provider::WebDav, &[("address", "https://a%40b:x@example.ch/"), ("user", "ben")]);
+        assert!(typed.take_login(&mut secrets));
+        assert_eq!((typed.get("user"), secrets.get("password")), ("ben", "secret"));
     }
 }

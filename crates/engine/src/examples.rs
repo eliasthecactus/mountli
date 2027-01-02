@@ -3,7 +3,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    Activity, Conflict, Entry, Event, Found, Kept, Kind, Listing, Location, Place, Provider, Space, Version, Waiting,
+    Activity, Conflict, Entry, Event, Found, Kept, Kind, Listing, Location, Place, Provider, Space, Trash, Trashed,
+    Version, Waiting,
 };
 
 const MB: u64 = 1_000_000;
@@ -23,7 +24,12 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         address: format!("{id}.example.ch"),
         options: Default::default(),
         read_only: false,
+        never: Vec::new(),
+        everything: false,
+        save_money: false,
+        photos: String::new(),
         versions: matches!(provider, Provider::WebDav | Provider::S3),
+        trash: provider == Provider::WebDav,
         folder: None,
         paused: false,
         problem: None,
@@ -31,6 +37,8 @@ fn location(id: &str, name: &str, provider: Provider, place: Place, activity: Ve
         waiting: Waiting::default(),
         conflicts: Vec::new(),
         refused: Vec::new(),
+        missing: Vec::new(),
+        shared: Vec::new(),
         deletions: 0,
         unreachable_since: None,
         space: Space { used: 0, limit: 20 * GB },
@@ -53,7 +61,7 @@ pub fn locations() -> Vec<Location> {
 
     vec![
         Location {
-            waiting: Waiting { changes: 2, bytes: 214 * MB },
+            waiting: Waiting { changes: 2, bytes: 214 * MB, saving: false },
             space: Space { used: 3_200 * MB, limit: 20 * GB },
             kept: kept(&[(Folder, "Meeting notes"), (File, "Budget 2027.xlsx")]),
             options: preset("nextcloud"),
@@ -110,7 +118,7 @@ pub fn locations() -> Vec<Location> {
             )
         },
         Location {
-            waiting: Waiting { changes: 1, bytes: 12_000 },
+            waiting: Waiting { changes: 1, bytes: 12_000, saving: false },
             unreachable_since: Some(ago(45 * MINUTE)),
             space: Space { used: 100 * MB, limit: 5 * GB },
             kept: kept(&[(File, "index.html")]),
@@ -135,6 +143,24 @@ pub fn versions() -> Vec<Version> {
     vec![version("3", 82_000, 2), version("2", 79_000, 26), version("1", 41_000, 170)]
 }
 
+pub fn trash() -> Trash {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let item = |id: &str, kind, name: &str, place: &str, size, hours| Trashed {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind,
+        place: place.to_owned(),
+        size: Some(size),
+        deleted: Some(now.saturating_sub(hours * HOUR)),
+    };
+    let items = vec![
+        item("3", Kind::File, "Offer Meiringen (draft).docx", "/", 1_900_000, 1),
+        item("2", Kind::Folder, "Site visit", "/Pictures", 86 * MB, 27),
+        item("1", Kind::File, "Minutes October.pdf", "/Meeting notes", 410_000, 260),
+    ];
+    Trash { items, more: false }
+}
+
 /// What is in every made-up location.
 pub fn found(text: &str) -> Vec<Found> {
     let text = text.to_lowercase();
@@ -152,6 +178,7 @@ pub fn listing() -> Listing {
         modified: now.saturating_sub(hours * HOUR),
         place,
         kept,
+        taken: None,
     };
     Listing {
         folder: 1,

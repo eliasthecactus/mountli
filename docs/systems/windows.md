@@ -24,7 +24,7 @@ Mountli has to run for this. It sits in the tray, also when its window is closed
 - Each location is a folder in `Mountli` in your home folder, not a drive letter. If an old program insists on a letter, `subst M: "%USERPROFILE%\Mountli\Nextcloud"` gives it one.
 - **Big files** are fetched completely before they open, also films. [This is the price](/develop/systems#windows-cloud-files) for copying with every program.
 - **When Mountli is not running,** you can work with everything that is already on your computer. Mountli brings it over at the next start.
-- **What others change** on the server shows up after 15 to 40 seconds.
+- **What others change** on the server [shows up by itself](/guide/changes), after a few seconds or up to 40, depending on the server.
 - **Names** that Windows does not allow stay on the server and are not shown. If two names differ only in capital letters, you see one of them.
 - **In a location that is read only,** programs get the error “Access is denied” or “Access to the cloud file is denied”.
 - If you **remove a location**, its folder goes as well. Only files that the server does not have yet stay there.

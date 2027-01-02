@@ -7,7 +7,7 @@ use std::{
 
 use mountli_engine::system::{Setup, Shown, System};
 use mountli_fuse::Mount;
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 
 /// Another place for the folders, for tests and for servers.
 const FOLDERS: &str = "MOUNTLI_FOLDERS";
@@ -29,6 +29,10 @@ struct Folder {
 }
 
 impl System for Folders {
+    fn costly(&self) -> Option<watch::Receiver<bool>> {
+        crate::network::costly()
+    }
+
     fn show(&self, setup: Setup<'_>, runtime: &Handle) -> Result<Box<dyn Shown>, String> {
         let root = self.root.as_ref().ok_or("this user has no home folder")?;
         let path = root.join(setup.name);

@@ -28,7 +28,7 @@ This makes the engine testable without any system. A test can stop it in the mid
 crates/
   engine/       locations, settings, logins, and the calls of the interface
   files/        what exists, local copies, outbox, conflicts
-  storage/      the way to every server and cloud, and the format of Cryptomator over all of them
+  storage/      the way to every server and cloud, and the formats of Cryptomator and rclone over all of them
   system/       shows the locations in the file manager of each system
   fuse/         the folder on Linux
   cloudfiles/   the folder on Windows

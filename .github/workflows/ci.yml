@@ -106,7 +106,7 @@ jobs:
           $env:MOUNTLI_TEST_SERVERS = "$PWD\servers.json"
           cargo test -p mountli-storage --test servers --locked -- --ignored --nocapture
 
-  # Encrypted folders, in turns with the official library of Cryptomator.
+  # Encrypted folders, in turns with the official library of Cryptomator and with rclone.
   vault:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -117,6 +117,7 @@ jobs:
         with: { distribution: temurin, java-version: 25 }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: crates/storage/tests/vault/run.sh
+      - run: crates/storage/tests/crypt/run.sh
 
   # The real interface with the real engine behind it, as a computer and as a phone.
   browser:
@@ -161,6 +162,18 @@ jobs:
       - run: npm run icons
       # The real app, with its part for the Files app inside.
       - run: scripts/apple.sh app
+      # Nobody else would notice an app that ends right after its start.
+      - run: |
+          phone=$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$phone" -b
+          app=$(find src-tauri/gen/apple/build -maxdepth 3 -name 'Mountli.app' | head -1)
+          xcrun simctl install "$phone" "$app"
+          started=$(xcrun simctl launch "$phone" ch.benavo.mountli | grep -oE '[0-9]+$')
+          sleep 30
+          if ! ps -p "$started"; then
+            find ~/Library/Logs/DiagnosticReports -name 'Mountli*' -exec head -c 8000 {} \;
+            exit 1
+          fi
 
   # An app in the simulator changes files in the folder, and asks a server each time whether it arrived. Once with the
   # newest iOS, and once with an older one.

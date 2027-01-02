@@ -131,7 +131,9 @@ endpoint = https://s3.example.ch
 
 [secret]
 type = crypt
-remote = cloud:secret
+remote = cloud:secret/Zürich 1
+password = YWFhYWFhYWFhYWFhYWFhYXMaGgIlEQ
+password2 = YmJiYmJiYmJiYmJiYmJiYp3gcEWbAw
 
 [drive]
 type = drive
@@ -148,10 +150,87 @@ token = {"access_token":"x"}
       ["nas", "sftp", { host: "nas.example.ch", user: "anna" }],
       ["office", "smb", { host: "files.example.ch", user: "OFFICE\\anna" }],
       ["buckets", "minio", { address: "https://s3.example.ch", user: "AK", password: "a=b", style: "path" }],
+      [
+        "secret",
+        "nextcloud",
+        {
+          address: "https://cloud.example.ch/remote.php/dav/files/anna/secret/Z%C3%BCrich%201",
+          user: "anna",
+          password: "potato",
+          vault: "rclone",
+          vaultPassword: "potato",
+          vaultSalt: "potato",
+        },
+      ],
       ["drive", "googledrive", { client: "123" }],
     ]);
     expect(drafts[1]?.note).toContain("~/.ssh/id_ed25519");
-    expect(left).toMatchObject([{ name: "secret" }]);
+    expect(left).toEqual([]);
+  });
+
+  it.each([
+    ["type = sftp\nhost = a", "x:in/here", "sftp", { host: "a", folder: "in/here" }],
+    ["type = sftp\nhost = a", "x:/srv/here/", "sftp", { host: "a", folder: "/srv/here" }],
+    ["type = smb\nhost = a", "x:photos/2026/in", "smb", { host: "a", share: "photos", folder: "/2026/in" }],
+    ["type = s3\nprovider = AWS", "x:bucket", "s3", { bucket: "bucket" }],
+    ["type = s3\nprovider = AWS", "x:bucket/in", "s3", { bucket: "bucket", folder: "/in" }],
+    ["type = azureblob\naccount = a", "x:box/in", "azure", { account: "a", container: "box", folder: "/in" }],
+    ["type = seafile\nlibrary = L", "x:in", "seafile", { library: "L", folder: "/in" }],
+    ["type = seafile", "x:L/in", "seafile", { library: "L", folder: "/in" }],
+    [
+      "type = webdav\nurl = https://a.example/dav",
+      "x:in",
+      "webdav",
+      { address: "https://a.example/dav", folder: "/in" },
+    ],
+    ["type = pcloud", "x:", "pcloud", { region: "us" }],
+  ])("finds the folder of an encrypted one: %s %s", async (around, remote, chosen, typed) => {
+    const text = `[a b]\ntype = crypt\nremote = ${remote}\n[x]\n${around}`;
+    const { drafts, left } = await read([file("rclone.conf", text)]);
+    expect(left).toEqual([]);
+    expect(drafts[0]).toMatchObject({ name: "a b", choice: chosen });
+    expect(drafts[0]?.typed).toEqual({ ...typed, vault: "rclone" });
+    expect(drafts[0]?.note).toBeUndefined();
+  });
+
+  it("says that a folder on FTP is counted from another place", async () => {
+    const draft = async (remote: string) => {
+      const text = `[x]\ntype = ftp\nhost = a\n[secret]\ntype = crypt\nremote = ${remote}`;
+      return (await read([file("rclone.conf", text)])).drafts[1];
+    };
+    expect(await draft("x:in")).toMatchObject({ typed: { folder: "/in" }, note: expect.stringContaining("top") });
+    expect((await draft("x:/in"))?.note).toBeUndefined();
+    expect((await draft("x:"))?.note).toBeUndefined();
+  });
+
+  it("takes over the settings of an encrypted folder, or says why not", async () => {
+    const answer = async (more: string) => {
+      const text = `[x]\ntype = pcloud\n[y]\ntype = box\n[z]\ntype = crypt\nremote = x:\n[a]\ntype = crypt\n${more}`;
+      return (await inside("rclone.conf", text)).at(-1)?.[1];
+    };
+    const settings = async (more: string) => {
+      const found = await answer(`remote = x:\n${more}`);
+      const typed = typeof found === "object" ? (found?.typed ?? {}) : {};
+      return Object.fromEntries(Object.entries(typed).filter(([name, value]) => name.startsWith("vault") && value));
+    };
+    expect(await settings("directory_name_encryption = false")).toEqual({ vault: "rclone", vaultFolders: "off" });
+    expect(await settings("filename_encoding = base64")).toEqual({ vault: "rclone", vaultEncoding: "base64" });
+    const off = { vault: "rclone", vaultNames: "off" };
+    expect(await settings("filename_encryption = off\ndirectory_name_encryption = false")).toEqual(off);
+    expect(await settings("filename_encryption = off\nsuffix = none")).toEqual({ ...off, vaultSuffix: "none" });
+    for (const [more, why] of [
+      ["remote = x:\nfilename_encryption = obfuscate", "obfuscated"],
+      ["remote = x:\nfilename_encoding = base32768", "base32768"],
+      ["remote = x:\nno_data_encryption = true", "Only the names"],
+      ["remote = y:", "“y”"],
+      ["remote = z:", "“z”"],
+      ["remote = other:", "does not find"],
+      ["remote = /srv/secret", "does not find"],
+      ["remote = x,hostname=a:in", "does not find"],
+      ["", "does not find"],
+    ]) {
+      expect(await answer(more ?? ""), more).toContain(why);
+    }
   });
 
   it("says when the file is protected", async () => {
@@ -161,6 +240,14 @@ token = {"access_token":"x"}
     );
     expect(answer).toContain("password");
   });
+});
+
+it("knows a library of SharePoint, but not its address", async () => {
+  const text = "[team]\ntype = onedrive\nclient_id = me\ndrive_id = b!1\ndrive_type = documentLibrary";
+  const { drafts } = await read([file("rclone.conf", text)]);
+  expect(drafts).toHaveLength(1);
+  expect(drafts[0]).toMatchObject({ choice: "sharepoint", typed: { client: "me" } });
+  expect(drafts[0]?.note).toContain("address");
 });
 
 it("fills in only what the form of each choice has", async () => {

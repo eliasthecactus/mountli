@@ -125,6 +125,8 @@ pub struct Keeper {
     /// Folders in which something has happened. When it is quiet again, their names are compared once more.
     touched: HashSet<u64>,
     fetches: Arc<Semaphore>,
+    /// When to bring everything here, if the whole folder is kept.
+    everything: Option<Instant>,
     /// Whether this is still about what happened before the start.
     starting: bool,
     blind: bool,
@@ -156,6 +158,7 @@ impl Keeper {
             taken: HashMap::new(),
             touched: HashSet::new(),
             fetches: Arc::new(Semaphore::new(FETCHES)),
+            everything: Some(Instant::now()),
             starting: true,
             blind: false,
         }
@@ -167,7 +170,8 @@ impl Keeper {
         }
         self.starting = false;
         loop {
-            let next = self.later.values().chain(self.lost.values()).min().copied();
+            self.keep_everything();
+            let next = self.later.values().chain(self.lost.values()).chain(&self.everything).min().copied();
             let longest = if self.blind { BLIND } else { Duration::from_secs(3600) };
             let longest = if self.touched.is_empty() { longest } else { GRACE };
             let wait = next.map_or(longest, |next| next.saturating_duration_since(Instant::now()).min(longest));
@@ -432,6 +436,9 @@ impl Keeper {
         if folder && kept && !base.kept {
             self.bring_all(id)?;
         }
+        if folder && !kept && base.kept && !self.shared.index().is_kept_above(id) {
+            self.let_go(id);
+        }
         Ok(())
     }
 
@@ -539,7 +546,7 @@ impl Keeper {
         };
         match answer {
             // Then it goes back to where it was.
-            Err(Error::Refused(_)) => return Ok(item),
+            Err(Error::Refused(_) | Error::Locked(_)) => return Ok(item),
             answer => answer?,
         }
         if let Some(other) = replaced {
@@ -628,7 +635,8 @@ impl Keeper {
 
     /// Something that programs have put into the folder.
     fn newcomer(&mut self, entry: Entry) -> Result<()> {
-        if stays_here(&entry.name) || self.files.read_only() {
+        if self.files.stays_here(&entry.name) || self.files.read_only() {
+            self.files.sign(entry.parent, &entry.name);
             return Ok(());
         }
         let (path, found, parent) = (self.shared.at(&entry.path), &entry.found, entry.parent);
@@ -889,6 +897,41 @@ impl Keeper {
         Ok(())
     }
 
+    /// The mark is on everything in a folder that was kept. It goes away again, except where somebody wants it for that
+    /// file or folder alone. Otherwise it would look as if they had said so for each of them.
+    fn let_go(&mut self, folder: u64) {
+        let inside = self.shared.index().children(folder);
+        for id in inside {
+            let (Some(seen), Some(path)) = (self.seen(id).filter(|seen| !seen.note.kept), self.path(id)) else {
+                continue;
+            };
+            if let Err(error) = disk::pin(&self.shared.at(&path), PinState::Unspecified) {
+                tracing::info!("a file stays on this device: {error}");
+            }
+            if seen.folder {
+                self.let_go(id);
+            }
+        }
+    }
+
+    /// The whole location, if a person wants that. This only changes while Mountli does not show the folder.
+    fn keep_everything(&mut self) {
+        if self.everything.is_none_or(|when| when > Instant::now()) {
+            return;
+        }
+        let kept = self.files.about(Files::ROOT).is_ok_and(|root| root.kept);
+        self.shared.index().kept = kept;
+        if self.memory.everything && !kept {
+            self.let_go(Files::ROOT);
+        }
+        self.memory.everything = kept;
+        let done = if kept { self.bring_all(Files::ROOT) } else { Ok(()) };
+        self.everything = done.is_err().then(|| Instant::now() + LONGEST_PAUSE);
+        if let Err(trouble) = done {
+            tracing::warn!("not everything can be brought here yet: {trouble}");
+        }
+    }
+
     /// A folder is kept with everything in it, also what nobody has looked at yet.
     fn bring_all(&mut self, folder: u64) -> Result<()> {
         let filled = self.shared.index().is_filled(folder);
@@ -912,8 +955,9 @@ impl Keeper {
 
     /// In the background, because the server may be slow.
     fn fetch(&self, path: PathBuf) {
-        let places = self.fetches.clone();
+        let (places, free) = (self.fetches.clone(), self.files.until_free());
         self.runtime.spawn(async move {
+            free.await;
             let Ok(_place) = places.acquire().await else { return };
             let work = tokio::task::spawn_blocking(move || disk::fetch(&path)).await;
             if let Ok(Err(error)) = work {

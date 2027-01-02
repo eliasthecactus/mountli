@@ -13,8 +13,22 @@ Your locations appear in the file picker of the system, wherever an app lets you
 Mountli is a [documents provider](https://developer.android.com/guide/topics/providers/create-document-provider), the way in that Android offers for storage. Open the menu of the file picker, and your locations are listed next to **Downloads**.
 
 - Large files are read [piece by piece](https://developer.android.com/reference/android/os/storage/StorageManager), so a video can start before all of it has arrived. An app can also change a part of a file.
-- What an app saves is on your device first, and you can go on without a network. A system job brings it to the server, also when you leave the app, when Android ends it, and after a restart of the device. It waits for a network, which can be Wi-Fi or mobile data.
+- What an app saves is on your device first, and you can go on without a network. A system job brings it to the server, also when you leave the app, when Android ends it, and after a restart of the device. It waits for a network, which can be Wi-Fi or mobile data. With [Save mobile data](/guide/control#saving-mobile-data), it waits for Wi-Fi.
 - A file stays the same one when you rename or move it. An app that has opened it before finds it again.
+
+## Photos of the phone
+
+A location can get every photo and video that the camera makes. Switch it on when you add the location, or later under **Change**: **Bring the photos and videos of this phone here**. Android then asks whether Mountli may see them. Nobody is asked before.
+
+- **What goes there:** everything in the camera's folder (`DCIM`), also what was there before. Screenshots and pictures from other apps stay on the phone, unless your phone keeps them in that folder.
+- **Where:** in the folder that you choose, with one for each month, such as `/Photos/2027/01/IMG_0815.jpg`. The newest ones go first.
+- **When:** usually less than a minute after the photo, and otherwise within an hour. With [Save mobile data](/guide/control#saving-mobile-data), photos wait for Wi-Fi. You do not have to open Mountli for that. The first time can take long, because Android gives an app only some minutes at a time.
+- **Nothing is ever deleted**, neither on the server nor on the phone. If you delete a photo on one side, it stays on the other, and Mountli does not bring it a second time.
+- **As the camera made them:** with the place where they were taken, and videos in their own format.
+- A photo that has the same name and size on the server already counts as the same one. So nothing is doubled after a new installation. If only the name is the same, the new one gets a number.
+- A photo that you edit on the phone is a new one, and both are kept.
+
+This is a way to your server, and no backup that checks itself. Have a look from time to time whether the newest photo is there.
 
 ## What to know
 

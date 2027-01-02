@@ -6,11 +6,11 @@ You can sign in and use the files in the app on a computer. So far, this has onl
 
 </Status>
 
-OneDrive, Google Drive and Dropbox are opened with a login in your browser. Mountli never sees your password, only a permission that you can withdraw in your account at any time.
+OneDrive, SharePoint, Google Drive and Dropbox are opened with a login in your browser. Mountli never sees your password, only a permission that you can withdraw in your account at any time.
 
 ## Add one
 
-1. In Mountli, choose **Dropbox**, **Google Drive** or **OneDrive**.
+1. In Mountli, choose **Dropbox**, **Google Drive**, **OneDrive** or **SharePoint**.
 2. Enter the key of your own app, as described below. Mountli is not registered with the three services yet.
 3. Press **Sign in with the browser**, and agree on the page that opens.
 4. Go back to Mountli. It continues by itself.
@@ -73,17 +73,54 @@ Microsoft wants a directory for this, which comes with every Azure account. A fr
 
 With an account from work or school, somebody there may have to allow the app first.
 
+### SharePoint {#sharepoint}
+
+A library of SharePoint is a location of its own, and so is the OneDrive of somebody at work that you can open.
+
+1. Register an app as described for [OneDrive](#onedrive), or take the one that you have already. Add two more permissions in step 4: `Files.ReadWrite.All` and `Sites.Read.All`. They are needed because a library does not belong to you alone. You still see only what you could open in the browser as well.
+2. Open the library in your browser and copy the address from there into Mountli. All of these work:
+
+   ```
+   https://contoso.sharepoint.com/sites/Team/Shared Documents/Forms/AllItems.aspx
+   https://contoso.sharepoint.com/sites/Team/Shared Documents
+   https://contoso.sharepoint.com/sites/Team
+   ```
+
+   With the last one, Mountli takes the library that the site calls its own, usually **Documents**. A link that somebody made for sharing does not work.
+3. To see only one folder of the library, enter it under **Only this folder**.
+
+::: info Documents that change while they arrive
+SharePoint and OneDrive at work write something into every document of Office while they store it, for example to which library it belongs. So the document has another size afterwards. Mountli knows that, and loads the new one the next time somebody opens it.
+:::
+
 ## What to expect
 
-| | OneDrive | Google Drive | Dropbox |
+| | OneDrive, SharePoint | Google Drive | Dropbox |
 |---|---|---|---|
 | Replace only if unchanged | Yes | Look right before | Yes |
 | [Earlier versions](/guide/versions) | Yes | Yes | Yes |
+| [Trash](/guide/trash) | Only on the website | Yes | Yes, files only |
 | Changes from elsewhere | Every open folder is listed | Every open folder is listed | Every open folder is listed |
 | Shared with you | Later | Later | What is in your Dropbox |
-| Documents without a real file | OneNote notebooks and shortcuts to shared folders are not shown yet | Google Docs, Sheets and shortcuts are not shown yet | Paper is not shown yet |
+| Documents without a real file | OneNote notebooks and shortcuts to shared folders are not shown yet | [Google Docs, Sheets, Slides, drawings and forms](#google-docs) open in the browser. Shortcuts are not shown yet | Paper is not shown yet |
 
-**Deleting a folder** also deletes the documents in it that Mountli does not show. All three services keep them in their own trash for a while, where you can get them back.
+**Deleting a folder** also deletes the documents in it that Mountli does not show. All three services keep them in their own trash for a while. For Google Drive and Dropbox, [Mountli shows it](/guide/trash), and for OneDrive the website does.
+
+## Google Docs, Sheets and Slides {#google-docs}
+
+These documents only exist on the website of Google, and there is no file that Mountli could load. So each one is shown as a small page that leads there. Open it, and your browser goes to the document.
+
+| On the website | In Mountli |
+|---|---|
+| A document called `Plan` | `Plan.gdoc.html` |
+| A table | `Plan.gsheet.html` |
+| A presentation | `Plan.gslides.html` |
+| A drawing, a form | `Plan.gdraw.html`, `Plan.gform.html` |
+
+- **Rename, move and delete** do the same with the real document. Its name has to keep the end, for example `.gdoc.html`.
+- **Changes in the page itself are refused**, because Google would put them in the place of your document. Write in the browser.
+- **Without a network**, there is only the page, and not what is written in the document. Google has [a setting of its own](https://support.google.com/docs/answer/6388102) for that.
+- **A copy of the page is a page**, and not a second document.
 
 ## How long a login lasts
 
@@ -91,7 +128,7 @@ With an account from work or school, somebody there may have to allow the app fi
 |---|---|
 | Dropbox | Until you withdraw it |
 | Google Drive | Until you withdraw it, or until Mountli has not used it for 6 months |
-| OneDrive | 90 days without use. Each use starts the time again, because Mountli gets a new key and stores it. |
+| OneDrive, SharePoint | 90 days without use. Each use starts the time again, because Mountli gets a new key and stores it. |
 
 When a login is over, Mountli says so and keeps your changes. Open the location and press **Sign in again**.
 

@@ -4,7 +4,7 @@
 //! It is stricter than the real ones. A lasting key works exactly once and is replaced each time.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -23,7 +23,11 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::{drives, invented, lock, run, word};
+use crate::{
+    drives, invented, lock, run,
+    things::{Question, Things},
+    word,
+};
 
 #[derive(Default)]
 pub(crate) struct Book {
@@ -42,6 +46,10 @@ pub(crate) struct Book {
     /// A big file that is not complete yet.
     pub(crate) parts: Option<Vec<u8>>,
     pub(crate) forgetful: bool,
+    /// Once there is something in here, the letter is gone.
+    pub(crate) things: Things,
+    /// The next answer to this path, whatever the question is.
+    instead: Option<(String, u16, String)>,
 }
 
 pub struct Accounts {
@@ -53,7 +61,9 @@ impl Accounts {
     pub fn start() -> io::Result<Self> {
         let letter = vec!["The very first letter".to_owned(), "Hello".to_owned()];
         let book = Arc::new(Mutex::new(Book { letter, ..Book::default() }));
-        let files = drives::router().layer(middleware::from_fn_with_state(book.clone(), with_key));
+        // The files of a test can have any number, so their addresses are in no list.
+        let files = drives::router().fallback(|| async { StatusCode::NOT_FOUND });
+        let files = files.layer(middleware::from_fn_with_state(book.clone(), with_key));
         let router = Router::new().route("/keys", post(keys)).merge(files).merge(drives::open());
         let address = run(([127, 0, 0, 1], 0).into(), router.with_state(book.clone()))?;
         lock(&book).port = address.port();
@@ -69,6 +79,41 @@ impl Accounts {
         let mut book = lock(&self.book);
         book.lasting = invented();
         book.lasting.clone()
+    }
+
+    /// Files and folders in place of the letter, at Dropbox and Google Drive. Answers with the number of the last one.
+    pub fn put(&self, path: &str, text: Option<&str>) -> String {
+        lock(&self.book).things.put(path, text)
+    }
+
+    /// A document on the website of Google, such as a `spreadsheet`. Nobody can read it as a file.
+    pub fn put_document(&self, path: &str, kind: &str) -> String {
+        lock(&self.book).things.put_document(path, kind)
+    }
+
+    /// Somebody else deletes this.
+    pub fn throw_away(&self, path: &str) -> String {
+        lock(&self.book).things.throw_away(path)
+    }
+
+    /// This belongs to somebody else, or only the folder around it does.
+    pub fn give_away(&self, id: &str, folder: bool) {
+        lock(&self.book).things.give_away(id, folder);
+    }
+
+    /// Everything that is not in the trash. Files with their text.
+    pub fn there(&self) -> BTreeMap<String, Option<String>> {
+        lock(&self.book).things.there()
+    }
+
+    /// How many files and folders there are, with those in the trash.
+    pub fn count(&self) -> usize {
+        lock(&self.book).things.count()
+    }
+
+    /// The next answer to this path is another one.
+    pub fn answer_once(&self, path: &str, status: u16, answer: &str) {
+        lock(&self.book).instead = Some((path.to_owned(), status, answer.to_owned()));
     }
 
     /// Every version of the file, the oldest first.
@@ -171,7 +216,16 @@ async fn with_key(State(book): Shared, request: Request, next: Next) -> Response
     let given = request.headers().get(header::AUTHORIZATION);
     let given = given.and_then(|value| value.to_str().ok()?.strip_prefix("Bearer ")).unwrap_or_default();
     let good = !given.is_empty() && given == lock(&book).key;
-    let answer = if good { next.run(request).await } else { StatusCode::UNAUTHORIZED.into_response() };
+    let instead = lock(&book).instead.take_if(|(wanted, ..)| *wanted == path);
+    let answer = match instead {
+        Some((_, status, answer)) => (StatusCode::from_u16(status).unwrap_or_default(), answer).into_response(),
+        None if good && !lock(&book).things.is_empty() => {
+            let question = Question::new(request).await;
+            lock(&book).things.answer(&question)
+        }
+        None if good => next.run(request).await,
+        None => StatusCode::UNAUTHORIZED.into_response(),
+    };
     lock(&book).asked.push(format!("{path} {}", answer.status().as_u16()));
     answer
 }

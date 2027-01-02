@@ -8,6 +8,7 @@ A test describes what somebody can count on, not how the code does it. When you 
 |---|---|---|
 | Files | Local copies, outbox, conflicts, and two devices that change everything at random | `cargo test -p mountli-files` |
 | Storage | Every provider against the small WebDAV server, and [against real servers](./providers#the-tests) | `cargo test -p mountli-storage` |
+| Encrypted folders | Mountli and the original programs work on the same folders in turns: the library of Cryptomator, and rclone. The first one needs Java. The second one fetches a fixed version of rclone, or takes the one that `MOUNTLI_RCLONE` names | `crates/storage/tests/vault/run.sh` and `crates/storage/tests/crypt/run.sh` |
 | Engine | Locations, logins, settings, calls | `cargo test -p mountli-engine` |
 | Web server | Who gets in and who does not, guessing passwords, HTTPS, files in parts, uploads that break off | `cargo test -p mountli-web` |
 | Container | The image as people use it: no start without a password, and a visitor through a proxy | `scripts/container.sh` |

@@ -35,9 +35,9 @@ Mac, Windows and Linux.
 
 iPhone and iPad through TestFlight, Android as a download.
 
-- Uploads that continue when nobody has the app open
-- Only over Wi-Fi, for each location
-- Photos of the phone to a location, if you want that
+- Uploads that continue when nobody has the app open. Done for Android. For [the iPhone](/systems/iphone#in-the-background), it is written and waits for a real one.
+- Only over Wi-Fi, for each location. Done, and for computers as well.
+- [Photos of the phone](/systems/android#photos-of-the-phone) to a location, if you want that. Done for Android. Not yet on an iPhone.
 
 **Done when** a photo saved in the Files app survives flight mode and a restart.
 
@@ -49,7 +49,7 @@ Your files in a browser, served by a NAS or home server: password, HTTPS, upload
 
 ## Release 0.4: cloud accounts
 
-OneDrive, Google Drive and Dropbox already work with [an app of your own](/storage/cloud-accounts#an-app-of-your-own). With this release they are registered by Mountli, so that nobody needs that any more. SharePoint joins them. Google Docs and Sheets open in the browser.
+OneDrive, Google Drive and Dropbox already work with [an app of your own](/storage/cloud-accounts#an-app-of-your-own). With this release they are registered by Mountli, so that nobody needs that any more. SharePoint has joined them. Google Docs and Sheets already open in the browser.
 
 **Done when** they pass the same tests as the others, with real accounts.
 
@@ -59,30 +59,30 @@ A password on a folder, and the server only sees gibberish. Two formats that exi
 
 - Vaults of Cryptomator: open, change and create them. Done.
 - Vaults on the iPhone, where a program for files gets very little memory
-- Folders of rclone crypt
+- Folders of rclone crypt: open, change and create them. Done, except for names that are only obfuscated.
 
 **Done when** both programs can read what Mountli has written, and the other way round.
 
 ## Release 0.6: working together
 
-- **File locks:** Office shows that somebody else has a document open, where the server knows locks (WebDAV, Nextcloud)
+- **File locks:** Office shows that somebody else has a document open, where the server knows locks (WebDAV, Nextcloud). Done.
 - **Earlier versions** of a file also for OneDrive, Google Drive and Dropbox. Done.
-- **Trash** of the server, to get back what was deleted
-- **Changes at once** instead of every few seconds, where the server can tell (Nextcloud, OneDrive, Dropbox, Google Drive)
+- **Trash** of the server, to get back what was deleted. Done for Nextcloud, Google Drive and Dropbox.
+- **Changes at once** instead of every few seconds, where the server can tell (Nextcloud, network shares, OneDrive, Dropbox, Google Drive). Done.
 
 **Done when** two people have worked on the same folder for a week, and nobody has lost or overwritten anything.
 
 ## Release 0.7: more control
 
-- A schedule for the speed limits
-- Folders and patterns that are never uploaded
-- A folder that is always there completely, for a backup
-- Several computers with the same locations, through a file that you move yourself
-- German, French and Italian
+- A schedule for the speed limits. Done.
+- Folders and patterns that are never uploaded. Done.
+- A location that is always there completely, for a backup. Done.
+- Several computers with the same locations, through a file that you move yourself. Done.
+- German, French and Italian. Done. This documentation stays English.
 
 ## Release 0.8: more storage
 
-In the order in which people ask for it: Proton Drive, Mega, Box, Jottacloud, IPFS, a folder of this computer. [Say what you need](https://github.com/eliasthecactus/mountli/issues)
+In the order in which people ask for it: Proton Drive, Mega, Box, Jottacloud, IPFS. A folder of this computer is done. [Say what you need](https://github.com/eliasthecactus/mountli/issues)
 
 ## Release 1.0
 

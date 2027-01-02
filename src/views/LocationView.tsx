@@ -4,10 +4,11 @@ import { inApp } from "../lib/engine";
 import { choice, kindOf } from "../lib/providers";
 import { toEdit, toLocations } from "../lib/route";
 import { decide, decideDeletions, openFolder, pause, remove, retry, room } from "../lib/store";
-import { detail, happened, placeOf, summary, text } from "../lib/text";
+import { detail, happened, placeOf, say, summary, text } from "../lib/text";
 import type { Abilities, Conflict, Location } from "../lib/types";
 import { TwoDots } from "../ui/TwoDots";
 import { FilesView, icons } from "./FilesView";
+import { PhotoAccess } from "./PhotoAccess";
 
 const tabs = { activity: text.activity, files: text.files.tab, here: text.onThisDevice } as const;
 type Tab = keyof typeof tabs;
@@ -85,6 +86,7 @@ export function LocationView({ location, can, narrow }: Props) {
         )}
       </div>
       {removing && <Removal location={location} onClose={() => setRemoving(false)} />}
+      {location.photos && <PhotoAccess />}
       {location.deletions > 0 && (
         <section className="notice">
           <b>{text.deletions.title(location.deletions)}</b>
@@ -108,18 +110,19 @@ export function LocationView({ location, can, narrow }: Props) {
           ))}
         </section>
       )}
-      {location.refused.length > 0 && (
+      {location.shared.length > 0 && (
         <section className="notice">
-          <b>{text.refused}</b>
+          <b>{text.shared.title}</b>
+          <p>{text.shared.hint}</p>
           <ul>
-            {location.refused.map(({ name, reason }) => (
-              <li key={name}>
-                {name}: {reason}
-              </li>
+            {location.shared.map(({ name, who }) => (
+              <li key={name}>{text.shared.who(name, who)}</li>
             ))}
           </ul>
         </section>
       )}
+      <Unable title={text.refused} files={location.refused} />
+      <Unable title={text.missing} files={location.missing} />
       <fieldset className="tabs" aria-label={location.name}>
         {all.map((name) => (
           <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}>
@@ -131,6 +134,23 @@ export function LocationView({ location, can, narrow }: Props) {
       {tab === "files" && !paused && <FilesView location={location} can={can} />}
       {tab === "here" && <Kept location={location} can={can} />}
     </article>
+  );
+}
+
+/** Files that something did not work with, and why. */
+function Unable({ title, files }: { title: string; files: Location["refused"] }) {
+  if (files.length === 0) return null;
+  return (
+    <section className="notice">
+      <b>{title}</b>
+      <ul>
+        {files.map(({ name, reason }) => (
+          <li key={name}>
+            {name}: {say(reason)}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -222,6 +242,15 @@ function Kept({ location, can }: { location: Location; can: Abilities }) {
           </span>
         </li>
       )}
+      {location.everything && (
+        <li>
+          <Check aria-hidden />
+          <span className="names">
+            <b>{text.keptAll}</b>
+            <small>{text.keptAllHint}</small>
+          </span>
+        </li>
+      )}
       {location.kept.map(({ id, name }) => (
         <li key={id}>
           <Check aria-hidden />
@@ -231,7 +260,7 @@ function Kept({ location, can }: { location: Location; can: Abilities }) {
           </span>
         </li>
       ))}
-      {location.kept.length === 0 && (
+      {location.kept.length === 0 && !location.everything && (
         <li>
           <Cloud aria-hidden />
           <span className="names">

@@ -4,10 +4,16 @@
 // sections, in which passwords are only made unreadable for a quick look. The key for that is public.
 
 import { choice } from "./providers";
+import { say } from "./text";
 
 /** Something that only has to be completed and tried. */
 export type Draft = { id: number; name: string; choice: string; typed: Record<string, string>; note?: string };
-export type Found = { drafts: Draft[]; left: { name: string; why: string }[] };
+export type Found = {
+  drafts: Draft[];
+  left: { name: string; why: string }[];
+  /** Files of another Mountli. They are complete, so the engine takes them as they are. */
+  whole: string[];
+};
 
 type Values = Record<string, string | undefined>;
 /** Nothing if Mountli has no such storage, or a reason why it cannot be used. */
@@ -16,16 +22,22 @@ type Answer = Omit<Draft, "id" | "name"> | string | null;
 let count = 0;
 
 export async function read(files: File[]): Promise<Found> {
-  const found: Found = { drafts: [], left: [] };
+  const found: Found = { drafts: [], left: [], whole: [] };
   for (const file of files) {
-    for (const [name, answer] of await inside(file.name, await file.text())) {
+    const content = await file.text();
+    if (/^\s*\{\s*"mountli"/.test(content)) {
+      found.whole.push(content);
+      continue;
+    }
+    for (const [name, answer] of await inside(file.name, content)) {
       if (answer === null || typeof answer === "string") {
-        found.left.push({ name, why: answer ?? "Mountli does not know this kind of storage." });
+        found.left.push({ name, why: say(answer ?? "Mountli does not know this kind of storage.") });
       } else {
         // Only what somebody can see in the form. Everything else would be a surprise.
         const known = new Set(choice(answer.choice)?.fields.map((field) => field.name));
         const typed = Object.entries(answer.typed).filter(([field, value]) => known.has(field) && value);
-        found.drafts.push({ ...answer, id: ++count, name, typed: Object.fromEntries(typed) });
+        const note = answer.note && say(answer.note);
+        found.drafts.push({ ...answer, id: ++count, name, typed: Object.fromEntries(typed), note });
       }
     }
   }
@@ -41,8 +53,10 @@ export async function inside(file: string, text: string): Promise<[name: string,
     return [[file, "This file is protected with a password. Take the password away with “rclone config” first."]];
   const sections = ini(text);
   if (sections.length === 0) return [[file, "This is not a file that Mountli can read."]];
+  const all = new Map(sections);
+  const answer = (values: Values) => (values.type === "crypt" ? encrypted(values, all) : remote(values));
   return Promise.all(
-    sections.map(async ([name, values]): Promise<[string, Answer]> => [name, await remote(values).catch(() => null)]),
+    sections.map(async ([name, values]): Promise<[string, Answer]> => [name, await answer(values).catch(() => null)]),
   );
 }
 
@@ -200,13 +214,62 @@ async function remote(values: Values): Promise<Answer> {
         typed: { client: values.client_id ?? "", clientSecret: values.client_secret ?? "" },
       };
     case "dropbox":
-    case "onedrive":
       return { choice: type, typed: { client: values.client_id ?? "" } };
-    case "crypt":
-      return "Folders that are encrypted with rclone crypt cannot be opened yet.";
+    case "onedrive": {
+      const typed = { client: values.client_id ?? "" };
+      if (values.drive_type !== "documentLibrary") return { choice: type, typed };
+      return { choice: "sharepoint", typed, note: "rclone does not say the address of the library." };
+    }
     default:
       return null;
   }
+}
+
+/** A folder in the format of rclone crypt. It lies in another storage of the same file, as `name:some/folder`. */
+async function encrypted(values: Values, all: Map<string, Values>): Promise<Answer> {
+  const names = values.filename_encryption ?? "standard";
+  const encoding = (values.filename_encoding ?? "base32").toLowerCase();
+  const isOff = (value: string | undefined) => /^(0|f|false)$/i.test(value ?? "");
+  if (values.no_data_encryption && !isOff(values.no_data_encryption)) {
+    return "Only the names in it are encrypted, and Mountli opens no such folder.";
+  }
+  if (!["standard", "off"].includes(names)) return "Mountli cannot read names that are only obfuscated.";
+  if (!["base32", "base64"].includes(encoding)) return `Mountli cannot read names that are written in ${encoding}.`;
+
+  const [, name = "", path = ""] = /^([^,:/\\]+):(.*)$/.exec(values.remote ?? "") ?? [];
+  const around = all.get(name);
+  if (!around) return "Mountli does not find the storage in which this encrypted folder lies.";
+  const found = around.type === "crypt" ? null : await remote(around);
+  if (!found || typeof found === "string") return `It lies in “${name}”, and Mountli cannot use that one.`;
+  const vault = {
+    vault: "rclone",
+    vaultPassword: await reveal(values.password ?? ""),
+    vaultSalt: await reveal(values.password2 ?? ""),
+    vaultNames: names === "off" ? "off" : "",
+    vaultFolders: names !== "off" && isOff(values.directory_name_encryption) ? "off" : "",
+    vaultEncoding: names !== "off" && encoding !== "base32" ? encoding : "",
+    vaultSuffix: names === "off" ? (values.suffix ?? "") : "",
+  };
+  const inside = below(found, path);
+  return { ...inside, typed: { ...inside.typed, ...vault } };
+}
+
+/** The same storage, but only this folder in it. */
+function below(found: Omit<Draft, "id" | "name">, path: string): Omit<Draft, "id" | "name"> {
+  const typed = { ...found.typed };
+  const fields = new Set(choice(found.choice)?.fields.map((field) => field.name));
+  const top = ["bucket", "container", "share", "library"].find((name) => fields.has(name) && !typed[name]);
+  const parts = path.split("/").filter(Boolean);
+  if (top) typed[top] = parts.shift() ?? "";
+  const rest = parts.join("/");
+  // Without a slash in front, rclone starts where this person does. So does Mountli with SSH, but not with FTP.
+  const relative = rest !== "" && !path.startsWith("/");
+  let note = top === "share" && typed.share ? undefined : found.note;
+  if (relative && found.choice === "ftp")
+    note = "The folder has to start at the top of the server. Please complete it.";
+  if (fields.has("folder")) typed.folder = rest && (relative && found.choice === "sftp" ? rest : `/${rest}`);
+  else if (rest) typed.address = [typed.address?.replace(/\/+$/, ""), ...parts.map(encodeURIComponent)].join("/");
+  return { ...found, typed, note };
 }
 
 /** The same for everybody and published with rclone. It only keeps passwords from being read over a shoulder. */

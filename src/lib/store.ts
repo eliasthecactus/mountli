@@ -1,8 +1,9 @@
 import { create } from "zustand";
 import { call, inApp, signIn, toProblem } from "./engine";
 import { type Draft, type Found, read } from "./import";
+import { follow as speak } from "./language";
 import { parse, type Route, toLocation, toLocations } from "./route";
-import type { Form, Hit, Listing, Login, Overview, Problem, Room, Settings, Version } from "./types";
+import type { Form, Hit, Listing, Login, Overview, Problem, Room, Settings, Trash, Version } from "./types";
 
 type Store = {
   overview: Overview | null;
@@ -80,6 +81,9 @@ export const room = (id: string) => call<Room | null>("files.space", { id });
 /** Fails where it was asked for, because the reason is about this one file. */
 export const restore = (id: string, file: number, version: string) =>
   call<Overview>("files.restore", { id, file, version });
+export const trash = (id: string) => call<Trash>("files.trash", { id });
+/** Answers with the path that it has now. */
+export const recover = (id: string, item: string) => call<{ path: string }>("files.recover", { id, item });
 export const createFolder = (id: string, folder: number | null, name: string) =>
   call<Overview>("files.create", { id, folder, name });
 export const move = (id: string, file: number, folder: number | null, name: string) =>
@@ -99,11 +103,11 @@ export async function remove(id: string, force: boolean): Promise<Problem | null
 }
 
 /** Tries a location and keeps it if it works. Returns what is wrong otherwise. */
-export async function save(form: Form, id: string | null): Promise<Problem | null> {
+export async function save(form: Form, id: string | null, tested = false): Promise<Problem | null> {
   const known = new Set(useStore.getState().overview?.locations.map((location) => location.id));
   changes++;
   try {
-    await call("location.test", { form, id });
+    if (!tested) await call("location.test", { form, id });
     const overview = await call<Overview>(id ? "location.change" : "location.add", { form, id });
     useStore.setState({ overview, problem: null });
     const added = overview.locations.find((location) => !known.has(location.id));
@@ -121,6 +125,31 @@ export const used = (draft: Draft) =>
   useStore.setState(({ found }) => ({
     found: found && { ...found, drafts: found.drafts.filter((each) => each !== draft) },
   }));
+
+/** Adds the locations from the file of another Mountli. Says how many were new, or what is wrong. */
+export async function takeIn(file: string, password?: string): Promise<number | Problem> {
+  const before = useStore.getState().overview?.locations.length ?? 0;
+  changes++;
+  try {
+    const overview = await call<Overview>("locations.import", { text: file, password });
+    useStore.setState({ overview, problem: null });
+    return overview.locations.length - before;
+  } catch (reason) {
+    return toProblem(reason);
+  }
+}
+
+/** Writes all locations into a file. Says where it is, or nothing if the browser takes care of it. */
+export async function writeOut(password?: string): Promise<string | null> {
+  if (inApp) return call<string>("locations.save", { password });
+  const content = await call<string>("locations.export", {});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content], { type: "application/json" }));
+  link.download = "Mountli locations.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  return null;
+}
 
 /** Makes an encrypted folder out of an empty one. */
 export const createVault = (form: Form, id: string | null): Promise<Problem | null> =>
@@ -140,6 +169,7 @@ export const openLogin = async (login: string, address: string) => {
 export async function start(): Promise<void> {
   paint();
   dark.addEventListener("change", paint);
+  useStore.subscribe(({ overview }) => overview && speak(overview.settings.language));
   await signIn().catch(() => {});
   const follow = () => useStore.setState({ route: parse(location.hash), problem: null });
   addEventListener("hashchange", follow);

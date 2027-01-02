@@ -38,7 +38,8 @@ use guard::Site;
 use sessions::{Sessions, Tries};
 
 /// What somebody may ask who may only look.
-const LOOKING: [&str; 6] = ["files.find", "files.list", "files.space", "files.versions", "overview", "ready"];
+const LOOKING: [&str; 7] =
+    ["files.find", "files.list", "files.space", "files.trash", "files.versions", "overview", "ready"];
 /// What belongs to no location and is open to everybody who is signed in.
 const OPEN: [&str; 2] = ["overview", "ready"];
 /// Checking a password takes memory and time, so there are never more at once.
@@ -205,6 +206,20 @@ impl App {
         if self.read_only && !LOOKING.contains(&call) {
             return Some(only_looking());
         }
+        // A login only ever goes into Mountli from here. A browser that somebody has left open must not take all of them.
+        if call == "locations.export" && params.get("password").is_some_and(|password| !password.is_null()) {
+            let message = "The logins do not leave through a browser. Use the app, or mountli export --logins.";
+            return Some(
+                (StatusCode::FORBIDDEN, Json(json!({ "code": "refused", "message": message }))).into_response(),
+            );
+        }
+        // Whoever knows the password sees the locations, and not everything else on the computer that serves them.
+        if self.site != Site::Local && mountli_engine::asks_for_this_computer(params) {
+            let message = "A folder of the server itself can only be added there, with the app or with mountli add.";
+            return Some(
+                (StatusCode::FORBIDDEN, Json(json!({ "code": "refused", "message": message }))).into_response(),
+            );
+        }
         self.only.as_ref()?;
         // Whoever sees only some of the locations does not decide about Mountli as a whole either.
         let about_one = call.starts_with("files.") || call == "conflict.decide" || call == "location.retry";
@@ -227,6 +242,7 @@ impl App {
         if self.site != Site::Local {
             // The browser of another device does not find the way back.
             value["signIn"]["here"] = json!(false);
+            value["can"]["local"] = json!(false);
         }
         if let Some(locations) = value["locations"].as_array_mut() {
             locations.retain(|location| location["id"].as_str().is_some_and(|id| self.leads_to(id)));

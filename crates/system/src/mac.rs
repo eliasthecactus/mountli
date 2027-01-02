@@ -34,7 +34,7 @@ use tokio::{
     sync::{
         broadcast::error::RecvError,
         mpsc::{UnboundedReceiver, unbounded_channel},
-        oneshot,
+        oneshot, watch,
     },
     task::{AbortHandle, JoinSet},
 };
@@ -127,11 +127,16 @@ impl System for Finder {
         true
     }
 
+    fn costly(&self) -> Option<watch::Receiver<bool>> {
+        Some(mountli_apple::costly())
+    }
+
     fn show(&self, setup: Setup<'_>, runtime: &Handle) -> Result<Box<dyn Shown>, String> {
         self.server.get_or_init(|| self.serve(runtime)).clone()?;
         let identifier = self.identifier(setup.id);
         lock(&self.known).insert(identifier.clone(), setup.files.clone());
         let (own, name, files) = (identifier.clone(), setup.name.to_owned(), setup.files);
+        let shown = files.clone();
         let folder = Folder {
             identifier: identifier.clone(),
             name: name.clone(),
@@ -153,7 +158,7 @@ impl System for Finder {
         }
         resolved(&manager);
         signal(&manager);
-        find(&identifier, setup.name, folder.path.clone());
+        find(&identifier, setup.name, folder.path.clone(), shown);
         wait_for_permission(identifier, folder.allowed.clone());
         Ok(Box::new(folder))
     }
@@ -384,9 +389,13 @@ fn remove(identifier: &str, name: &str) -> Result<(), String> {
     }
 }
 
-/// What failed because Mountli was not running can be tried again.
+/// What failed because Mountli was not running can be tried again, and what had to stay here may be allowed now.
 fn resolved(manager: &NSFileProviderManager) {
-    for code in [NSFileProviderErrorCode::ServerUnreachable, NSFileProviderErrorCode::NotAuthenticated] {
+    for code in [
+        NSFileProviderErrorCode::ServerUnreachable,
+        NSFileProviderErrorCode::NotAuthenticated,
+        NSFileProviderErrorCode::ExcludedFromSync,
+    ] {
         // SAFETY: the name of the domain is a constant, and no more information is necessary.
         let error = unsafe { NSError::errorWithDomain_code_userInfo(NSFileProviderErrorDomain, code.0, None) };
         // SAFETY: the error is valid, and nobody waits for the block.
@@ -415,6 +424,7 @@ async fn fetch(identifier: String, name: String, files: Files, mut wanted: Unbou
             }
             let mut later = Vec::new();
             while let Some(id) = waiting.pop() {
+                files.until_free().await;
                 if !files.stays(id).unwrap_or_default() {
                     continue;
                 }
@@ -533,7 +543,7 @@ fn wait_for_permission(identifier: String, allowed: Arc<AtomicBool>) {
 }
 
 /// Where the folder is. The system may need a moment for that.
-fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>) {
+fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>, files: Files) {
     let (identifier, name) = (identifier.to_owned(), name.to_owned());
     thread::spawn(move || {
         for _ in 0..40 {
@@ -552,6 +562,7 @@ fn find(identifier: &str, name: &str, path: Arc<OnceLock<PathBuf>>) {
                 }
             });
             if let Some(Some(found)) = found {
+                files.shown_at(PathBuf::from(&found));
                 let _ = path.set(PathBuf::from(found));
                 return;
             }

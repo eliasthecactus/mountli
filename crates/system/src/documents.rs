@@ -11,7 +11,10 @@ use mountli_engine::system::{Setup, Shown, System};
 use mountli_files::{Change, Files, Handle};
 use tokio::{
     runtime,
-    sync::broadcast::{Receiver, Sender, channel, error::RecvError},
+    sync::{
+        broadcast::{Receiver, Sender, channel, error::RecvError},
+        watch,
+    },
     task::JoinHandle,
 };
 
@@ -41,6 +44,8 @@ pub struct Documents(Arc<List>);
 struct List {
     places: Mutex<BTreeMap<String, Arc<Place>>>,
     news: Sender<News>,
+    /// Whether the network costs money at the moment.
+    costly: watch::Sender<bool>,
 }
 
 /// The one list of this process.
@@ -48,7 +53,9 @@ pub static DOCUMENTS: LazyLock<Documents> = LazyLock::new(Documents::default);
 
 impl Default for Documents {
     fn default() -> Self {
-        Self(Arc::new(List { places: Mutex::default(), news: channel(1_024).0 }))
+        // As long as Android has not said anything, a phone is careful.
+        let costly = watch::channel(cfg!(target_os = "android")).0;
+        Self(Arc::new(List { places: Mutex::default(), news: channel(1_024).0, costly }))
     }
 }
 
@@ -69,6 +76,10 @@ impl Documents {
         self.0.news.subscribe()
     }
 
+    pub fn network(&self, costly: bool) {
+        self.0.costly.send_if_modified(|known| std::mem::replace(known, costly) != costly);
+    }
+
     pub fn tell(&self, news: News) {
         // Nobody has to listen.
         let _ = self.0.news.send(news);
@@ -76,6 +87,14 @@ impl Documents {
 }
 
 impl System for Documents {
+    fn has_photos(&self) -> bool {
+        true
+    }
+
+    fn costly(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.0.costly.subscribe())
+    }
+
     fn show(&self, setup: Setup<'_>, runtime: &runtime::Handle) -> Result<Box<dyn Shown>, String> {
         let files = setup.files;
         let (documents, id, mut changes) = (self.clone(), setup.id.to_owned(), files.changes());

@@ -54,9 +54,19 @@ enum Command {
         #[arg(long)]
         browser: bool,
         /// The folder is encrypted as in Cryptomator: open it, or create it where nothing is yet. The password comes
-        /// from the variable MOUNTLI_VAULT_PASSWORD or is asked for
+        /// from the variable MOUNTLI_VAULT_PASSWORD or is asked for. With the option vault=rclone, it is encrypted as
+        /// with rclone crypt, and a second password can come from MOUNTLI_VAULT_SALT
         #[arg(long, value_name = "open|create")]
         vault: Option<Vault>,
+        /// Keep all files on this device as well, as a backup
+        #[arg(long)]
+        everything: bool,
+        /// Never upload files and folders with this name, such as node_modules or '*.iso'. Can be given more than once
+        #[arg(long, value_name = "PATTERN")]
+        never: Vec<String>,
+        /// Save mobile data: changes wait for a network that costs nothing, and only what you open is fetched
+        #[arg(long)]
+        save_money: bool,
         /// Never change anything on the server
         #[arg(long)]
         read_only: bool,
@@ -72,6 +82,21 @@ enum Command {
         /// Also if changes are not on the server yet. They are lost then
         #[arg(long)]
         force: bool,
+    },
+    /// Write all locations into a file, for another computer
+    Export {
+        #[command(flatten)]
+        data: Data,
+        file: PathBuf,
+        /// Also the logins, encrypted with a password that is asked for or comes from MOUNTLI_FILE_PASSWORD
+        #[arg(long)]
+        logins: bool,
+    },
+    /// Add all locations from such a file that are not here yet
+    Import {
+        #[command(flatten)]
+        data: Data,
+        file: PathBuf,
     },
     /// Show all locations as folders until Ctrl+C, without a window
     Run {
@@ -193,11 +218,32 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Status { data, json } => status(&data.look()?, json),
-        Command::Add { data, name, provider, options, browser, vault, read_only, untested } => {
+        Command::Add {
+            data,
+            name,
+            provider,
+            options,
+            browser,
+            vault,
+            everything,
+            never,
+            save_money,
+            read_only,
+            untested,
+        } => {
             let engine = data.open()?.with_browser();
-            let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_password(vault)?))).transpose()?;
-            add(&engine, &name, &provider, &options, browser, vault, read_only, untested)
+            // Whoever names a format has an encrypted folder.
+            let vault = vault.or(options.iter().any(|option| option.starts_with("vault=")).then_some(Vault::Open));
+            let rclone = options.iter().any(|option| option == OF_RCLONE);
+            let vault = vault.map(|vault| Ok::<_, Box<dyn Error>>((vault, vault_passwords(vault, rclone)?)));
+            let vault = vault.transpose()?;
+            add(
+                &engine, &name, &provider, &options, browser, vault, everything, &never, save_money, read_only,
+                untested,
+            )
         }
+        Command::Export { data, file, logins } => export(&data.open()?, &file, logins),
+        Command::Import { data, file } => import(&data.open()?, &file),
         Command::Remove { data, name, force } => remove(&data.open()?, &name, force),
         Command::Run { data } => keep_running(&data.open()?),
         Command::Serve { data, port, door, no_folders } => {
@@ -231,6 +277,9 @@ fn status(engine: &Engine, json: bool) -> Result<(), Box<dyn Error>> {
     for location in overview.locations {
         let state = match location.place {
             Place::Both => "everything saved".to_owned(),
+            Place::Sending if location.waiting.saving => {
+                format!("{} waiting for a network that costs nothing", changes(location.waiting.changes))
+            }
             Place::Sending => format!("{} on the way to the server", changes(location.waiting.changes)),
             Place::Server => "everything is on the server".to_owned(),
             Place::Conflict => format!("{} changed in two places", files(location.conflicts.len() as u32)),
@@ -267,16 +316,26 @@ fn secrets(provider: &str) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
     Ok(BTreeMap::from([("password".to_owned(), rpassword::prompt_password(format!("{what}: "))?)]))
 }
 
-fn vault_password(vault: Vault) -> Result<String, Box<dyn Error>> {
-    if let Ok(password) = std::env::var("MOUNTLI_VAULT_PASSWORD") {
-        return Ok(password);
-    }
-    let password = rpassword::prompt_password("Password of the encrypted folder: ")?;
-    // Nobody can bring back what was encrypted with a password that was mistyped.
-    if vault == Vault::Create && rpassword::prompt_password("The same password once more: ")? != password {
-        return Err("The two passwords are not the same.".into());
-    }
-    Ok(password)
+/// The option for a folder in the format of rclone crypt.
+const OF_RCLONE: &str = "vault=rclone";
+
+/// The secrets of an encrypted folder. Only rclone knows a second password, and not every folder has one.
+fn vault_passwords(vault: Vault, rclone: bool) -> Result<BTreeMap<String, String>, Box<dyn Error>> {
+    let ask = |question: &str| -> Result<String, Box<dyn Error>> {
+        let password = rpassword::prompt_password(question)?;
+        // Nobody can bring back what was encrypted with a password that was mistyped.
+        let again = vault == Vault::Create && !password.is_empty();
+        if again && rpassword::prompt_password("The same password once more: ")? != password {
+            return Err("The two passwords are not the same.".into());
+        }
+        Ok(password)
+    };
+    let (first, second) = (std::env::var("MOUNTLI_VAULT_PASSWORD").ok(), std::env::var("MOUNTLI_VAULT_SALT").ok());
+    // A script that gives only the first one has no second one, and nobody is there to answer.
+    let second = if rclone && first.is_none() { second } else { Some(second.unwrap_or_default()) };
+    let first = first.map_or_else(|| ask("Password of the encrypted folder: "), Ok)?;
+    let second = second.map_or_else(|| ask("Second password of rclone, empty if there is none: "), Ok)?;
+    Ok(BTreeMap::from([("vault".to_owned(), first), ("vaultSalt".to_owned(), second)]))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -286,7 +345,10 @@ fn add(
     provider: &str,
     options: &[String],
     browser: bool,
-    vault: Option<(Vault, String)>,
+    vault: Option<(Vault, BTreeMap<String, String>)>,
+    everything: bool,
+    never: &[String],
+    save_money: bool,
     read_only: bool,
     untested: bool,
 ) -> Result<(), Box<dyn Error>> {
@@ -309,9 +371,10 @@ fn add(
         }
     }
     let create = vault.as_ref().is_some_and(|(vault, _)| *vault == Vault::Create);
-    secrets.extend(vault.map(|(_, password)| ("vault".to_owned(), password)));
+    secrets.extend(vault.into_iter().flat_map(|(_, passwords)| passwords));
     let mut form = json!({
         "name": name, "provider": provider, "options": given, "secrets": secrets, "readOnly": read_only,
+        "never": never, "everything": everything, "saveMoney": save_money,
     });
     if browser {
         form["login"] = sign_in(engine, &form)?;
@@ -320,6 +383,10 @@ fn add(
         if error.code() == "vault-empty" && create {
             engine.call("vault.create", json!({ "form": form }))?;
             println!("The folder is encrypted now. Without the password, nobody can open these files again.");
+            // rclone leaves no sign in an empty folder, so there is nothing to try.
+            if options.iter().any(|option| option == OF_RCLONE) {
+                break;
+            }
             continue;
         }
         let Some(key) = error.detail() else { return Err(error.into()) };
@@ -366,6 +433,42 @@ fn remove(engine: &Engine, name: &str, force: bool) -> Result<(), Box<dyn Error>
     let location = location.ok_or_else(|| format!("There is no location named {name:?}."))?;
     engine.call("location.remove", json!({ "id": location.id, "force": force }))?;
     println!("Removed. The files on the server are still there.");
+    Ok(())
+}
+
+fn export(engine: &Engine, file: &Path, logins: bool) -> Result<(), Box<dyn Error>> {
+    let password = match std::env::var("MOUNTLI_FILE_PASSWORD") {
+        _ if !logins => None,
+        Ok(password) => Some(password),
+        Err(_) => {
+            let password = rpassword::prompt_password("Password for the file: ")?;
+            if rpassword::prompt_password("The same password once more: ")? != password {
+                return Err("The two passwords are not the same.".into());
+            }
+            Some(password)
+        }
+    };
+    let text = engine.call("locations.export", json!({ "password": password }))?;
+    // Never over something else.
+    let mut out = std::fs::File::create_new(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    out.write_all(text.as_str().unwrap_or_default().as_bytes())?;
+    println!("Done. The other computer adds them with: mountli import {}", file.display());
+    Ok(())
+}
+
+fn import(engine: &Engine, file: &Path) -> Result<(), Box<dyn Error>> {
+    let text = std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let before = engine.overview()?.locations.len();
+    let mut answer = engine.call("locations.import", json!({ "text": text }));
+    if answer.as_ref().is_err_and(|error| error.code() == "file-password") {
+        let password = match std::env::var("MOUNTLI_FILE_PASSWORD") {
+            Ok(password) => password,
+            Err(_) => rpassword::prompt_password("Password of the file: ")?,
+        };
+        answer = engine.call("locations.import", json!({ "text": text, "password": password }));
+    }
+    answer?;
+    println!("{} locations are new here.", engine.overview()?.locations.len() - before);
     Ok(())
 }
 

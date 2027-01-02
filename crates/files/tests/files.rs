@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{device, device_on, device_with, encrypted, encrypted_at, on_server, on_storage, quick, storage, texts};
-use mountli_files::{Change, Choice, Files, Link, Options, State};
+use mountli_files::{Answer, Change, Choice, Files, Link, Never, Options, State, Wish};
 use mountli_storage::{AWAY, Error, Provider, Secrets, Storage, Target};
 use mountli_testserver::{
     Fault, TestServer,
@@ -45,6 +45,23 @@ async fn everything_that_is_done_here_happens_on_the_server() {
         assert_eq!(on_server(&server), []);
         assert_eq!(device.files.status().unwrap().here, 0);
     }
+}
+
+#[tokio::test]
+async fn waiting_ends_when_nothing_moves_and_not_before() {
+    let server = TestServer::empty().unwrap();
+    let device = device(&server);
+    device.write("/Letter.txt", "one").await.unwrap();
+    device.finish().await;
+    server.control.fall_silent();
+    device.write("/Letter.txt", "second").await.unwrap();
+    let start = Instant::now();
+    let still = Duration::from_secs(2);
+    assert!(matches!(device.files.finish(still).await, Err(Error::Unreachable(_))));
+    assert!(start.elapsed() >= still && start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    server.control.come_back();
+    assert!(matches!(device.files.answer(Wish::Finish).await, Ok(Answer::Done)));
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "second")]));
 }
 
 #[tokio::test]
@@ -379,6 +396,57 @@ async fn a_file_is_sent_while_the_next_version_is_written() {
 }
 
 #[tokio::test]
+async fn everything_can_be_kept_here() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["/Work", "/Work/Deep"] {
+        server.control.create_folder(folder);
+    }
+    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt", "/Work/Outlook.pst", "/Work/Broken.iso"] {
+        server.control.write(name, "text");
+    }
+    // Two of them cannot be read, and for one, the server has a problem of its own each time. The others come
+    // nevertheless, and somebody hears about it.
+    server.control.close("/Work/Outlook.pst");
+    server.control.break_it("/Work/Broken.iso");
+    let device = device(&server);
+    device.files.keep(Files::ROOT, true).unwrap();
+    let start = Instant::now();
+    let here = async |path: &str| device.files.at(path).await.is_ok_and(|item| item.state == State::Both);
+    for name in ["/a.txt", "/Work/b.txt", "/Work/Deep/c.txt"] {
+        while !here(name).await {
+            assert!(start.elapsed() < Duration::from_secs(40), "{name}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert!(device.files.stays(device.files.at("/Work/Deep/c.txt").await.unwrap().id).unwrap());
+    while device.files.status().unwrap().missing.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", device.files.status());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut missing: Vec<String> = device.files.status().unwrap().missing.into_iter().map(|(path, _)| path).collect();
+    missing.sort();
+    assert_eq!(missing, ["/Work/Broken.iso", "/Work/Outlook.pst"]);
+}
+
+/// A folder of this computer with something in it that no list shows, such as the socket of a program.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_with_something_hidden_comes_back() {
+    let (server, disk) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir(disk.path().join("Old")).unwrap();
+    std::fs::write(disk.path().join("Old/a.txt"), "one").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(disk.path().join("Old/s")).unwrap();
+    let target = Target::new(Provider::Local, &[("folder", disk.path().to_str().unwrap())]);
+    let device = device_on(&server, Storage::new(&target, &Secrets::default()).unwrap(), quick());
+    device.files.remove(device.files.at("/Old").await.unwrap().id, true).unwrap();
+    device.finish().await;
+    eventually(|| disk.path().join("Old/s").exists()).await;
+    assert_eq!(std::fs::read_to_string(disk.path().join("Old/a.txt")).unwrap(), "one");
+    assert_eq!(std::fs::read_dir(disk.path()).unwrap().count(), 1);
+    assert!(device.files.at("/Old/a.txt").await.is_ok());
+}
+
+#[tokio::test]
 async fn what_programs_write_for_themselves_stays_here() {
     let server = TestServer::empty().unwrap();
     let device = device(&server);
@@ -390,6 +458,115 @@ async fn what_programs_write_for_themselves_stays_here() {
     device.finish().await;
     assert_eq!(on_server(&server), texts(&[("/Letter.docx", "the letter")]));
     assert_eq!(device.names("/").await, [".DS_Store", ".Letter.txt.swp", "Letter.docx"]);
+}
+
+async fn eventually(happens: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !happens() {
+        assert!(start.elapsed() < Duration::from_secs(20), "it never happens");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn content_waits_while_the_network_costs_money() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Photos");
+    server.control.write("/Photos/kept.jpg", "picture");
+    server.control.write("/read.txt", "text");
+    let (network, costly) = tokio::sync::watch::channel(true);
+    let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
+    // What somebody asks for comes, and names cost next to nothing.
+    assert_eq!(device.read("/read.txt").await.unwrap(), "text");
+    device.files.create_folder(Files::ROOT, "New").unwrap();
+    device.write("/New/big.bin", "content").await.unwrap();
+    device.rename("/read.txt", "/New/read.txt").await.unwrap();
+    let photos = device.files.at("/Photos").await.unwrap();
+    device.files.keep(photos.id, true).unwrap();
+    let waiting = async || tokio::time::timeout(Duration::from_secs(10), device.files.finished()).await.unwrap();
+    assert!(matches!(waiting().await, Err(Error::Unreachable(_))));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let now = [("/New/", ""), ("/New/read.txt", "text"), ("/Photos/", ""), ("/Photos/kept.jpg", "picture")];
+    assert_eq!(on_server(&server), texts(&now));
+    let status = device.files.status().unwrap();
+    assert_eq!((status.saving, status.waiting_changes, status.link), (true, 1, Link::Online));
+    assert!(server.control.asked("/Photos/kept.jpg").is_empty());
+
+    network.send_replace(false);
+    device.finish().await;
+    assert_eq!(server.control.read("/New/big.bin").unwrap(), "content");
+    assert!(!device.files.status().unwrap().saving);
+    eventually(|| device.files.about(photos.id).is_ok() && !server.control.asked("/Photos/kept.jpg").is_empty()).await;
+}
+
+#[tokio::test]
+async fn an_upload_stops_when_the_network_begins_to_cost_money() {
+    let server = TestServer::empty().unwrap();
+    let (network, costly) = tokio::sync::watch::channel(true);
+    let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
+    let film = "a long film ".repeat(1 << 20);
+    device.write("/film.mp4", &film).await.unwrap();
+    server.control.fall_silent();
+    network.send_replace(false);
+    eventually(|| !device.files.status().unwrap().transfers.is_empty()).await;
+    network.send_replace(true);
+    eventually(|| device.files.status().is_ok_and(|status| status.transfers.is_empty() && status.saving)).await;
+    server.control.come_back();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(server.control.read("/film.mp4").is_none());
+    network.send_replace(false);
+    device.finish().await;
+    assert_eq!(server.control.read("/film.mp4").unwrap(), film);
+}
+
+/// The server has the whole file and is about to say so. Whoever stops then does not know which version is there, and
+/// the next change looks like one of somebody else.
+#[tokio::test]
+async fn an_upload_that_may_have_arrived_goes_on_when_the_network_begins_to_cost_money() {
+    let server = TestServer::empty().unwrap();
+    let (network, costly) = tokio::sync::watch::channel(false);
+    let device = device_with(&server, false, Options { costly: Some(costly), ..quick() });
+    device.write("/Letter.txt", "one").await.unwrap();
+    device.finish().await;
+    server.control.fail([Fault::Busy(Duration::from_secs(1))]);
+    device.write("/Letter.txt", "two").await.unwrap();
+    eventually(|| !device.files.status().unwrap().transfers.is_empty()).await;
+    network.send_replace(true);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    device.write("/Letter.txt", "three").await.unwrap();
+    network.send_replace(false);
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "three")]));
+    assert!(device.files.status().unwrap().conflicts.is_empty());
+}
+
+#[tokio::test]
+async fn names_that_a_person_has_excluded_stay_here() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/old.tmp", "one");
+    let never = Never::new(["node_modules", "*.tmp"]);
+    let mut device = device_with(&server, false, Options { never, ..quick() });
+    device.write("/old.tmp", "two").await.unwrap();
+    device.write("/new.tmp", "x").await.unwrap();
+    device.write("/Letter.txt", "x").await.unwrap();
+    let folder = device.files.create_folder(Files::ROOT, "node_modules").unwrap();
+    drop(device.files.create_file(folder.id, "a.js").unwrap());
+    device.files.create_folder(folder.id, "deep").unwrap();
+    device.finish().await;
+    // What the server has already goes on as before.
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "x"), ("/old.tmp", "two")]));
+    assert_eq!(device.files.about(folder.id).unwrap().state, State::Here);
+    assert_eq!(device.files.status().unwrap().waiting_changes, 0);
+    device.rename("/new.tmp", "/new.txt").await.unwrap();
+    device.finish().await;
+    assert_eq!(on_server(&server), texts(&[("/Letter.txt", "x"), ("/new.txt", "x"), ("/old.tmp", "two")]));
+
+    // Without the pattern, everything goes on its way.
+    device.options.never = Never::default();
+    let device = device.restart().await;
+    device.finish().await;
+    let all = [("/node_modules/", ""), ("/node_modules/a.js", ""), ("/node_modules/deep/", "")];
+    assert!(texts(&all).iter().all(|each| on_server(&server).contains(each)), "{:?}", on_server(&server));
 }
 
 #[tokio::test]
@@ -1024,6 +1201,70 @@ async fn an_earlier_version_comes_back_and_the_last_one_becomes_an_earlier_one()
     plain.finish().await;
     let id = plain.files.at("/Letter.txt").await.unwrap().id;
     assert!(matches!(plain.files.versions(id).await, Err(Error::Refused(_))));
+}
+
+#[tokio::test]
+async fn what_was_deleted_comes_back_and_is_seen_at_once() {
+    let server = TestServer::empty().unwrap();
+    for folder in ["", "/dav", "/dav/files", "/dav/files/bea"] {
+        server.control.create_folder(&format!("/remote.php{folder}"));
+    }
+    let on_server = |path: &str| format!("/remote.php/dav/files/bea/Work{path}");
+    for folder in ["", "/Trip 2026", "/Deep", "/Deep/er"] {
+        server.control.create_folder(&on_server(folder));
+    }
+    for (file, text) in [("/Plan.txt", "first"), ("/Trip 2026/a.txt", "a"), ("/Deep/er/b.txt", "b")] {
+        server.control.write(&on_server(file), text);
+    }
+    let address = format!("{}/remote.php/dav/files/bea", server.address());
+    let target = Target::new(Provider::WebDav, &[("address", &address), ("folder", "Work")]);
+    let connect = |read_only| {
+        // Nobody looks at the server without a reason.
+        let options = Options { fresh: Duration::from_secs(600), read_only, ..quick() };
+        device_on(&server, Storage::new(&target, &Secrets::default()).unwrap(), options)
+    };
+    let (device, other) = (connect(false), connect(true));
+    assert_eq!(device.names("/").await, ["Deep", "Plan.txt", "Trip 2026"]);
+    device.remove("/Trip 2026").await.unwrap();
+    device.remove("/Plan.txt").await.unwrap();
+    device.finish().await;
+    device.write("/Plan.txt", "second").await.unwrap();
+    device.finish().await;
+    server.control.remove(&on_server("/Deep/er/b.txt"));
+    assert_eq!(device.names("/").await, ["Deep", "Plan.txt"]);
+
+    // The folder has the name that people know, and not the one that Mountli gave it for a moment.
+    let trash = device.files.trash().await.unwrap();
+    let mut found: Vec<_> = trash.items.iter().map(|item| (&*item.name, &*item.place, item.folder)).collect();
+    found.sort();
+    assert_eq!(found, [("Plan.txt", "/", false), ("Trip 2026", "/", true), ("b.txt", "/Deep/er", false)]);
+    let id = |name: &str| trash.items.iter().find(|item| item.name == name).unwrap().id.clone();
+
+    // Whoever may only look sees the same, and nothing more.
+    assert_eq!(other.files.trash().await.unwrap(), trash);
+    assert!(matches!(other.files.recover(&id("Plan.txt")).await, Err(Error::Refused(_))));
+    assert_eq!(other.files.trash().await.unwrap(), trash);
+
+    assert_eq!(device.files.recover(&id("Plan.txt")).await.as_deref(), Ok("/Plan (restored).txt"));
+    assert_eq!(device.files.recover(&id("Trip 2026")).await.as_deref(), Ok("/Trip 2026"));
+    assert_eq!(device.names("/").await, ["Deep", "Plan (restored).txt", "Plan.txt", "Trip 2026"]);
+    assert_eq!(device.read("/Plan (restored).txt").await.unwrap(), "first");
+    assert_eq!(device.read("/Plan.txt").await.unwrap(), "second");
+    assert_eq!(device.read("/Trip 2026/a.txt").await.unwrap(), "a");
+    // Nobody has ever opened these folders here.
+    assert_eq!(device.files.recover(&id("b.txt")).await.as_deref(), Ok("/Deep/er/b.txt"));
+    server.control.fall_silent();
+    assert_eq!(device.names("/Deep/er").await, ["b.txt"]);
+    server.control.come_back();
+    assert_eq!(device.files.recover(&id("b.txt")).await, Err(Error::Absent));
+
+    // It is an ordinary folder again, and can go and come back once more.
+    device.remove("/Trip 2026").await.unwrap();
+    device.finish().await;
+    let trash = device.files.trash().await.unwrap();
+    assert_eq!(trash.items.iter().map(|item| &*item.name).collect::<Vec<_>>(), ["Trip 2026"]);
+    assert_eq!(device.files.recover(&trash.items[0].id).await.as_deref(), Ok("/Trip 2026"));
+    assert_eq!(device.read("/Trip 2026/a.txt").await.unwrap(), "a");
 }
 
 /// Most servers create what is missing on the way to a new folder. In an encrypted one, nothing like that is possible.

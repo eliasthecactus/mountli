@@ -27,7 +27,17 @@ Apple does not allow an app to do this for you. Until then, Mountli reminds you.
 
 Open, save, rename, move and delete files, create folders, and bring in whole folders. A change goes to the server right away, also when Mountli is not open.
 
-Without a network, your changes are safe on the iPhone and wait. They go to the server the next time you open **Files** or Mountli. iOS lets the part for the Files app sleep in between. Sending them in the background by itself comes with [release 0.2](/project/roadmap#release-0-2-phones).
+Without a network, your changes are safe on the iPhone and wait. They go to the server the next time you open **Files** or Mountli, or when iOS wakes Mountli up in the background.
+
+## In the background
+
+Only iOS decides when an app may work while nobody uses it. Mountli asks for it in two ways: for half a minute from time to time, and for longer when nobody needs the iPhone, mostly at night while it charges. Then it sends what is left in all locations.
+
+- iOS looks at how you use your iPhone. If you hardly ever open Mountli, it may not come for days. An app that you swipe away in the app switcher is not woken up at all until you open it again.
+- **Settings**, **General**, **Background App Refresh** has to be on for Mountli. In Low Power Mode, it is off for all apps.
+- Whether something is still waiting is always in Mountli, next to the location.
+
+There is no such thing in the simulator, so nobody has seen this on a real iPhone yet. If it matters that a file has arrived, open Mountli and look.
 
 ## What to know
 

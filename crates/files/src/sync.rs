@@ -4,19 +4,19 @@
 //! takes the next step that is possible: first new folders, then new names, then deletions. Uploads run next to that.
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
 
 use futures_util::{StreamExt, stream};
-use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source, Storage, away};
-use tokio::sync::Notify;
+use mountli_storage::{AWAY, Entry, Error, Expect, Mark, Progress, Result, Source, Storage};
+use tokio::sync::{Notify, watch};
 
 use crate::{
     Change, Core, Link, SOME, Shared, Upload,
     content::blocks,
     db::{ROOT, Row, moment},
-    names,
 };
 
 const UPLOADS: usize = 4;
@@ -24,6 +24,10 @@ const UPLOADS: usize = 4;
 const PAUSES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(300)];
 /// Until something that the server refuses is tried again.
 const REFUSED: Duration = Duration::from_secs(300);
+/// Until a file that somebody else has open is tried again.
+const TAKEN: Duration = Duration::from_secs(20);
+/// The storage does not ask a server again for a moment that did not answer.
+const BREATH: Duration = Duration::from_secs(4);
 const IDLE: Duration = Duration::from_secs(3_600);
 
 enum Step {
@@ -126,7 +130,8 @@ impl Shared {
                 Step::Create { id, place, path } => (id, self.create(&storage, id, place, &path).await),
                 Step::Move { row, place, from, to } => {
                     let answer = self.shift(&storage, &row, place, &from, &to).await;
-                    let only_to_delete = row.parent.is_none() && matches!(answer, Err(Error::Refused(_)));
+                    let only_to_delete =
+                        row.parent.is_none() && matches!(answer, Err(Error::Refused(_) | Error::Locked(_)));
                     if only_to_delete {
                         let mut core = self.core();
                         core.rooted.insert(row.id);
@@ -154,6 +159,10 @@ impl Shared {
             error if stops(error) => {}
             // Something is different than expected. The next round looks again.
             Error::Absent | Error::Changed | Error::Exists => core.wait(id, PAUSES[0]),
+            Error::Locked(_) => {
+                core.db.set_problem(id, Some(&error.to_string()))?;
+                core.wait(id, TAKEN);
+            }
             error => {
                 tracing::warn!("a change is not accepted: {}", error.kind());
                 core.db.set_problem(id, Some(&error.to_string()))?;
@@ -301,7 +310,7 @@ impl Shared {
         // Somebody has changed it before it moved. If it was changed or deleted here as well, the old mark stays, and
         // the next step for this file notices that there is another version.
         if core.db.alive(row.id)? && !current.changed() && !core.written(row.id) {
-            core.db.adopt(row.id, &entry)?;
+            core.db.adopt(row.id, &entry, false)?;
             // Who has it open keeps the old version. Everybody else gets the new one.
             core.contents.remove(&row.id);
             core.discard(self, row.id, current.store);
@@ -428,6 +437,9 @@ impl Shared {
     }
 
     fn start_uploads(self: &Arc<Self>) -> Result<Duration> {
+        if self.saves() {
+            return Ok(IDLE);
+        }
         let mut core = self.core();
         let mut wait = IDLE;
         for row in core.waiting()? {
@@ -585,7 +597,14 @@ impl Shared {
                 core.db.change(|db| {
                     db.set_there(id, Some((place.0, &place.1)))?;
                     db.set_sent(id, version, entry.mark.as_ref())
-                })
+                })?;
+                // SharePoint writes something into a document while it stores it. What is here is the older one then.
+                let older = core.db.get(id).is_ok_and(|row| !row.changed() && row.size != entry.size);
+                drop(guard);
+                if older {
+                    self.look_again(place.0);
+                }
+                Ok(())
             }
             Some(Ok(Sent::Conflict(entry))) if alive => {
                 tracing::info!("a file was changed in two places, both versions are kept");
@@ -721,7 +740,7 @@ impl Core {
         // One that has already left its place would not help anybody by leaving again.
         let can_leave = |row: &Row| row.there.as_ref().is_some_and(|(_, called)| !called.starts_with(AWAY));
         for row in self.db.new_folders()? {
-            let Some(parent) = row.parent.filter(|_| !names::stays_here(&row.name)) else { continue };
+            let Some(parent) = row.parent.filter(|_| !self.never.stays(&row.name)) else { continue };
             if let Some(more) = self.not_yet(row.id) {
                 *wait = (*wait).min(more);
             } else if let Some(old) = self.db.at_server(parent, &row.name)? {
@@ -783,7 +802,8 @@ impl Core {
     /// It gets a name that nobody is shown. If an answer gets lost, the next attempt uses the same name again and finds
     /// out what has happened.
     fn step_away(&mut self, row: Row, above: i64) -> Result<Step> {
-        let name = row.leaves.clone().unwrap_or_else(away);
+        let called = row.there.as_ref().map_or("", |(_, called)| called);
+        let name = row.leaves.clone().unwrap_or_else(|| self.storage.away(called));
         self.db.set_leaves(row.id, Some(&name))?;
         self.step_to(row, (above, name))
     }
@@ -814,7 +834,7 @@ impl Core {
     pub fn replaced(&self, row: &Row) -> Result<bool> {
         let Some((above, called)) = row.there.as_ref().filter(|_| !row.folder) else { return Ok(false) };
         let new = self.db.child(*above, called)?;
-        Ok(new.is_some_and(|new| !new.folder && new.changed() && new.there.is_none() && !names::stays_here(called)))
+        Ok(new.is_some_and(|new| !new.folder && new.changed() && new.there.is_none() && !self.never.stays(called)))
     }
 
     fn next_deletion(&mut self, shared: &Shared, wait: &mut Duration) -> Result<Option<Step>> {
@@ -879,28 +899,96 @@ pub async fn keep(shared: Arc<Shared>) {
     }
 }
 
+/// Stops what is on its way when the network begins to cost money, and goes on when it no longer does.
+pub async fn save_money(shared: Arc<Shared>, mut costly: watch::Receiver<bool>) {
+    while costly.changed().await.is_ok() {
+        if shared.saves() {
+            tracing::info!("content waits, because the network costs money");
+            shared.core().uploads.values().for_each(Upload::stop);
+        } else {
+            shared.wake.notify_one();
+            shared.keep.notify_one();
+        }
+        shared.announce(Change::Status);
+    }
+}
+
 impl Shared {
     async fn fetch_kept(self: &Arc<Self>) -> Result<()> {
         let mut waiting: Vec<Row> = self.core().db.kept()?;
+        let mut missing = BTreeMap::new();
         while let Some(row) = waiting.pop() {
+            if self.saves() {
+                return Ok(());
+            }
             if !row.folder {
-                self.fetch(row.id).await?;
+                missing.extend(self.one(&row, self.bring(&row).await).await?);
                 continue;
             }
-            match self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await {
-                Ok(()) | Err(Error::Absent) => {}
-                Err(error) => return Err(error),
-            }
+            missing.extend(self.one(&row, self.bring(&row).await).await?);
             let (folders, files): (Vec<_>, Vec<_>) =
                 self.core().db.children(row.id)?.into_iter().partition(|row| row.folder);
             waiting.extend(folders);
-            let missing = files.into_iter().filter(|row| row.blocks.as_ref().is_none_or(|blocks| !blocks.is_empty()));
-            let mut fetched = stream::iter(missing).map(|row| self.fetch(row.id)).buffer_unordered(4);
-            while let Some(result) = fetched.next().await {
-                result?;
+            let wanted = files.into_iter().filter(|row| row.blocks.as_ref().is_none_or(|blocks| !blocks.is_empty()));
+            let fetch = async |row: Row| {
+                let answer = self.bring(&row).await;
+                (row, answer)
+            };
+            let mut fetched = stream::iter(wanted).map(fetch).buffer_unordered(4);
+            while let Some((row, answer)) = fetched.next().await {
+                missing.extend(self.one(&row, answer).await?);
             }
         }
+        let mut core = self.core();
+        if core.missing != missing {
+            core.missing = missing;
+            drop(core);
+            self.announce(Change::Status);
+        }
         Ok(())
+    }
+
+    /// What is in a folder, or the content of a file.
+    async fn bring(self: &Arc<Self>, row: &Row) -> Result<()> {
+        if row.folder {
+            self.refresh(row.id, Duration::from_secs(60), Duration::from_secs(60)).await
+        } else {
+            self.fetch(row.id).await
+        }
+    }
+
+    /// A file that nobody can read does not stop the others, but somebody has to hear about it.
+    async fn one(self: &Arc<Self>, row: &Row, mut answer: Result<()>) -> Result<Option<(i64, String)>> {
+        // For some servers, one broken file is a problem of the whole server. As long as they answer something else, and
+        // say the same about this file once more, it is the file.
+        if matches!(answer, Err(Error::Unreachable(_))) && self.answers().await {
+            answer = self.bring(row).await;
+            if let Err(Error::Unreachable(why)) = &answer
+                && self.answers().await
+            {
+                tracing::warn!("the server cannot read a file");
+                return Ok(Some((row.id, why.clone())));
+            }
+        }
+        match answer {
+            Ok(()) | Err(Error::Absent) => Ok(None),
+            Err(error) if stops(&error) || matches!(error, Error::Unreachable(_) | Error::Full | Error::Here(_)) => {
+                Err(error)
+            }
+            Err(error) => {
+                tracing::warn!("a file cannot be kept on this device: {}", error.kind());
+                Ok(Some((row.id, error.to_string())))
+            }
+        }
+    }
+
+    /// Whether the server says anything at all. Right after an error, nobody asks it for a moment.
+    async fn answers(&self) -> bool {
+        tokio::time::sleep(BREATH).await;
+        let storage = self.core().storage.clone();
+        let answer = storage.look("/", true).await;
+        self.heard(&answer);
+        answer.is_ok()
     }
 
     async fn fetch(self: &Arc<Self>, id: i64) -> Result<()> {
@@ -910,6 +998,9 @@ impl Shared {
             Err(error) => return Err(error),
         };
         for block in 0..blocks(handle.content.size()) {
+            if self.saves() {
+                break;
+            }
             let fetched = handle.content.fetch(block, || {
                 let row = self.core().db.get(id)?;
                 self.reader(&row, &handle.content)
@@ -949,10 +1040,17 @@ pub async fn watch(shared: Arc<Shared>) {
     let mut turn = 0;
     loop {
         tokio::time::sleep(PAUSE).await;
+        let told = shared.core().told;
+        if told == Some(true) {
+            // The server names every folder in which something changes.
+            continue;
+        }
         let all = shared.core().db.visited(2_000).unwrap_or_default();
         let (now, others) = all.split_at(all.len().min(EACH));
         let later = others.iter().cycle().skip(turn).take(EACH.min(others.len()));
         turn = if others.is_empty() { 0 } else { (turn + EACH) % others.len() };
+        // Whoever says that something has changed gets the question about the folders in use right then.
+        let now = if told.is_some() { &[] } else { now };
         for folder in now.iter().chain(later) {
             if shared.refresh(*folder, PAUSE, PAUSE).await.is_err() {
                 break;

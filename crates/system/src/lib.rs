@@ -5,6 +5,8 @@ pub mod documents;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "linux", windows))]
+mod network;
 #[cfg(target_os = "ios")]
 mod phone;
 #[cfg(windows)]
@@ -27,6 +29,12 @@ use mountli_engine::{
 
 /// Names a file for the key, for computers without a safe, such as a server.
 const KEY_FILE: &str = "MOUNTLI_KEY_FILE";
+
+/// What a system wants to hear before the app starts.
+pub fn before_the_start() {
+    #[cfg(target_os = "ios")]
+    phone::begin();
+}
 
 /// The engine with everything that this system offers.
 pub fn open(data: &Path) -> Result<Engine> {

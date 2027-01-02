@@ -16,18 +16,27 @@ import uniffi.mountli_ffi.Failure
  */
 class SendJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        planned = true
+        // It looks at everything, whatever network it has waited for.
+        planned = JobInfo.NETWORK_TYPE_ANY
         thread(name = "mountli send") {
-            val left = try {
-                Mountli.device(this).finish()
+            val device = try {
+                Mountli.device(this)
             } catch (failure: Failure) {
                 Log.w(TAG, "nothing can be sent: ${failure.javaClass.simpleName}")
-                true
+                return@thread jobFinished(params, true)
             }
-            // With something left, Android starts this job again, a bit later each time.
-            planned = left
-            // A change from the last moment has relied on this job.
-            if (!left && Mountli.device(this).waiting()) plan(this) else jobFinished(params, left)
+            val left = device.finish()
+            when {
+                // Another job comes as soon as there is Wi-Fi.
+                left && device.saving() -> schedule(this, JobInfo.NETWORK_TYPE_UNMETERED)
+                // Android starts this job again, a bit later each time.
+                left -> jobFinished(params, true)
+                else -> {
+                    planned = null
+                    // A change from the last moment has relied on this job.
+                    if (device.waiting()) schedule(this, wanted(device.saving())) else jobFinished(params, false)
+                }
+            }
         }
         return true
     }
@@ -39,18 +48,29 @@ class SendJob : JobService() {
         private const val TAG = "mountli"
         internal const val ID = 8718
 
-        /** Whether a job will still look at everything. After a start, only Android knows. */
+        /** The network that the next job waits for, if there will be one. After a start, only Android knows. */
         @Volatile
-        private var planned: Boolean? = null
+        private var planned: Int? = null
 
+        private fun wanted(saving: Boolean) = if (saving) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
+
+        /** With `saving`, everything that is left waits for a network that costs nothing. */
         @Synchronized
-        fun plan(context: Context) {
+        fun plan(context: Context, saving: Boolean) {
             val jobs = context.getSystemService(JobScheduler::class.java)
-            if (planned ?: (jobs.getPendingJob(ID) != null)) return
-            planned = true
-            jobs.schedule(
+            @Suppress("DEPRECATION")
+            val next = planned ?: jobs.getPendingJob(ID)?.networkType
+            // One that starts with any network also looks at what waits for Wi-Fi.
+            if (next != JobInfo.NETWORK_TYPE_ANY && next != wanted(saving)) schedule(context, wanted(saving))
+        }
+
+        /** Takes the place of the one before, also if that one is still running. */
+        @Synchronized
+        private fun schedule(context: Context, network: Int) {
+            planned = network
+            context.getSystemService(JobScheduler::class.java).schedule(
                 JobInfo.Builder(ID, ComponentName(context, SendJob::class.java))
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setRequiredNetworkType(network)
                     .setPersisted(true)
                     .build(),
             )

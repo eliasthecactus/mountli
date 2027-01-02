@@ -428,6 +428,7 @@ async fn whoever_may_only_look_changes_nothing() {
         ("files.move", json!({ "id": id, "file": page, "name": "b.html" })),
         ("files.remove", json!({ "id": id, "file": page })),
         ("files.keep", json!({ "id": id, "file": page, "keep": true })),
+        ("files.recover", json!({ "id": id, "item": "page.html" })),
         ("location.remove", json!({ "id": id, "force": true })),
         ("settings.set", json!({ "settings": { "theme": "dark" } })),
         ("a.call.of.tomorrow", json!({})),
@@ -439,6 +440,33 @@ async fn whoever_may_only_look_changes_nothing() {
     let overview = json_of(cloud.call("overview", json!({})).await).await;
     assert_eq!((&overview["can"]["manage"], &overview["locations"][0]["readOnly"]), (&json!(false), &json!(true)));
     cloud.end().await;
+}
+
+#[tokio::test]
+async fn nobody_opens_the_computer_behind_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = examples(public(dir.path()));
+    let form =
+        json!({ "name": "All", "provider": "local", "options": { "folder": "/" }, "secrets": {}, "readOnly": false });
+    let file =
+        json!({ "mountli": 1, "locations": [{ "name": "All", "provider": "local", "options": {}, "limit": 0 }] });
+    for params in [json!({ "form": form }), json!({ "text": file.to_string() })] {
+        assert_eq!(app.refuses("location.add", &params).unwrap().status(), StatusCode::FORBIDDEN, "{params}");
+    }
+    // The same in other words. Whatever the engine would understand must not get through.
+    let text = file.to_string().replace(r#""local""#, r#"{"local":null}"#);
+    for params in [
+        json!({ "form": { "name": "All", "provider": { "local": null }, "options": { "folder": "/" } } }),
+        json!({ "form": ["All", "local", { "folder": "/" }] }),
+        json!({ "form": ["All", { "local": null }, { "folder": "/" }] }),
+        json!({ "text": text }),
+    ] {
+        assert_eq!(app.refuses("location.add", &params).unwrap().status(), StatusCode::FORBIDDEN, "{params}");
+    }
+    let other = json!({ "form": { "name": "a", "provider": "webdav", "options": { "folder": "local" } } });
+    assert!(app.refuses("location.add", &other).is_none());
+    let here = examples(Options::local(0));
+    assert!(here.refuses("location.add", &json!({ "form": form })).is_none(), "the same person sits at this computer");
 }
 
 #[tokio::test(flavor = "multi_thread")]

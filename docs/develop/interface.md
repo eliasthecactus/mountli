@@ -27,7 +27,16 @@ All of them are variables at the top of `src/styles.css`.
 
 - Say what happened and what to do next. “Not reachable. Mountli tries again by itself.” is better than “Error 503”.
 - No words from the inside: no sync, no cache, no remote, no mount. There is a device, a server, a file and a location.
-- Every word is in `src/lib/text.ts`, and nowhere else.
+- Every word is in `src/lib/words/`, `src/lib/providers.ts` or `words/`, and nowhere else.
+
+## Languages
+
+English comes first, and the others say the same:
+
+- `src/lib/words/en.ts` has the words of the window. `de.ts`, `fr.ts` and `it.ts` have the same shape, so TypeScript finds what is missing.
+- `words/de.json` and the files next to it have the sentences that come from elsewhere in English: labels of the forms, and what the engine says. `{}` stands for anything. The interface and the engine read the same files.
+
+A new error in the engine needs its sentence in each of these files, otherwise a test fails. For a new language, add it in `src/lib/language.ts` and `crates/engine/src/language.rs`, and write its two files. All languages follow the rules above, and the tests refuse dashes between words. German, French and Italian are written as in Switzerland.
 
 ## How it is organised
 
@@ -36,7 +45,8 @@ src/
   App.tsx         which page is shown
   lib/engine.ts   the way to the engine, in the app and in a browser
   lib/store.ts    what the engine said last, and the current page
-  lib/text.ts     every word
+  lib/text.ts     the words in the language of the person
+  lib/words/      every word, one file for each language
   lib/types.ts    what the engine sends
   lib/providers.ts  every service with its form
   ui/             small parts: the dots, the mountains, links

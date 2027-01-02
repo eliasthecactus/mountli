@@ -1,6 +1,7 @@
 // What people can choose from, and what each choice needs to know. Most services speak one of a few languages, so a
 // choice is often only a name, an address that is filled in, and the right words.
 
+import { say } from "./text";
 import type { Provider } from "./types";
 
 export type Field = {
@@ -21,6 +22,8 @@ export type Field = {
   byHand?: boolean;
   /** Only needed as long as Mountli itself is not registered with the service. */
   ownApp?: boolean;
+  /** Only needed after these answers, or with these options that are stored already. */
+  when?: (typed: Record<string, string>, stored: Record<string, string>) => boolean;
 };
 
 export type Group = "servers" | "clouds" | "buckets";
@@ -52,15 +55,74 @@ const folder: Field = {
   example: "/photos",
   optional: true,
 };
-/** Every storage can hold a folder that is encrypted. The option with the same name only says that it is one. */
-const vault: Field = {
-  name: "vaultPassword",
-  as: "vault",
-  label: "Password of the encrypted folder",
-  hint: "Only for a folder that is encrypted with Cryptomator, or that should be. Choose an empty folder for a new one.",
-  secret: true,
-  optional: true,
-};
+const encrypted: Field["when"] = (typed, stored) => Boolean(typed.vaultPassword || stored.vault);
+const ofRclone: Field["when"] = (typed, stored) => encrypted(typed, stored) && typed.vault === "rclone";
+const sealedNames: Field["when"] = (typed, stored) => ofRclone(typed, stored) && typed.vaultNames !== "off";
+/** Every storage can hold a folder that is encrypted. The option `vault` says that it is one, and how. */
+const vault: Field[] = [
+  {
+    name: "vaultPassword",
+    as: "vault",
+    label: "Password of the encrypted folder",
+    hint: "Only for a folder that is encrypted with Cryptomator or rclone, or that should be. Choose an empty folder for a new one.",
+    secret: true,
+    optional: true,
+  },
+  {
+    name: "vault",
+    label: "Encrypted with",
+    choices: [
+      ["cryptomator", "Cryptomator"],
+      ["rclone", "rclone crypt"],
+    ],
+    when: encrypted,
+  },
+  {
+    name: "vaultSalt",
+    label: "Second password",
+    hint: "rclone calls it password2 or salt. Leave it empty if there is none.",
+    secret: true,
+    optional: true,
+    when: ofRclone,
+  },
+  // rclone keeps none of these settings in the folder. Without an answer, all of them are what rclone suggests.
+  {
+    name: "vaultNames",
+    label: "Names of the files",
+    hint: "All settings of the names have to be the same as in rclone.",
+    choices: [
+      ["", "Encrypted (usual)"],
+      ["off", "Not encrypted"],
+    ],
+    when: ofRclone,
+  },
+  {
+    name: "vaultFolders",
+    label: "Names of the folders",
+    choices: [
+      ["", "Encrypted (usual)"],
+      ["off", "Not encrypted"],
+    ],
+    when: sealedNames,
+  },
+  {
+    name: "vaultEncoding",
+    label: "Letters in the encrypted names",
+    choices: [
+      ["", "base32 (usual)"],
+      ["base64", "base64"],
+    ],
+    when: sealedNames,
+  },
+  {
+    name: "vaultSuffix",
+    label: "Ending of the encrypted files",
+    hint: "rclone calls it suffix. Write “none” if they have none.",
+    example: ".bin",
+    optional: true,
+    when: (typed, stored) => ofRclone(typed, stored) && typed.vaultNames === "off",
+  },
+];
 const port = (usual: string): Field => ({ name: "port", label: "Port", example: usual, optional: true });
 const bucket: Field = { name: "bucket", label: "Bucket" };
 const access: Field[] = [
@@ -89,8 +151,15 @@ const webdav = (id: string, name: string, address: string, note?: string): Choic
 });
 
 /** A service with a page of its own for the login. */
-const service = (id: string, name: string, provider: Provider, client: Partial<Field>, secret?: Partial<Field>) => {
-  const fields: Field[] = [{ name: "client", label: "", ownApp: true, ...client }];
+const service = (
+  id: string,
+  name: string,
+  provider: Provider,
+  client: Partial<Field>,
+  secret?: Partial<Field> | null,
+  first: Field[] = [],
+) => {
+  const fields: Field[] = [...first, { name: "client", label: "", ownApp: true, ...client }];
   if (secret) fields.push({ name: "clientSecret", label: "", as: "client", ownApp: true, secret: true, ...secret });
   return { id, name, group: "clouds", provider, browser: "service", fields: [...fields, folder] } satisfies Choice;
 };
@@ -107,6 +176,20 @@ const s3 = (id: string, name: string, address: string, regions: string, extra?: 
 });
 
 const plainChoices: Choice[] = [
+  {
+    id: "local",
+    name: "Folder of this computer",
+    group: "servers",
+    provider: "local",
+    fields: [
+      {
+        name: "folder",
+        label: "Folder",
+        example: "/Volumes/Backup/Photos",
+        hint: "The whole path. Useful for a disk that you plug in, and for an encrypted folder that another program keeps in step.",
+      },
+    ],
+  },
   {
     id: "sftp",
     name: "SFTP (SSH)",
@@ -216,6 +299,14 @@ const plainChoices: Choice[] = [
     { label: "Client secret", hint: "Google shows it next to the client ID." },
   ),
   service("onedrive", "OneDrive", "onedrive", { label: "Application (client) ID" }),
+  service("sharepoint", "SharePoint", "onedrive", { label: "Application (client) ID" }, null, [
+    {
+      name: "site",
+      label: "Address of the library",
+      example: "https://contoso.sharepoint.com/sites/Team/Shared Documents",
+      hint: "Open the library in your browser and copy the address from there.",
+    },
+  ]),
   {
     id: "owncloud",
     name: "ownCloud",
@@ -419,7 +510,19 @@ const plainChoices: Choice[] = [
   },
 ];
 
-export const choices: Choice[] = plainChoices.map((each) => ({ ...each, fields: [...each.fields, vault] }));
+const inWords = (field: Field): Field => ({
+  ...field,
+  label: say(field.label),
+  hint: field.hint && say(field.hint),
+  choices: field.choices?.map(([value, label]) => [value, say(label)]),
+});
+
+export const choices: Choice[] = plainChoices.map((each) => ({
+  ...each,
+  name: say(each.name),
+  note: each.note && say(each.note),
+  fields: [...each.fields, ...vault].map(inWords),
+}));
 
 const byId = new Map(choices.map((choice) => [choice.id, choice]));
 /** For changing a location: the choice that shows everything as it is stored. */
@@ -435,10 +538,23 @@ export function kindOf(provider: Provider, options: Record<string, string>): str
 }
 
 /** What somebody has to fill in, depending on how they sign in and on whether Mountli is registered there. */
-export const needed = (chosen: Choice, byHand: boolean, known: Provider[]): Field[] =>
-  chosen.fields.filter((field) => !(field.byHand && !byHand) && !(field.ownApp && known.includes(chosen.provider)));
+export const needed = (
+  chosen: Choice,
+  byHand: boolean,
+  known: Provider[],
+  typed: Record<string, string> = {},
+  stored: Record<string, string> = {},
+): Field[] =>
+  chosen.fields.filter(
+    (field) =>
+      !(field.byHand && !byHand) &&
+      !(field.ownApp && known.includes(chosen.provider)) &&
+      (field.when?.(typed, stored) ?? true),
+  );
 
-const inside = ["folder", "share", "bucket", "container", "library", "fingerprint", "preset", "vault"];
+const inside = ["folder", "share", "bucket", "container", "library", "fingerprint", "preset"].concat(
+  vault.map((field) => field.name),
+);
 
 /** Whether a stored login still fits. The engine decides the same way and never sends it to another server. */
 export function keepsLogin(old: Record<string, string>, typed: Record<string, string>, chosen: Choice): boolean {

@@ -150,7 +150,7 @@ fn number(text: &str) -> u64 {
 
 fn item(files: &Files, item: mountli_files::Item) -> Item {
     let uploaded = !matches!(item.state, State::Waiting | State::Sending | State::Here);
-    let (modified, writable) = (millis(item.modified), !files.read_only());
+    let (modified, writable) = (millis(item.modified), !files.read_only() && item.taken.is_none());
     let about = format!("{} {} {modified} {} {uploaded} {writable}", item.parent, item.name, item.kept);
     Item {
         about: number(&about),
@@ -186,6 +186,7 @@ pub async fn answer(files: &Files, ask: Ask, arrived: impl Fn(u64)) -> Result<Re
             more: news.more,
         })),
         Ask::Fetch { id, start, end, to } => one(files.copy_out(id, start..end, &to, arrived).await?),
+        Ask::CreateFolder { folder, name } if excluded(files, folder, &name).await? => return Err(stays()),
         Ask::CreateFolder { folder, name } => match files.create_folder(folder, &name) {
             // Both sides have created it. From now on it is one.
             Err(Error::Exists) => one(files
@@ -194,8 +195,13 @@ pub async fn answer(files: &Files, ask: Ask, arrived: impl Fn(u64)) -> Result<Re
                 .and_then(|found| if found.folder { Ok(found) } else { Err(Error::Exists) })?),
             created => one(created?),
         },
-        Ask::Create { name, .. } if stays_here(&name) => return Err(stays()),
+        Ask::Create { folder, name, .. } if excluded(files, folder, &name).await? => {
+            files.sign(folder, &name);
+            return Err(stays());
+        }
         Ask::Create { folder, name, from, modified } => one(files.add(folder, &name, &from, moment(modified)).await?),
+        // For the system, this means that the item leaves the server. What a person has excluded only stays away from it
+        // when it is new, so these names are not meant here.
         Ask::Change { name: Some(name), .. } if stays_here(&name) => return Err(stays()),
         Ask::Change { id, edition, folder, name, from, modified } => {
             let now = files.there(id)?;
@@ -220,6 +226,19 @@ pub async fn answer(files: &Files, ask: Ask, arrived: impl Fn(u64)) -> Result<Re
             Reply::Done
         }
     })
+}
+
+/// Whether this is new and never goes to the server. After the system has lost its own list, it also creates what has
+/// been there for a long time.
+async fn excluded(files: &Files, folder: u64, name: &str) -> Result<bool, Error> {
+    if !files.stays_here(name) || stays_here(name) {
+        return Ok(stays_here(name));
+    }
+    match files.find(folder, name).await {
+        Ok(found) => Ok(found.state == State::Here),
+        Err(Error::Absent) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 fn stays() -> Refusal {

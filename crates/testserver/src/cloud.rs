@@ -4,13 +4,14 @@ use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::json;
+use tokio::sync::broadcast;
 
 use crate::{Control, invented, lock, word};
 
@@ -18,6 +19,7 @@ use crate::{Control, invented, lock, word};
 const USER: &str = "anna@example.ch";
 const ID: &str = "anna";
 pub const FILES: &str = "/remote.php/dav/files/anna";
+pub const TRASH: &str = "/remote.php/dav/trashbin/anna";
 
 #[derive(Default)]
 pub struct Cloud {
@@ -27,6 +29,8 @@ pub struct Cloud {
     passwords: Vec<String>,
     page: Option<String>,
     poll: Option<String>,
+    /// Everybody who listens to the push service, if there is one.
+    listeners: Option<broadcast::Sender<()>>,
 }
 
 impl Control {
@@ -39,6 +43,21 @@ impl Control {
     /// What a person does on the page with this address.
     pub fn confirm(&self, page: &str) {
         confirm(self, page.rsplit('/').next().unwrap_or_default());
+    }
+
+    /// From now on, there is a push service, which says something with [`Control::push`].
+    pub fn start_push(&self) {
+        lock(&self.cloud).listeners = Some(broadcast::channel(16).0);
+    }
+
+    /// How many people hear it.
+    pub fn push(&self) -> usize {
+        lock(&self.cloud).listeners.as_ref().map_or(0, |listeners| listeners.send(()).unwrap_or_default())
+    }
+
+    /// Everybody loses the connection, and nobody gets a new one.
+    pub fn end_push(&self) {
+        lock(&self.cloud).listeners = None;
     }
 
     /// How many passwords for programs there are.
@@ -60,6 +79,8 @@ pub fn router() -> Router<Arc<Control>> {
         .route("/login/v2/flow/{token}", get(page).post(press))
         .route("/login/v2/poll", post(poll))
         .route("/ocs/v2.php/cloud/user", get(about))
+        .route("/ocs/v2.php/cloud/capabilities", get(capabilities))
+        .route("/push/ws", get(listen))
         .route("/ocs/v2.php/core/apppassword", delete(forget))
 }
 
@@ -115,6 +136,36 @@ async fn about(State(control): State<Arc<Control>>, headers: HeaderMap) -> Respo
         return StatusCode::UNAUTHORIZED.into_response();
     }
     json!({ "ocs": { "data": { "id": ID, "email": USER } } }).to_string().into_response()
+}
+
+async fn capabilities(State(control): State<Arc<Control>>, headers: HeaderMap) -> Response {
+    if !headers.contains_key("ocs-apirequest") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+    let push = json!({ "type": ["files"], "endpoints": { "websocket": format!("ws://{host}/push/ws") } });
+    let all = if lock(&control.cloud).listeners.is_some() { json!({ "notify_push": push }) } else { json!({}) };
+    json!({ "ocs": { "data": { "capabilities": all } } }).to_string().into_response()
+}
+
+async fn listen(State(control): State<Arc<Control>>, upgrade: WebSocketUpgrade) -> Response {
+    let Some(mut news) = lock(&control.cloud).listeners.as_ref().map(broadcast::Sender::subscribe) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    upgrade.on_upgrade(async move |mut socket| {
+        let (Some(Ok(_)), Some(Ok(password))) = (socket.recv().await, socket.recv().await) else { return };
+        let password = password.to_text().unwrap_or_default().to_owned();
+        let known = lock(&control.cloud).passwords.clone();
+        if !known.is_empty() && !known.contains(&password) {
+            let _ = socket.send("err: Invalid credentials".into()).await;
+            return;
+        }
+        let _ = socket.send("authenticated".into()).await;
+        while news.recv().await.is_ok() {
+            let _ = socket.send("notify_activity".into()).await;
+            let _ = socket.send("notify_file".into()).await;
+        }
+    })
 }
 
 async fn forget(State(control): State<Arc<Control>>, headers: HeaderMap) -> StatusCode {

@@ -12,6 +12,8 @@ import FileProvider
         var wish: String?
     }
 
+    @objc static func begin() { Later.begin() }
+
     @objc(ask:reply:) static func ask(_ question: String, reply: @escaping (String) -> Void) {
         Task {
             var answer: [String: String]
@@ -47,7 +49,7 @@ import FileProvider
     }
 }
 
-private enum Desk {
+enum Desk {
     private static func domain(_ id: String, _ name: String = "") -> NSFileProviderDomain {
         NSFileProviderDomain(identifier: .init(id), displayName: name)
     }
@@ -63,6 +65,8 @@ private enum Desk {
         if let old, old != place {
             _ = try? await window(id) { window, done in window.renew { done(.success(Data())) } }
             if old.readOnly != place.readOnly { try? await manager.reimportItems(below: .rootContainer) }
+            // What had to stay here before may go to the server now.
+            if old.never != place.never { try? await manager.signalErrorResolved(NSFileProviderError(.excludedFromSync)) }
         }
         try? await manager.signalEnumerator(for: .workingSet)
         return (try? await manager.getUserVisibleURL(for: .rootContainer).path) ?? ""
@@ -89,6 +93,12 @@ private enum Desk {
 
     static func ask(_ id: String, _ wish: Data) async throws -> Data {
         try await window(id) { window, done in window.ask(wish) { done(.success($0)) } }
+    }
+
+    /// Says whether the server has everything now. This takes as long as something moves.
+    static func finish(_ id: String) async -> Bool {
+        let answer = try? await ask(id, Data(#""Finish""#.utf8))
+        return answer.map { String(decoding: $0, as: UTF8.self) } == #"{"Ok":"Done"}"#
     }
 
     /// Every question gets a line of its own. A line that stays open does not keep the extension awake: iOS lets it

@@ -17,6 +17,9 @@ pub enum Error {
     Login,
     #[error("The server refuses this: {0}")]
     Refused(String),
+    /// On the server, somebody has locked the file. The name is empty if the server does not say who it is.
+    #[error("{} has this file open.", if .0.is_empty() { "Somebody else" } else { .0 })]
+    Locked(String),
     #[error("The storage is full.")]
     Full,
     #[error("The server is not reachable: {0}")]
@@ -37,6 +40,12 @@ pub enum Error {
     /// Somebody changed the encrypted content without the key, or a part of it is missing.
     #[error("The encrypted content is damaged.")]
     Damaged,
+    /// The server keeps nothing that was deleted, or does not show it.
+    #[error("There is no trash.")]
+    NoTrash,
+    /// What should come back from the trash has no place to go to.
+    #[error("The folder that it was in does not exist any more.")]
+    NoFolder,
     #[error("This device has a problem: {0}")]
     Here(String),
 }
@@ -50,6 +59,7 @@ impl Error {
             Self::Exists => "exists",
             Self::Login => "login",
             Self::Refused(_) => "refused",
+            Self::Locked(_) => "locked",
             Self::Full => "full",
             Self::Unreachable(_) => "unreachable",
             Self::Address(_) => "address",
@@ -59,6 +69,8 @@ impl Error {
             Self::NoVault { empty: false } => "vault-missing",
             Self::Vault(_) => "vault-unusable",
             Self::Damaged => "damaged",
+            Self::NoTrash => "no-trash",
+            Self::NoFolder => "no-folder",
             Self::Here(_) => "here",
         }
     }
@@ -92,6 +104,10 @@ impl From<opendal::Error> for Error {
                 Self::Refused(error.message().to_owned())
             }
             ErrorKind::ConfigInvalid => Self::Address(error.message().to_owned()),
+            _ if text.contains("status: 423") => Self::Locked(String::new()),
+            _ if text.contains("status: 413") => {
+                Self::Refused("the server does not take files of this size".to_owned())
+            }
             _ if text.contains("status: 507") || text.contains("QuotaExceeded") => Self::Full,
             // Everything unknown counts as a server that is gone, never as a file that is gone.
             _ => Self::Unreachable(shorten(&text)),

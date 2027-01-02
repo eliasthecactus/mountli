@@ -50,6 +50,18 @@ pub struct Form {
     /// How much of this device it may use, in bytes.
     #[serde(default = "usual_limit")]
     pub limit: u64,
+    /// Names that are never uploaded, such as `node_modules` or `*.tmp`.
+    #[serde(default)]
+    pub never: Vec<String>,
+    /// All files are always on this device as well, and not only those that somebody has opened.
+    #[serde(default)]
+    pub everything: bool,
+    /// Changes wait as long as the network costs money, and so does what is fetched ahead.
+    #[serde(default)]
+    pub save_money: bool,
+    /// The folder that gets the photos and videos of this phone. Empty if they stay where they are.
+    #[serde(default)]
+    pub photos: String,
 }
 
 fn usual_limit() -> u64 {
@@ -93,6 +105,8 @@ pub struct Entry {
     pub place: Place,
     /// A person wants to have it on this device.
     pub kept: bool,
+    /// Who has it open somewhere else, so that it can only be read. Empty if the server does not say who it is.
+    pub taken: Option<String>,
 }
 
 /// What is in a folder, and the way to it from the top.
@@ -122,6 +136,27 @@ pub struct Version {
     pub modified: u64,
 }
 
+/// Something that was deleted on the server and can come back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trashed {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    /// The path of the folder that it was in.
+    pub place: String,
+    pub size: Option<u64>,
+    /// In seconds since 1970. Not every service says it.
+    pub deleted: Option<u64>,
+}
+
+/// The newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trash {
+    pub items: Vec<Trashed>,
+    /// The server has more than this.
+    pub more: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub id: u64,
@@ -142,8 +177,16 @@ pub struct Location {
     pub read_only: bool,
     /// Whether the storage may have earlier versions of a file.
     pub versions: bool,
+    /// Whether what was deleted there can come back.
+    pub trash: bool,
     /// Where the folder is on this device, if there is one.
     pub folder: Option<String>,
+    /// Names that are never uploaded.
+    pub never: Vec<String>,
+    /// All files are always on this device as well.
+    pub everything: bool,
+    pub save_money: bool,
+    pub photos: String,
     /// A person has disconnected it.
     pub paused: bool,
     pub problem: Option<Problem>,
@@ -153,6 +196,10 @@ pub struct Location {
     /// Files that were changed here and on the server.
     pub conflicts: Vec<Conflict>,
     pub refused: Vec<Refused>,
+    /// What should always be on this device and cannot be fetched.
+    pub missing: Vec<Refused>,
+    /// Documents that are open here and somewhere else as well.
+    pub shared: Vec<Shared>,
     /// So many deletions at once that somebody should have a look first.
     pub deletions: u32,
     /// Since when the server cannot be reached, in seconds since 1970.
@@ -162,6 +209,13 @@ pub struct Location {
     pub activity: Vec<Activity>,
     /// Files and folders that always stay on this device.
     pub kept: Vec<Kept>,
+}
+
+/// `who` is empty if the server does not say it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    pub name: String,
+    pub who: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +230,8 @@ pub struct Waiting {
     /// Files and folders that are new, changed, moved or deleted here.
     pub changes: u32,
     pub bytes: u64,
+    /// For a network that costs nothing.
+    pub saving: bool,
 }
 
 /// How much of this device a location uses, in bytes.
@@ -235,6 +291,12 @@ pub struct Abilities {
     pub limit: bool,
     /// Locations and settings can be changed. A browser may be allowed to see files only.
     pub manage: bool,
+    /// A folder of this computer can be a location as well. On a phone, no app sees the folders of the others.
+    pub local: bool,
+    /// This system says when the network costs money, as mobile data does.
+    pub save_money: bool,
+    /// There is a camera, and its photos can go into a location by themselves.
+    pub photos: bool,
 }
 
 /// Everything the first screen needs.
@@ -268,6 +330,17 @@ pub enum Theme {
     Dark,
 }
 
+/// A part of every day, in minutes since midnight. If it ends before it begins, it ends on the next day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Hours {
+    pub from: u16,
+    pub to: u16,
+    /// Only from Monday to Friday.
+    #[serde(default)]
+    pub workdays: bool,
+}
+
 /// Fields that are missing get their default, so an older file stays readable.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -276,6 +349,10 @@ pub struct Settings {
     /// What all locations together may send in a second, in bytes. Zero is no limit.
     pub upload: u64,
     pub download: u64,
+    /// When these limits count. Without it, always.
+    pub hours: Option<Hours>,
     /// No notices of the system, such as for a conflict.
     pub quiet: bool,
+    /// Nothing stands for the language of the system.
+    pub language: Option<crate::Language>,
 }

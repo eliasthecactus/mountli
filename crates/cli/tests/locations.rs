@@ -42,6 +42,31 @@ fn a_location_is_added_shown_and_removed() {
 }
 
 #[test]
+fn locations_move_to_another_computer() {
+    let server = TestServer::empty().unwrap();
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let added = run(first.path(), &["add", "Cloud", "webdav", &address, "--never", "node_modules", "--never", "*.iso"]);
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    let file = first.path().join("moving.json");
+    let with_password = |dir: &Path, password: &str, arguments: &[&str]| {
+        mountli(dir).env("MOUNTLI_FILE_PASSWORD", password).args(arguments).arg(&file).output().unwrap()
+    };
+    let wrote = with_password(first.path(), "correct horse", &["export", "--logins"]);
+    assert!(wrote.status.success(), "{}", String::from_utf8_lossy(&wrote.stderr));
+    // Nothing that is there already is written over.
+    assert!(!with_password(first.path(), "correct horse", &["export"]).status.success());
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("secret"));
+
+    assert!(!with_password(second.path(), "wrong password", &["import"]).status.success());
+    let text = |output: Output| String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text(with_password(second.path(), "correct horse", &["import"])), "1 locations are new here.\n");
+    assert_eq!(text(with_password(second.path(), "correct horse", &["import"])), "0 locations are new here.\n");
+    let status = text(run(second.path(), &["status", "--json"]));
+    assert!(status.contains("node_modules") && status.contains("*.iso"), "{status}");
+}
+
+#[test]
 fn an_encrypted_folder_is_created_and_opened() {
     let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
     let address = format!("address={}", server.address());
@@ -61,6 +86,38 @@ fn an_encrypted_folder_is_created_and_opened() {
     assert!(add("Again", "a public password", &["--vault", "open"]).status.success());
     let status = String::from_utf8(run(dir.path(), &["status", "--json"]).stdout).unwrap();
     assert!(status.contains("Secret") && status.contains("Again") && !status.contains("public password"));
+}
+
+#[test]
+fn a_folder_in_the_format_of_rclone_is_created_and_opened() {
+    let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+    let address = format!("address={}", server.address());
+    let add = |name: &str, passwords: [&str; 2], how: &[&str]| {
+        let mut command = mountli(dir.path());
+        command.args(["add", name, "webdav", &address, "vault=rclone"]).args(how);
+        command.env("MOUNTLI_VAULT_PASSWORD", passwords[0]).env("MOUNTLI_VAULT_SALT", passwords[1]);
+        command.output().unwrap()
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let right = ["a public password", "a second one"];
+    // Nothing in an empty folder can tell whether the passwords are right, so somebody has to say that it is a new one.
+    let empty = add("Secret", right, &[]);
+    assert!(text(&empty.stderr).contains("no encrypted folder here"), "{}", text(&empty.stderr));
+    let added = add("Secret", right, &["--vault", "create"]);
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    assert!(server.control.all().is_empty());
+
+    // From `rclone cryptdecode --reverse`, with the same two passwords.
+    server.control.create_folder("/nqb13e6sf9g6sl7rvd2ftiv5o8");
+    for (name, passwords) in [("One", ["a public password", ""]), ("Two", ["another password", "a second one"])] {
+        let wrong = add(name, passwords, &["--vault", "open"]);
+        assert!(text(&wrong.stderr).contains("password of the encrypted folder is wrong"), "{}", text(&wrong.stderr));
+    }
+    assert!(add("Again", right, &[]).status.success());
+    let again = add("Once more", right, &["--vault", "create"]);
+    assert!(again.status.success(), "what is there already is opened: {}", text(&again.stderr));
+    let status = text(&run(dir.path(), &["status", "--json"]).stdout);
+    assert!(status.contains("Again") && !status.contains("public password") && !status.contains("a second one"));
 }
 
 #[test]

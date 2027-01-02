@@ -9,6 +9,9 @@
         <service
             android:name="ch.benavo.mountli.files.SendJob"
             android:process=":files" />
+        <service
+            android:name="ch.benavo.mountli.files.PhotoJob"
+            android:process=":files" />
         <provider
             android:name="ch.benavo.mountli.files.EngineCalls"
             android:authorities="${applicationId}.calls"

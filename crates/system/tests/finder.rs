@@ -318,6 +318,43 @@ fn what_came_while_the_app_was_closed_is_fetched() {
 
 #[test]
 #[ignore = "only inside the signed app, see scripts/apple.sh"]
+fn excluded_names_stay_and_everything_else_comes() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    server.control.write("/Work/Plan.txt", vec![1; 50_000]);
+    server.control.write("/old.iso", "one");
+    let mut mac = Mac::new("Mountli test seven", server);
+    let change = |mac: &mut Mac, never: &[&str], everything: bool| {
+        let form = json!({ "name": "Mountli test seven", "provider": "webdav", "never": never, "everything": everything,
+            "options": { "address": mac.server.address() } });
+        mac.engine.as_ref().unwrap().call("location.change", json!({ "id": mac.id, "form": form })).unwrap();
+        mac.find();
+    };
+    change(&mut mac, &["node_modules", "*.iso"], true);
+    // Nobody looks into the folder.
+    soon("everything comes by itself", 30, || blocks(&mac.at("Work/Plan.txt")) > 0);
+
+    fs::create_dir(mac.at("node_modules")).unwrap();
+    fs::write(mac.at("node_modules/a.js"), "a").unwrap();
+    fs::write(mac.at("Linux.iso"), "new").unwrap();
+    fs::write(mac.at("old.iso"), "two").unwrap();
+    fs::write(mac.at("Letter.txt"), "letter").unwrap();
+    soon("what the server has already goes on as before", 30, || mac.there("/old.iso", "two"));
+    soon("so does everything else", 30, || mac.there("/Letter.txt", "letter"));
+    thread::sleep(Duration::from_secs(3));
+    let all = || mac.server.control.all().into_keys().collect::<Vec<_>>();
+    assert_eq!(all(), ["/Letter.txt", "/Work", "/Work/Plan.txt", "/old.iso"]);
+    assert_eq!(fs::read_to_string(mac.at("node_modules/a.js")).unwrap(), "a");
+    assert_eq!(mac.location().waiting.changes, 0);
+
+    // Without the pattern, macOS asks again for what it has kept to itself.
+    change(&mut mac, &[], false);
+    soon("a folder goes on its way", 40, || mac.there("/node_modules/a.js", "a"));
+    soon("and so does a file", 40, || mac.there("/Linux.iso", "new"));
+}
+
+#[test]
+#[ignore = "only inside the signed app, see scripts/apple.sh"]
 fn a_big_file_goes_to_the_server() {
     let mac = Mac::new("Mountli test five", TestServer::empty().unwrap());
     let (start, mut piece) = (Instant::now(), vec![0; 1 << 20]);

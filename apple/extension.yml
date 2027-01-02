@@ -27,7 +27,7 @@ targetTemplates:
         APPLICATION_EXTENSION_API_ONLY: YES
         SWIFT_INCLUDE_PATHS: '"${MOUNTLI_APPLE}/generated"'
         # By its path, because `-l` would prefer the dynamic library next to it, which no system loads from there.
-        OTHER_LDFLAGS: ['"${MOUNTLI_LIBRARIES}/$(MOUNTLI_TARGET)/release/libmountli_apple.a"', -framework, SystemConfiguration, -framework, Security]
+        OTHER_LDFLAGS: ['"${MOUNTLI_LIBRARIES}/$(MOUNTLI_TARGET)/release/libmountli_apple.a"', -framework, Network, -framework, SystemConfiguration, -framework, Security]
     info:
       path: generated/${target_name}.plist
       properties:

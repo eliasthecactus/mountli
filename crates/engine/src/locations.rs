@@ -8,13 +8,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mountli_files::{Answer, Files, Item, Link, Look, Options, State, Status, Wish};
+use mountli_files::{Answer, Files, Item, Link, Look, Never, Options, State, Status, Wish};
 use mountli_storage::{Access, Secrets, Storage};
 use tokio::runtime::Handle;
 
 use crate::{
-    Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Space, Version,
-    Waiting,
+    Activity, Conflict, Entry, Error, Event, Kept, Kind, Location, Place, Problem, Refused, Result, Shared, Space,
+    Trash, Trashed, Version, Waiting,
     store::Saved,
     system::{Desk, HandedOver, Order, Setup, Shown, System},
 };
@@ -81,8 +81,9 @@ impl Running {
         let mut running = Self { files: None, shown: None, problem: None };
         let started = login.and_then(|(secrets, access)| {
             let _inside = runtime.enter();
-            let Saved { id, name, target, read_only, .. } = saved;
-            let order = Order { id, name, read_only: *read_only, target, secrets: &secrets };
+            let Saved { id, name, target, read_only, never, save_money, .. } = saved;
+            let order =
+                Order { id, name, read_only: *read_only, never, save_money: *save_money, target, secrets: &secrets };
             if let Some(answer) = system.hand_over(order) {
                 let HandedOver { shown, desk } = answer.map_err(Error::System)?;
                 running.shown = Some(shown);
@@ -91,9 +92,15 @@ impl Running {
             }
             let system_keeps = system.keeps_files();
             let limit = if system_keeps { 0 } else { saved.limit };
-            let options = Options { limit, read_only: saved.read_only, system_keeps, ..Options::default() };
+            let never = Never::new(never);
+            let costly = if saved.save_money { system.costly() } else { None };
+            let options =
+                Options { limit, read_only: saved.read_only, never, system_keeps, costly, ..Options::default() };
             let storage = Storage::with(&saved.target, &secrets, &access)?;
             let files = open(&dir(data, &saved.id), storage, options)?;
+            if files.about(Files::ROOT)?.kept != saved.everything {
+                files.keep(Files::ROOT, saved.everything)?;
+            }
             running.files = Some(Source::Here(files.clone()));
             let setup = Setup { id: &saved.id, name: &saved.name, read_only: saved.read_only, files };
             running.shown = Some(system.show(setup, runtime).map_err(Error::System)?);
@@ -202,6 +209,18 @@ pub fn version(version: mountli_storage::Version) -> Version {
     Version { id: version.id, size: version.size, modified }
 }
 
+pub fn trash(trash: mountli_storage::Trash) -> Trash {
+    let item = |item: mountli_storage::Trashed| Trashed {
+        kind: kind(&item.name, item.folder),
+        id: item.id,
+        name: item.name,
+        place: item.place,
+        size: item.size,
+        deleted: item.deleted.map(seconds),
+    };
+    Trash { items: trash.items.into_iter().map(item).collect(), more: trash.more }
+}
+
 pub fn entry(item: Item) -> Entry {
     Entry {
         id: item.id,
@@ -211,6 +230,7 @@ pub fn entry(item: Item) -> Entry {
         modified: seconds(item.modified),
         place: place(item.state, true),
         kept: item.kept,
+        taken: item.taken,
     }
 }
 
@@ -223,7 +243,12 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         address: saved.target.address(),
         options: saved.target.options.clone(),
         read_only: saved.read_only,
+        never: saved.never.clone(),
+        everything: saved.everything,
+        save_money: saved.save_money,
+        photos: saved.photos.clone(),
         versions: saved.target.keeps_versions(),
+        trash: saved.target.has_trash(),
         folder: None,
         paused: saved.paused,
         problem: None,
@@ -231,6 +256,8 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         waiting: Waiting::default(),
         conflicts: Vec::new(),
         refused: Vec::new(),
+        missing: Vec::new(),
+        shared: Vec::new(),
         deletions: 0,
         unreachable_since: None,
         space: Space { used: 0, limit: saved.limit },
@@ -261,7 +288,11 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
         location.problem = Some(Problem::from(&Error::from(error.clone())));
     }
     location.unreachable_since = matches!(status.link, Link::Offline(_)).then(|| seconds(status.since));
-    location.waiting = Waiting { changes: status.waiting_changes as u32, bytes: status.waiting_bytes };
+    location.waiting = Waiting {
+        changes: status.waiting_changes as u32,
+        bytes: status.waiting_bytes,
+        saving: status.saving && reachable,
+    };
     location.deletions = status.asked_deletions as u32;
     location.space.used = status.here;
     location.place = if !reachable {
@@ -286,9 +317,12 @@ pub fn describe(saved: &Saved, running: Option<&Running>) -> Result<Location> {
             at: seconds(found.time),
         })
         .collect();
-    location.refused = status.problems.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
+    let named = |all: Vec<(String, String)>| all.into_iter().map(|(name, reason)| Refused { name, reason }).collect();
+    (location.refused, location.missing) = (named(status.problems), named(status.missing));
+    location.shared = status.shared.into_iter().map(|(name, who)| Shared { name, who }).collect();
     location.kept = kept
         .into_iter()
+        .filter(|(id, ..)| *id != Files::ROOT)
         .map(|(id, path, folder)| Kept { id, kind: kind(&path, folder), name: path.trim_start_matches('/').to_owned() })
         .collect();
     Ok(location)

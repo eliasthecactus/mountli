@@ -621,6 +621,47 @@ fn an_upload_survives_a_crash() {
 }
 
 #[test]
+fn everything_can_be_kept_here() {
+    let server = TestServer::empty().unwrap();
+    server.control.create_folder("/Work");
+    for path in ["/Letter.txt", "/Work/Plan.txt"] {
+        server.control.write(path, path);
+    }
+    let windows = Windows::with(server, &["--everything"]);
+    let asked = |path| !windows.server.control.asked(path).is_empty();
+    // Nobody has looked into any folder yet.
+    soon("everything is fetched", 40, || asked("/Letter.txt") && asked("/Work/Plan.txt"));
+    thread::sleep(Duration::from_secs(1));
+    windows.server.control.fall_silent();
+    windows.has("Letter.txt", "/Letter.txt");
+    windows.has("Work/Plan.txt", "/Work/Plan.txt");
+    windows.server.control.come_back();
+    windows.server.control.write("/Work/New.txt", "new");
+    soon("a new file is fetched, too", 60, || asked("/Work/New.txt"));
+}
+
+#[test]
+fn names_that_a_person_has_excluded_stay_here() {
+    let server = TestServer::empty().unwrap();
+    server.control.write("/old.iso", "one");
+    let windows = Windows::with(server, &["--never", "node_modules", "--never", "*.iso"]);
+    fs::create_dir(windows.at("node_modules")).unwrap();
+    fs::write(windows.at("node_modules/a.js"), "a").unwrap();
+    fs::write(windows.at("Linux.iso"), "new").unwrap();
+    fs::write(windows.at("old.iso"), "two").unwrap();
+    fs::write(windows.at("Letter.txt"), "letter").unwrap();
+    soon("what the server has already goes on as before", 30, || windows.there("/old.iso", "two"));
+    soon("so does everything else", 30, || windows.there("/Letter.txt", "letter"));
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(windows.texts().len(), 2, "{:?}", windows.texts());
+    windows.has("node_modules/a.js", "a");
+    windows.has("Linux.iso", "new");
+    // With another name it goes on its way.
+    fs::rename(windows.at("Linux.iso"), windows.at("Linux.txt")).unwrap();
+    soon("a file with a new name is sent", 30, || windows.there("/Linux.txt", "new"));
+}
+
+#[test]
 fn a_location_that_is_read_only_stays_as_it_is() {
     let server = TestServer::empty().unwrap();
     server.control.write("/Letter.txt", "one");

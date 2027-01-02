@@ -21,6 +21,7 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | Files come when you open them, and stay as local copies | Yes |
 | A limit for local copies, and the oldest ones make room | Yes, where Mountli has the copies itself. On Mac, iPhone and Windows, the system decides |
 | **Keep on this device**, for files and whole folders | Yes, except on iPhone, where Apple does not allow it |
+| [Everything on this device](./control#everything-on-this-device), as a second copy | Yes, except on iPhone |
 | **Free up space** for one file | Yes |
 | Changes wait in an outbox, also through a crash or a restart | Yes |
 | New folders, moves and deletions without a network | Yes |
@@ -38,14 +39,16 @@ There is no finished download yet, so today you [build Mountli yourself](./try-i
 | A folder that is suddenly empty is a fault, not a deletion | Yes |
 | Read-only locations | Yes |
 | A stored login is never sent to another server | Yes |
-| File locks for Office | 0.6 |
+| [Changes of others appear by themselves](./changes) in Finder and Explorer | Yes. Within seconds for Nextcloud, network shares and Dropbox, and up to 40 seconds for others |
+| [Locks for open documents](./locks), so that others see who has one open | Yes, for WebDAV and Nextcloud, if the server knows locks. On Windows, others see yours, and you get a notice about theirs |
 | [Earlier versions](./versions) of a file | Yes, for Nextcloud, S3, Google Cloud Storage, OneDrive, Google Drive and Dropbox |
+| [Trash](./trash) of the server, to get back what was deleted | Yes, for Nextcloud, Google Drive and Dropbox |
 | [Encrypted folders](/storage/encrypted) in the format of Cryptomator | Yes, not tried on the iPhone |
-| Encrypted folders in the format of rclone crypt | 0.5 |
+| Encrypted folders in the [format of rclone crypt](/storage/encrypted#the-format-of-rclone) | Yes, not tried on the iPhone |
 
 ## Storage
 
-Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive and OneDrive are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
+Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud Storage are tried with real servers on every change. Swift, Seafile, Koofr, pCloud, Dropbox, Google Drive, OneDrive and SharePoint are built, and nobody has used them with a real account yet. The form for a new location knows more than 30 services by name. [All of them](/storage/)
 
 ## Around it
 
@@ -60,7 +63,12 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 | How much room the server has | Yes, for Nextcloud and WebDAV, SFTP and network shares, if the server says it |
 | [Your files in a browser](/web-client/), from any device | Yes, with a password and HTTPS. A container image to download comes with 0.3 |
 | Light and dark | Yes |
-| A limit for the speed of uploads and downloads | Yes, except on iPhone |
+| [English, German, French and Italian](./control#the-language) | Yes. The command line and this documentation are English |
+| A limit for the speed of uploads and downloads, always or [at certain times](./control#a-limit-for-the-speed-and-when) | Yes, except on iPhone |
+| [Saving mobile data](./control#saving-mobile-data): changes wait for Wi-Fi or a cable | Yes |
+| [Photos and videos of the phone](/systems/android#photos-of-the-phone) go to a location by themselves | Android. Not yet on iPhone |
+| [Names that are never uploaded](./control#names-that-are-never-uploaded) | Yes |
+| [All locations in a file](./control#another-computer) for another computer, with or without the logins | Yes |
 | Updates that install themselves | 0.1 |
 | Statistics, accounts, advertising | Never |
 
@@ -72,4 +80,4 @@ Nextcloud, WebDAV, SFTP, network shares (SMB), FTP, S3, Azure and Google Cloud S
 - **A save never fails in silence.** The outbox, the check before replacing and the second question afterwards are the core, not an option.
 - **It is free and completely open.** There is no licence key, and no part that you cannot read.
 
-What Mountain Duck has and Mountli does not have yet: file locks and a drive letter on Windows. They are all on the [roadmap](/project/roadmap), except for the letter: [`subst`](/systems/windows#what-to-know) gives you one.
+What Mountain Duck has and Mountli does not have: a drive letter on Windows. [`subst`](/systems/windows#what-to-know) gives you one.

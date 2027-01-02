@@ -12,7 +12,15 @@ There has been no release of the new Mountli yet.
 2. Set the version in `Cargo.toml`. It is the only place that has one.
 3. Merge, then push a signed tag such as `v0.1.0`.
 
-GitHub does the rest: all tests, the builds for every system into a draft, checksums, a list of all parts (SBOM) and a [proof of origin](https://docs.github.com/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds). If anything fails, nobody sees the draft.
+GitHub does the rest. [`packages.yml`](https://github.com/eliasthecactus/mountli/blob/main/.github/workflows/packages.yml) looks whether the commit has passed all tests, builds everything without a cache, and installs it on systems that have never seen Mountli: Windows, Ubuntu, Debian and Fedora. Only if the app starts on all of them, there is a draft with checksums, a list of all parts (SBOM) and a [proof of origin](https://docs.github.com/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds). Nobody sees the draft before a person publishes it.
+
+| | In the draft |
+|---|---|
+| Windows | An installer that needs no administrator, and `mountli.exe` alone |
+| Linux, `x86_64` and `aarch64` | `.deb`, `.rpm` and `.AppImage`, and the program for the command line alone |
+| Mac, iPhone, Android | Not yet, because they need [keys](#keys) |
+
+To try the same without a release, start **Packages** under **Actions** on GitHub. The packages are at the end of the page of that run. On your own Windows or Linux, `scripts/packages.sh` builds them.
 
 ## Check a download
 

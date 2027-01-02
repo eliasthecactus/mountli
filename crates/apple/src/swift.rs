@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use mountli_files::{Answer, Files, Options, Wish};
+use mountli_files::{Answer, Files, Never, Options, Wish};
 use mountli_storage::{Error, Secrets, Storage, Target};
 use tokio::{runtime::Runtime, sync::Notify};
 
@@ -62,11 +62,20 @@ impl Location {
 
     /// The extension has the files itself, as on the iPhone. `target` and `secrets` are what the app has stored.
     #[uniffi::constructor]
-    pub fn here(folder: String, target: String, secrets: String, read_only: bool) -> Result<Arc<Self>, Refusal> {
+    pub fn here(
+        folder: String,
+        target: String,
+        secrets: String,
+        read_only: bool,
+        never: Vec<String>,
+        save_money: bool,
+    ) -> Result<Arc<Self>, Refusal> {
         let wrong = |error: serde_json::Error| Refusal::new("here", error);
         let target: Target = serde_json::from_str(&target).map_err(wrong)?;
         let secrets: Secrets = serde_json::from_str(&secrets).map_err(wrong)?;
-        let options = Options { limit: 0, read_only, system_keeps: true, ..Options::default() };
+        let costly = save_money.then(crate::costly);
+        let never = Never::new(never);
+        let options = Options { limit: 0, read_only, never, system_keeps: true, costly, ..Options::default() };
         let _inside = RUNTIME.enter();
         let storage = Storage::new(&target, &secrets)?;
         // After a change of the settings, the last answers of the one before may take a moment.

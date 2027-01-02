@@ -27,4 +27,4 @@ The fonts and the names of services belong to their owners. Mountli is not conne
 - **Try it and say what is unclear.** This is the most useful thing at the moment.
 - **Improve a page.** Each one has a link at the bottom that leads to its text.
 - **Write code.** [Start here](/develop/start), and please open an issue before a bigger change.
-- **Translate.** All words are in one file. A second language is welcome once the first release is out.
+- **Translate.** Mountli speaks English, German, French and Italian. Say where a sentence sounds wrong, or [add a language](/develop/interface#languages).

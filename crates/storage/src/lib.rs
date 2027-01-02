@@ -5,7 +5,10 @@
 
 #[cfg(target_os = "android")]
 mod certificates;
+mod cloud;
+mod crypt;
 mod dal;
+mod documents;
 mod drive;
 mod dropbox;
 mod error;
@@ -13,21 +16,28 @@ mod ftp;
 mod google;
 mod http;
 mod items;
+mod local;
+mod locks;
 mod mark;
 pub mod nextcloud;
 pub mod oauth;
 mod onedrive;
 mod properties;
 mod reader;
+mod sealed;
 mod sftp;
+mod sharepoint;
 mod smb;
 mod speed;
 mod target;
+mod trash;
 mod upload;
 mod vault;
 mod versions;
+mod watch;
 
 use std::{
+    collections::HashMap,
     ops::Range,
     pin::Pin,
     sync::{
@@ -42,13 +52,16 @@ use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
+pub use locks::LASTS as LOCK_LASTS;
 pub use mark::Mark;
 pub use oauth::Access;
 pub use reader::Reader;
 pub use speed::Speed;
 pub use target::{Provider, Secrets, Target};
+pub use trash::{Trash, Trashed};
 pub use upload::{Progress, Source};
 pub use versions::Version;
+pub use watch::{Heard, Watch};
 
 /// No answer for this long means that the server is gone. A program that waits for a file gets its error after twice
 /// this time at the latest, because everything is tried once more.
@@ -63,11 +76,20 @@ const ABANDONED: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 /// The start of a name for something that left its place for a moment, for example while two files swap their names.
 /// Unlike an unfinished file, it is the only copy, so nobody ever cleans it up.
 pub const AWAY: &str = ".mountli-away-";
+/// Most servers take names of up to 255 bytes, and a Nextcloud adds the time of the deletion.
+const LONG: usize = 240;
 /// Whoever moved it away does not come back. After this time everybody sees it again.
 const LOST: Duration = Duration::from_secs(60 * 60);
 
-/// The secret with the password of an encrypted folder, and the option that says that it is one.
+/// The secret with the password of an encrypted folder, and the option that says that it is one, with its format.
 pub const VAULT: &str = "vault";
+/// The two formats.
+pub const CRYPTOMATOR: &str = "cryptomator";
+pub const RCLONE: &str = "rclone";
+/// The secret with the second password of rclone, which not every folder has.
+pub const VAULT_SALT: &str = "vaultSalt";
+/// The settings of rclone. They are not in the folder itself.
+pub const VAULT_OPTIONS: [&str; 4] = ["vaultNames", "vaultFolders", "vaultSuffix", "vaultEncoding"];
 
 /// A file on its way from the server.
 pub type Pieces = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
@@ -133,8 +155,10 @@ enum Service {
     Sftp(Box<sftp::Sftp>),
     Ftp(Box<ftp::Ftp>),
     Smb(Box<smb::Smb>),
+    Local(local::Local),
     /// On top of one of the others.
     Vault(Box<vault::Vault>),
+    Crypt(Box<crypt::Crypt>),
 }
 
 /// Calls the same function of whatever service it is.
@@ -145,7 +169,9 @@ macro_rules! service {
             Service::Sftp(service) => service.$name($($argument),*).await,
             Service::Ftp(service) => service.$name($($argument),*).await,
             Service::Smb(service) => service.$name($($argument),*).await,
+            Service::Local(service) => service.$name($($argument),*).await,
             Service::Vault(service) => service.$name($($argument),*).await,
+            Service::Crypt(service) => service.$name($($argument),*).await,
         }
     };
 }
@@ -175,6 +201,7 @@ impl Storage {
             Provider::Sftp => Service::Sftp(Box::new(sftp::Sftp::new(target, secrets)?)),
             Provider::Ftp => Service::Ftp(Box::new(ftp::Ftp::new(target, secrets)?)),
             Provider::Smb => Service::Smb(Box::new(smb::Smb::new(target, secrets)?)),
+            Provider::Local => Service::Local(local::Local::new(target)?),
             _ => Service::Dal(Box::new(dal::Dal::new(target, secrets, access)?)),
         };
         let storage = Self::on(service, access.speed.clone());
@@ -183,9 +210,13 @@ impl Storage {
         if secrets.get(VAULT).is_empty() && target.get(VAULT).is_empty() {
             return Ok(storage);
         }
+        let service = match target.get(VAULT) {
+            "" | CRYPTOMATOR => Service::Vault(Box::new(vault::Vault::new(storage, secrets.get(VAULT)))),
+            RCLONE => Service::Crypt(Box::new(crypt::Crypt::new(storage, target, secrets)?)),
+            _ => return Err(Error::Vault("this version of Mountli does not know its format".to_owned())),
+        };
         // The storage below keeps to the limit, with what really goes to the server. Twice would be half as fast.
-        let vault = vault::Vault::new(storage, secrets.get(VAULT));
-        Ok(Self::on(Service::Vault(Box::new(vault)), Speed::default()))
+        Ok(Self::on(service, Speed::default()))
     }
 
     fn on(service: Service, speed: Speed) -> Self {
@@ -197,7 +228,19 @@ impl Storage {
         self.rested()?;
         match self.service.as_ref() {
             Service::Vault(vault) => self.remember(vault.create().await),
+            Service::Crypt(crypt) => self.remember(crypt.create().await),
             _ => Err(Error::Password),
+        }
+    }
+
+    /// Whether all of this works, for somebody who has just typed it. In the format of rclone, an empty folder cannot
+    /// tell whether the password is right. Then only a person can.
+    pub async fn test(&self) -> Result<()> {
+        let Service::Crypt(crypt) = self.service.as_ref() else { return self.list("/").await.map(drop) };
+        match self.list("/").await {
+            Err(Error::Absent) => Err(Error::NoVault { empty: true }),
+            Ok(_) if !crypt.proven() => Err(Error::NoVault { empty: true }),
+            answer => answer.map(drop),
         }
     }
 
@@ -206,15 +249,17 @@ impl Storage {
         match self.service.as_ref() {
             Service::Dal(service) => service.moves_folders(),
             // Only the entry of the folder moves, and never its content.
-            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Vault(_) => true,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Local(_) | Service::Vault(_) => true,
+            Service::Crypt(crypt) => crypt.moves_folders(),
         }
     }
 
     pub fn guard(&self) -> Guard {
         match self.service.as_ref() {
             Service::Dal(service) => service.guard(),
-            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) => Guard::Look,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Smb(_) | Service::Local(_) => Guard::Look,
             Service::Vault(vault) => vault.guard(),
+            Service::Crypt(crypt) => crypt.guard(),
         }
     }
 
@@ -295,9 +340,70 @@ impl Storage {
             Service::Dal(service) => service.space().await,
             Service::Sftp(service) => service.space().await,
             Service::Smb(service) => service.space().await,
+            Service::Local(service) => service.space().await,
             Service::Vault(vault) => vault.space().await,
+            Service::Crypt(crypt) => crypt.space().await,
             Service::Ftp(_) => Ok(None),
         })
+    }
+
+    fn locks(&self) -> Option<&locks::Locks> {
+        match self.service.as_ref() {
+            Service::Dal(service) => service.locks(),
+            _ => None,
+        }
+    }
+
+    /// Tells everybody else that this file is open here, or renews that. It ends after [`LOCK_LASTS`]. The answer is the
+    /// secret that belongs to the lock, or nothing if the server knows no locks.
+    pub async fn lock(&self, file: &str) -> Result<Option<String>> {
+        self.rested()?;
+        match self.locks() {
+            Some(locks) => self.remember(locks.lock(file).await),
+            None => Ok(None),
+        }
+    }
+
+    /// The secret of the lock that this device has now. A save can bring a new one.
+    pub fn lock_of(&self, file: &str) -> Option<String> {
+        self.locks()?.token(file)
+    }
+
+    /// A lock from an earlier start of this program.
+    pub fn remember_lock(&self, file: &str, token: &str) {
+        if let Some(locks) = self.locks() {
+            locks.remember(file, token);
+        }
+    }
+
+    pub async fn unlock(&self, file: &str) -> Result<()> {
+        self.rested()?;
+        match self.locks() {
+            Some(locks) => self.remember(locks.unlock(file).await),
+            None => Ok(()),
+        }
+    }
+
+    /// The files in a folder that somebody else has open, and who that is, as far as the server knows it.
+    pub async fn taken(&self, folder: &str) -> Result<HashMap<String, String>> {
+        self.rested()?;
+        match self.locks() {
+            Some(locks) => self.remember(locks.taken(folder).await),
+            None => Ok(HashMap::new()),
+        }
+    }
+
+    /// Somebody who says from now on when something changes on the server, or nothing if this kind of server has none.
+    pub async fn watch(&self) -> Result<Option<Watch>> {
+        self.rested()?;
+        let found = match self.service.as_ref() {
+            Service::Dal(service) => service.watch().await,
+            Service::Smb(service) => service.watch().await.map(|ear| Some(ear.into())),
+            Service::Vault(vault) => Box::pin(vault.watch()).await,
+            Service::Crypt(crypt) => Box::pin(crypt.watch()).await,
+            Service::Sftp(_) | Service::Ftp(_) | Service::Local(_) => Ok(None),
+        };
+        self.remember(found)
     }
 
     /// Removes unfinished files that were seen while listing and that nobody works on any more.
@@ -306,8 +412,10 @@ impl Storage {
         for path in found {
             let _ = service!(self, delete_file(&path, None));
         }
-        if let Service::Vault(vault) = self.service.as_ref() {
-            vault.sweep().await;
+        match self.service.as_ref() {
+            Service::Vault(vault) => vault.sweep().await,
+            Service::Crypt(crypt) => crypt.sweep().await,
+            _ => {}
         }
     }
 
@@ -351,6 +459,7 @@ impl Storage {
         let answer = match self.service.as_ref() {
             Service::Dal(service) => service.versions(file).await,
             Service::Vault(service) => service.versions(file).await,
+            Service::Crypt(service) => service.versions(file).await,
             _ => Err(versions::none()),
         };
         self.remember(answer)
@@ -361,9 +470,40 @@ impl Storage {
         let pieces = match self.service.as_ref() {
             Service::Dal(service) => service.version(file, version).await,
             Service::Vault(service) => service.version(file, version).await,
+            Service::Crypt(service) => service.version(file, version).await,
             _ => Err(versions::none()),
         };
         Ok(self.slowed(pieces?))
+    }
+
+    /// What was deleted in this location and can come back, the newest first.
+    pub async fn trash(&self) -> Result<Trash> {
+        self.rested()?;
+        let answer = match self.service.as_ref() {
+            Service::Dal(service) => service.trash().await,
+            _ => Err(Error::NoTrash),
+        };
+        self.remember(answer)
+    }
+
+    /// Puts something from the trash back to where it was, and answers with the path that it has now. Never replaces
+    /// anything.
+    pub async fn recover(&self, id: &str) -> Result<String> {
+        self.rested()?;
+        let answer = match self.service.as_ref() {
+            Service::Dal(service) => service.recover(id).await,
+            _ => Err(Error::NoTrash),
+        };
+        self.remember(answer)
+    }
+
+    /// A name for something that has to leave its place for a moment. A folder that is deleted ends up in the trash of
+    /// the server with this name, so there it says what people know it by.
+    pub fn away(&self, name: &str) -> String {
+        match self.service.as_ref() {
+            Service::Dal(service) if service.throws_away() => away_from(name),
+            _ => away(),
+        }
     }
 
     /// The same for somebody who knows the size of the file.
@@ -373,7 +513,9 @@ impl Storage {
             Service::Sftp(service) => service.stream(file, range, mark).await,
             Service::Ftp(service) => service.stream(file, range, mark).await,
             Service::Smb(service) => service.stream(file, range, mark).await,
+            Service::Local(service) => service.stream(file, range, mark).await,
             Service::Vault(service) => service.stream(file, range, mark, size).await,
+            Service::Crypt(service) => service.stream(file, range, mark, size).await,
         };
         Ok(self.slowed(pieces?))
     }
@@ -433,10 +575,46 @@ pub fn away() -> String {
     format!("{AWAY}{}", unique())
 }
 
+/// The same with the old name at the end, if there is room for it.
+fn away_from(name: &str) -> String {
+    let away = away();
+    if away.len() + name.len() < LONG { format!("{away}-{name}") } else { away }
+}
+
 /// How long ago Mountli chose this name. The time of the file itself says something else: when a person changed it.
 fn age(name: &str) -> Option<Duration> {
-    let name = name.strip_prefix(AWAY).or_else(|| name.strip_prefix(UNFINISHED))?;
-    let [time, _, _] = name.split('-').collect::<Vec<_>>().try_into().ok()?;
+    // Only the one that left its place may have its old name at the end.
+    let (name, most) = match name.strip_prefix(AWAY) {
+        Some(name) => (name, 4),
+        None => (name.strip_prefix(UNFINISHED)?, 3),
+    };
+    let parts: Vec<_> = name.splitn(4, '-').collect();
+    let time = parts.first().filter(|_| (3..=most).contains(&parts.len()))?;
     let time = u64::from_str_radix(time, 16).ok()?;
     (UNIX_EPOCH + Duration::from_nanos(time)).elapsed().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_for_a_moment_says_how_old_it_is() {
+        let young = |name: &str| age(name).is_some_and(|age| age < LOST);
+        for name in [away(), away_from("Trip"), away_from("Trip - 1 - 2"), beside("/Letter.txt")[1..].to_owned()] {
+            assert!(young(&name), "{name}");
+        }
+        // Nobody may take the file of a person for one that is not complete.
+        for other in ["Letter.txt", ".mountli-1-2", ".mountli-1-2-3-4", ".mountli-away-1"] {
+            assert_eq!(age(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_long_name_does_not_get_longer_than_a_server_allows() {
+        let long = "ä".repeat(110);
+        assert!(!away_from(&long).contains('ä'));
+        assert!(away_from(&long[..180]).ends_with("ää"));
+        assert!(away_from(&long[..200]).len() < LONG);
+    }
 }

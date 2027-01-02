@@ -4,7 +4,7 @@
 //! file at once, which Dropbox refuses above 150 MB. Asked directly, Dropbox also refuses by itself to replace a version
 //! that nobody has seen.
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
@@ -17,7 +17,10 @@ use crate::{
     dal::{WORTH_ASKING, name},
     drive::{Drive, interrupted, nonsense, pieces, time},
     http::Extra,
+    watch::{Heard, folders},
 };
+
+pub const LONGPOLL: &str = "https://notify.dropboxapi.com/2/files/list_folder/longpoll";
 
 /// Dropbox wants multiples of 4 MB. Every piece costs a moment for the answer.
 const PIECE: usize = 32 << 20;
@@ -48,6 +51,47 @@ impl Drive {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::CONTENT_LENGTH, question.len());
         self.ask(request, question.into()).await
+    }
+
+    pub async fn dropbox_cursor(&self) -> Result<String> {
+        let path = self.dropbox_path("");
+        let question = json!({ "path": if path == "/" { "" } else { &path }, "recursive": true });
+        let answer = self.ask_dropbox("list_folder/get_latest_cursor", &question).await?;
+        answer["cursor"].as_str().map(str::to_owned).ok_or_else(nonsense)
+    }
+
+    /// Dropbox answers as soon as something happens, or after half a minute.
+    pub async fn dropbox_news(&self, cursor: &mut String) -> Result<Option<Heard>> {
+        let question = json!({ "cursor": cursor, "timeout": 30 }).to_string();
+        // Dropbox does not want a key here. The cursor is a secret itself.
+        let request = Request::post(LONGPOLL)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, question.len())
+            .body(question.into());
+        let answer = self.fetch(request).await?.into_body().to_buffer().await?;
+        let answer: Value = serde_json::from_slice(&answer.to_bytes()).map_err(|_| nonsense())?;
+        if let Some(pause) = answer["backoff"].as_u64() {
+            tokio::time::sleep(Duration::from_secs(pause)).await;
+        }
+        if answer["changes"] != true {
+            return Ok(None);
+        }
+        let above = self.names("").len();
+        let mut paths = Vec::new();
+        loop {
+            let answer = self.ask_dropbox("list_folder/continue", &json!({ "cursor": cursor })).await?;
+            for entry in answer["entries"].as_array().into_iter().flatten() {
+                let names =
+                    entry["path_display"].as_str().unwrap_or_default().split('/').filter(|name| !name.is_empty());
+                paths.push(names.skip(above).collect::<Vec<_>>().join("/"));
+            }
+            *cursor = answer["cursor"].as_str().ok_or_else(nonsense)?.to_owned();
+            if answer["has_more"] != true {
+                break;
+            }
+        }
+        let found = folders(paths.iter().map(String::as_str).filter(|path| !path.is_empty()));
+        Ok((!found.is_empty()).then_some(Heard::Folders(found)))
     }
 
     /// All of it without a range.
@@ -128,7 +172,7 @@ pub fn problem(answer: &[u8]) -> Error {
     let why = answer["error_summary"].as_str().unwrap_or_default();
     let is = |name: &str| why.split('/').any(|part| part.trim_matches('.').ends_with(name));
     // Everything about the pieces of a big file has another beginning.
-    if is("not_found") && why.starts_with("path") {
+    if (is("not_found") || is("not_file")) && why.starts_with("path") {
         Error::Absent
     } else if ["not_found", "incorrect_offset", "closed"].into_iter().any(is) {
         interrupted()
@@ -138,7 +182,7 @@ pub fn problem(answer: &[u8]) -> Error {
         Error::Full
     } else if is("disallowed_name") || is("malformed_path") {
         Error::Refused("this name is not allowed there".to_owned())
-    } else if is("too_many_write_operations") {
+    } else if is("too_many_write_operations") || is("in_progress") {
         Error::Unreachable("the service is busy".to_owned())
     } else {
         Error::Refused("the service does not allow this".to_owned())
@@ -160,12 +204,18 @@ mod tests {
     #[test]
     fn what_dropbox_says_is_understood() {
         let problem = |why: &str| problem(json!({ "error_summary": why }).to_string().as_bytes());
-        assert_eq!(problem("path/not_found/.."), Error::Absent);
+        for absent in ["path/not_found/..", "path/not_file/", "path_lookup/not_found/."] {
+            assert_eq!(problem(absent), Error::Absent, "{absent}");
+        }
         assert_eq!(problem("path/conflict/file/..."), Error::Changed);
         assert_eq!(problem("path/team_folder_insufficient_space/"), Error::Full);
-        for later in
-            ["path/too_many_write_operations/.", "not_found/..", "lookup_failed/not_found/", "lookup_failed/closed/"]
-        {
+        for later in [
+            "path/too_many_write_operations/.",
+            "in_progress/",
+            "not_found/..",
+            "lookup_failed/not_found/",
+            "lookup_failed/closed/",
+        ] {
             assert!(matches!(problem(later), Error::Unreachable(_)), "{later}");
         }
         for other in ["path/disallowed_name/", "path/no_write_permission/", ""] {

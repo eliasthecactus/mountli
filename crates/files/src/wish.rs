@@ -1,11 +1,15 @@
 //! What the interface wants from the files of a location. On the iPhone, they are in another process, so all of this can
 //! be sent.
 
-use mountli_storage::{Result, Space, Version};
+use std::time::Duration;
+
+use mountli_storage::{Result, Space, Trash, Version};
 use serde::{Deserialize, Serialize};
 
 use crate::{Choice, Files, Item, Status};
 
+/// If nothing moves for this long, there is no use in waiting any longer.
+const STILL: Duration = Duration::from_secs(20);
 /// Nobody reads a longer list.
 const FOUND: usize = 200;
 
@@ -59,8 +63,16 @@ pub enum Wish {
         id: u64,
         version: String,
     },
+    /// What was deleted on the server and can come back.
+    Trash,
+    /// Puts something from there back to where it was.
+    Recover {
+        id: String,
+    },
     /// Room on the server.
     Space,
+    /// Waits until the server has everything, as long as something moves.
+    Finish,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +87,9 @@ pub enum Answer {
     Found(Vec<(Item, String)>),
     /// The newest first.
     Versions(Vec<Version>),
+    Trash(Trash),
+    /// The path that it has now.
+    Recovered(String),
     /// Nothing if the server does not say it.
     Space(Option<Space>),
     Done,
@@ -113,6 +128,8 @@ impl Files {
                 return Ok(Answer::Found(found.collect()));
             }
             Wish::Versions { id } => return Ok(Answer::Versions(self.versions(id).await?)),
+            Wish::Trash => return Ok(Answer::Trash(self.trash().await?)),
+            Wish::Recover { id } => return Ok(Answer::Recovered(self.recover(&id).await?)),
             Wish::Space => return Ok(Answer::Space(self.space().await)),
             Wish::Restore { id, version } => self.restore(id, &version).await?,
             Wish::Create { folder, name } => drop(self.create_folder(folder, &name)?),
@@ -123,6 +140,7 @@ impl Files {
             Wish::Decide { id, choice } => self.decide(id, choice)?,
             Wish::Delete { agree: true } => self.agree_to_delete(),
             Wish::Delete { agree: false } => self.undo_delete()?,
+            Wish::Finish => self.finish(STILL).await?,
         }
         Ok(Answer::Done)
     }

@@ -1,6 +1,7 @@
 // The way to the engine: Tauri commands in the app, HTTP in a browser.
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { say } from "./text";
 import type { Device, Problem } from "./types";
 
 export const inApp = isTauri();
@@ -53,7 +54,11 @@ export async function signIn(): Promise<void> {
 const post = (path: string, body: object) =>
   fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+/** What went wrong, in the language of the person who reads it. */
 export function toProblem(reason: unknown): Problem {
-  if (typeof reason === "object" && reason && "code" in reason) return reason as Problem;
+  if (typeof reason === "object" && reason && "code" in reason) {
+    const problem = reason as Problem;
+    return { ...problem, message: say(problem.message) };
+  }
   return { code: "unknown", message: reason instanceof Error ? reason.message : String(reason) };
 }

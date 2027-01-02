@@ -3,6 +3,8 @@ package ch.benavo.mountli.files
 import android.app.ActivityManager
 import android.content.ContentProviderClient
 import android.database.ContentObserver
+import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,10 +19,14 @@ import android.system.Os
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -32,6 +38,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -278,6 +285,74 @@ class ProofTest {
     }
 
     @Test
+    fun aChangeWaitsForWifiIfSomebodyWantsThat() {
+        // Not every device of these tests has both networks.
+        assumeFalse(networks.isActiveNetworkMetered)
+        top = newLocation(saveMoney = true)
+        try {
+            costs(true)
+            val note = create(top, "text/plain", "Later.txt")
+            write(note, "wt", "on the train")
+            assertEquals("on the train", String(read(note)))
+            // What somebody opens comes anyway.
+            assertArrayEquals(server("/Notes/Deep.txt"), read(find(find(top, "Notes"), "Deep.txt")))
+            SystemClock.sleep(5_000)
+            assertNull(server("/Later.txt"))
+        } finally {
+            costs(false)
+        }
+        eventually(120) { server("/Later.txt").contentEquals("on the train".toByteArray()) }
+    }
+
+    /** The network stays the same, and only its price is different. Otherwise nobody reaches the server for a while. */
+    private fun costs(money: Boolean) {
+        val wifi = shell("cmd netpolicy list wifi-networks").lineSequence().first().substringBefore(';')
+        Log.i(TAG, "\"$wifi\" costs money: $money ${shell("cmd netpolicy set metered-network $wifi $money")}")
+        eventually(60) { networks.activeNetwork != null && networks.isActiveNetworkMetered == money }
+    }
+
+    private val networks get() = context.getSystemService(ConnectivityManager::class.java)
+
+    /** Nobody uses the app for this. The camera has made a photo, and it is on the server a bit later. */
+    @Test
+    fun aPhotoOfTheCameraArrivesByItself() {
+        val month = SimpleDateFormat("yyyy/MM", Locale.ROOT).format(Date())
+        val photos = listOf("first", "second").map { "/sdcard/DCIM/Camera/Mountli-$it-${SystemClock.elapsedRealtime()}.png" }
+        fun arrived(photo: String) = server("/From the phone/$month/${File(photo).name}")
+        fun take(photo: String): ByteArray {
+            shell("screencap -p $photo")
+            // The camera does this as well.
+            MediaScannerConnection.scanFile(context, arrayOf(photo), null, null)
+            return bytes("cat $photo").also { assertTrue(it.size > 1_000) }
+        }
+        shell("mkdir -p /sdcard/DCIM/Camera")
+        try {
+            val first = take(photos[0])
+            top = newLocation(photos = "/From the phone")
+            if (!PhotoJob.allowed(context)) {
+                SystemClock.sleep(3_000)
+                assertFalse(list(top).containsKey("From the phone"))
+                PhotoJob.permissions().forEach { shell("pm grant ${context.packageName} $it") }
+                // The window tells the job about it. Here, a location that comes back does the same.
+                for (paused in listOf(true, false)) {
+                    engine("location.pause", JSONObject().put("id", top.substringBefore('/')).put("paused", paused))
+                }
+            }
+            eventually(60) { arrived(photos[0]) != null }
+            assertArrayEquals(first, arrived(photos[0]))
+            val second = take(photos[1])
+            val start = SystemClock.elapsedRealtime()
+            eventually(150) { arrived(photos[1]) != null }
+            Log.i(TAG, "the second photo was there after ${SystemClock.elapsedRealtime() - start} ms")
+            assertArrayEquals(second, arrived(photos[1]))
+            val folder = month.split('/').fold(find(top, "From the phone"), ::find)
+            assertTrue(list(folder).keys.containsAll(photos.map { File(it).name }))
+        } finally {
+            photos.forEach { shell("rm -f $it") }
+        }
+    }
+
+    @Test
     fun aReadOnlyLocationRefusesEveryChange() {
         top = newLocation(readOnly = true)
         val notes = find(top, "Notes")
@@ -312,7 +387,7 @@ class ProofTest {
     }
 
     /** One location, and no files from an earlier test on this device. */
-    private fun newLocation(readOnly: Boolean = false): String {
+    private fun newLocation(readOnly: Boolean = false, saveMoney: Boolean = false, photos: String = ""): String {
         val known = engine("overview").getJSONArray("locations")
         for (place in 0..<known.length()) {
             engine("location.remove", JSONObject().put("id", known.getJSONObject(place).getString("id")).put("force", true))
@@ -322,6 +397,8 @@ class ProofTest {
             .put("provider", "webdav")
             .put("options", JSONObject().put("address", SERVER))
             .put("readOnly", readOnly)
+            .put("saveMoney", saveMoney)
+            .put("photos", photos)
         engine("location.add", JSONObject().put("form", form))
         return provider { provider ->
             val columns = arrayOf(Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY)
@@ -385,9 +462,11 @@ class ProofTest {
     /** Ends the process with the engine, as Android does when it needs the memory. */
     private fun crash() = Process.killProcess(checkNotNull(process()).pid)
 
-    private fun shell(command: String): String =
+    private fun shell(command: String): String = String(bytes(command))
+
+    private fun bytes(command: String): ByteArray =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
-            .use { String(it.readBytes()) }
+            .use { it.readBytes() }
 
     /** Does the work on another thread, so that a hanging system fails the test instead of stopping it. */
     private fun <T> within(seconds: Long, work: () -> T): T =

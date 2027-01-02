@@ -3,16 +3,23 @@
 use std::{ops::Range, sync::Arc};
 
 use bytes::Bytes;
-use futures_util::{StreamExt, stream};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::{self, BoxFuture, Either},
+    stream,
+};
 use smb2::{
     ClientConfig, DirectoryEntry, ErrorKind, FileTimes, RenameOptions, SmbClient, Tree,
-    client::{Connection, stream::FileReader},
+    client::{Connection, FileNotifyEvent, Watcher, stream::FileReader},
     pack::FileTime,
     types::{flags::FileAttributes, status::NtStatus},
 };
 use tokio::sync::Mutex;
 
-use crate::{Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside};
+use crate::{
+    Entry, Error, Expect, Mark, PATIENCE, Pieces, Progress, Result, Secrets, Source, Space, Target, beside,
+    watch::{Heard, folders},
+};
 
 /// Every server answers questions of this size completely.
 const PIECE: u64 = 256 * 1024;
@@ -60,7 +67,7 @@ impl From<smb2::Error> for Error {
             ErrorKind::AuthRequired | ErrorKind::GuestSessionRefused => Self::Login,
             ErrorKind::DiskFull => Self::Full,
             ErrorKind::AccessDenied | ErrorKind::SigningRequired => refused("no permission"),
-            ErrorKind::SharingViolation => refused("somebody else has this file open"),
+            ErrorKind::SharingViolation => Self::Locked(String::new()),
             ErrorKind::InvalidName => refused("the server does not allow this name"),
             ErrorKind::DfsReferral | ErrorKind::DfsTargetNotAllowed => refused("this folder is on another server"),
             ErrorKind::NegotiateValidationFailed => refused("somebody changed the connection on its way"),
@@ -225,11 +232,61 @@ impl Smb {
         self.after(&share, answer).await
     }
 
+    pub async fn watch(&self) -> Result<Ear> {
+        let share = self.share().await?;
+        let answer = share.tree.watch(&mut share.connection(), &share.base, true).await.map_err(Error::from);
+        let mut next = listen(self.after(&share, answer).await?);
+        // The server only begins to listen with the first question, and that one leaves when somebody waits for it. What
+        // others do until then would be lost.
+        // Once the second question is answered, the server has got the first one as well.
+        let mut connection = share.connection();
+        let (early, arrived) = match future::select(&mut next, share.tree.fs_info(&mut connection).boxed()).await {
+            Either::Left((early, second)) => (Some(early), second.await),
+            Either::Right((arrived, _)) => (None, arrived),
+        };
+        self.after(&share, arrived.map_err(Error::from)).await?;
+        Ok(Ear { next: early.map_or(next, |early| future::ready(early).boxed()) })
+    }
+
     pub async fn space(&self) -> Result<Option<Space>> {
         let share = self.share().await?;
         let answer = share.tree.fs_info(&mut share.connection()).await.map_err(Error::from);
         let found = self.after(&share, answer).await?;
         Ok(Some(Space { free: found.free_bytes, total: found.total_bytes }))
+    }
+}
+
+/// Hears what happens in the folder of a location.
+pub struct Ear {
+    /// The question that is on its way, and who asks the next one. It goes on if somebody stops waiting for it.
+    next: BoxFuture<'static, (Watcher, smb2::Result<Vec<FileNotifyEvent>>)>,
+}
+
+fn listen(mut watcher: Watcher) -> BoxFuture<'static, (Watcher, smb2::Result<Vec<FileNotifyEvent>>)> {
+    async move {
+        let answer = watcher.next_events().await;
+        (watcher, answer)
+    }
+    .boxed()
+}
+
+impl Ear {
+    pub async fn next(&mut self) -> Result<Heard> {
+        loop {
+            let (watcher, answer) = (&mut self.next).await;
+            self.next = listen(watcher);
+            let events = match answer {
+                Ok(events) => events,
+                // So much has happened that it does not fit into an answer.
+                Err(error) if error.status() == Some(NtStatus::NOTIFY_ENUM_DIR) => return Ok(Heard::Somewhere),
+                Err(error) => return Err(error.into()),
+            };
+            let paths: Vec<_> = events.iter().map(|event| event.filename.replace('\\', "/")).collect();
+            let found = folders(paths.iter().map(String::as_str));
+            if !found.is_empty() {
+                return Ok(Heard::Folders(found));
+            }
+        }
     }
 }
 

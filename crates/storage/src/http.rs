@@ -9,19 +9,21 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture, stream};
 use http::{HeaderName, HeaderValue, Method, Request, Response, header};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, Result};
 
-use crate::{PATIENCE, Progress, items, oauth::Tokens};
+use crate::{PATIENCE, Progress, documents, items, oauth::Tokens, sharepoint::Library};
 
 /// What is sent at once.
 const PIECE: usize = 128 * 1024;
 /// A server that has received a big file may need a while to put it into its place, and so does a folder with a lot in it
 /// that moves or goes.
-const DIGESTION: Duration = Duration::from_secs(180);
+pub const DIGESTION: Duration = Duration::from_secs(180);
 /// A small server at home that is busy. Whoever gives up too early says that it is gone, and sends everything again.
-const BUSY: Duration = Duration::from_secs(60);
+pub const BUSY: Duration = Duration::from_secs(60);
+/// Half a minute, and up to one and a half more, because Dropbox spreads its answers.
+const LISTENING: Duration = Duration::from_secs(150);
 /// OpenDAL signs with this where the real key changes every hour, and it is replaced right before a request leaves.
 pub const LATER: &str = "mountli";
 /// Answers that only matter for a login are short.
@@ -32,6 +34,8 @@ pub struct Transport {
     client: reqwest::Client,
     upload: Option<Arc<Extra>>,
     tokens: Option<Arc<Tokens>>,
+    /// Instead of the OneDrive of the person who signed in.
+    library: Option<Arc<Library>>,
 }
 
 /// What belongs to one single upload or move.
@@ -44,6 +48,10 @@ pub struct Extra {
     pub only_if: Option<String>,
     /// For WebDAV: a folder moves, and some servers only know one by the slash at the end of its address.
     pub folder: bool,
+    /// For WebDAV: this device has locked the file that changes, and this proves it.
+    pub token: Option<String>,
+    /// For Google: what gets another name is a document, and its name has a different end there.
+    pub document: bool,
 }
 
 fn client() -> reqwest::ClientBuilder {
@@ -70,11 +78,15 @@ pub async fn small(request: reqwest::RequestBuilder) -> crate::Result<(http::Sta
     Ok((answer.status(), read(answer).await?))
 }
 
-pub async fn read(mut answer: reqwest::Response) -> crate::Result<Vec<u8>> {
+pub async fn read(answer: reqwest::Response) -> crate::Result<Vec<u8>> {
+    read_up_to(answer, SMALL).await
+}
+
+pub async fn read_up_to(mut answer: reqwest::Response, most: usize) -> crate::Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(piece) = answer.chunk().await.map_err(lost)? {
         body.extend_from_slice(&piece);
-        if body.len() > SMALL {
+        if body.len() > most {
             return Err(crate::Error::Unreachable("the answer is far too long".to_owned()));
         }
     }
@@ -102,11 +114,15 @@ pub fn base64(bytes: &[u8]) -> String {
 impl Transport {
     pub fn new(tokens: Option<Arc<Tokens>>) -> crate::Result<Self> {
         let client = client().build().map_err(|error| crate::Error::Here(error.to_string()))?;
-        Ok(Self { client, upload: None, tokens })
+        Ok(Self { client, upload: None, tokens, library: None })
     }
 
     pub fn with(&self, extra: Extra) -> Self {
-        Self { client: self.client.clone(), upload: Some(Arc::new(extra)), tokens: self.tokens.clone() }
+        Self { upload: Some(Arc::new(extra)), ..self.clone() }
+    }
+
+    pub fn inside(self, library: Library) -> Self {
+        Self { library: Some(Arc::new(library)), ..self }
     }
 
     fn headers(&self, request: &mut http::request::Parts) {
@@ -130,7 +146,22 @@ impl Transport {
         {
             request.headers.insert(HeaderName::from_static("if"), value);
         }
+        if let Some(token) = extra.token.as_ref().filter(|_| matches!(request.method.as_str(), "PUT" | "MOVE"))
+            && let Some(value) = proven(&request.headers, &request.uri, token)
+        {
+            request.headers.insert(HeaderName::from_static("if"), value);
+        }
     }
+}
+
+/// A condition for the file that is about to change, with the proof that it is locked by this device.
+fn proven(headers: &http::HeaderMap, uri: &http::Uri, token: &str) -> Option<HeaderValue> {
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let proof = match text("if") {
+        Some(condition) => condition.replacen('(', &format!("(<{token}> "), 1),
+        None => format!("<{}> (<{token}>)", text("destination").map_or_else(|| uri.to_string(), str::to_owned)),
+    };
+    HeaderValue::from_str(&proof).ok()
 }
 
 /// When something last moved.
@@ -175,9 +206,21 @@ fn no_key(error: crate::Error) -> Error {
     }
 }
 
+/// Nothing in there can be found or lost before the library itself is known.
+fn no_library(error: crate::Error) -> Error {
+    match error {
+        crate::Error::Absent => {
+            Error::new(ErrorKind::ConfigInvalid, "there is no library of SharePoint at this address that you can open")
+        }
+        crate::Error::Address(why) => Error::new(ErrorKind::ConfigInvalid, why),
+        crate::Error::Refused(why) => Error::new(ErrorKind::Unsupported, why),
+        error => no_key(error),
+    }
+}
+
 impl HttpTransport for Transport {
     async fn fetch(&self, request: Request<Buffer>) -> Result<Response<HttpBody>> {
-        let (mut parts, body) = request.into_parts();
+        let (mut parts, mut body) = request.into_parts();
         self.headers(&mut parts);
         let mut url = reqwest::Url::parse(&parts.uri.to_string())
             .map_err(|_| Error::new(ErrorKind::ConfigInvalid, "this is not an address"))?;
@@ -185,6 +228,19 @@ impl HttpTransport for Transport {
             url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
         }
         let Some(tokens) = &self.tokens else { return self.send(parts, url, body).await };
+        if let Some(library) = &self.library {
+            url = library.aim(url, self).await.map_err(no_library)?;
+        }
+        let mut url = documents::question(url);
+        if parts.method == Method::PATCH
+            && body.len() <= SMALL
+            && let document = self.upload.as_ref().is_some_and(|extra| extra.document)
+            && let Some(change) = documents::change(&mut url, &body.to_bytes(), document)
+        {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            body = change.into();
+        }
+        let asked = url.clone();
         let url = tokens.aim(url);
         // Some addresses carry their permission in themselves, and a key would be wrong there.
         let signed = parts.headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()?.split(' ').nth(1));
@@ -199,6 +255,13 @@ impl HttpTransport for Transport {
             value.set_sensitive(true);
             parts.headers.insert(header::AUTHORIZATION, value);
             let answer = self.send(parts.clone(), url.clone(), body.clone()).await?;
+            if answer.status() == http::StatusCode::FORBIDDEN
+                && let Some(doubt) = documents::doubt(&asked)
+                && let Ok(about) = self.about(doubt).await
+                && let Some(page) = documents::content(&about, &parts.headers)
+            {
+                return Ok(page);
+            }
             if answer.status() != http::StatusCode::UNAUTHORIZED {
                 return if answer.status().is_success() && items::concerns(&url) {
                     tidy(answer).await
@@ -230,6 +293,18 @@ async fn tidy(answer: Response<HttpBody>) -> Result<Response<HttpBody>> {
 }
 
 impl Transport {
+    fn about(&self, url: reqwest::Url) -> BoxFuture<'_, Result<serde_json::Value>> {
+        async move {
+            let request = Request::get(url.as_str()).header(header::AUTHORIZATION, format!("Bearer {LATER}"));
+            let request = request.body(Buffer::new());
+            let request = request.map_err(|_| Error::new(ErrorKind::Unexpected, "this is not an address"))?;
+            let answer = self.fetch(request).await?.into_body().to_buffer().await?;
+            serde_json::from_slice(&answer.to_bytes())
+                .map_err(|_| Error::new(ErrorKind::Unexpected, "the answer makes no sense"))
+        }
+        .boxed()
+    }
+
     async fn send(
         &self,
         mut parts: http::request::Parts,
@@ -242,6 +317,8 @@ impl Transport {
         let patience = match parts.method.as_str() {
             "MOVE" | "COPY" | "DELETE" => DIGESTION,
             "PUT" | "MKCOL" => BUSY,
+            // This one only answers when something happens.
+            _ if url.path().ends_with("/longpoll") => LISTENING,
             _ => PATIENCE,
         };
         let pulse = Pulse::new(patience);

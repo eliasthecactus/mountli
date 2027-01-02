@@ -47,7 +47,7 @@ test("the appearance changes at once and stays", async ({ page, address }) => {
   expect(await background()).toBe("rgb(28, 32, 36)");
 
   // "Like the system" follows while the app is open.
-  await page.getByLabel("Like the system").click();
+  await page.getByRole("radio", { name: "Like the system" }).click();
   await expect.poll(background).toBe("rgb(255, 255, 255)");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect.poll(background).toBe("rgb(28, 32, 36)");
@@ -82,6 +82,14 @@ test("the speed has a limit, and the look stays as it was", async ({ page, addre
   await page.reload();
   await expect(page.getByLabel("Upload")).toHaveValue("1000000");
   await expect(page.getByLabel("Download")).toHaveValue("0");
+  await page.getByLabel("Only at certain times").click();
+  await page.getByLabel("From", { exact: true }).fill("22:00");
+  await page.getByLabel("Until").fill("06:30");
+  await page.getByLabel("Only from Monday to Friday").click();
+  await page.reload();
+  await expect(page.getByLabel("From", { exact: true })).toHaveValue("22:00");
+  await expect(page.getByLabel("Until")).toHaveValue("06:30");
+  await expect(page.getByLabel("Only from Monday to Friday")).not.toBeChecked();
   await expect(page.getByLabel("Dark")).toBeChecked();
 });
 

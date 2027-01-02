@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "linux": {
+      "deb": { "depends": ["fuse3"], "files": { "/usr/bin/mountli": "../target/release/mountli" } },
+      "rpm": { "depends": ["fuse3"], "files": { "/usr/bin/mountli": "../target/release/mountli" } }
+    }
+  }
+}

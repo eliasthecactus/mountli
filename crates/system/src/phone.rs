@@ -62,6 +62,14 @@ fn ask(question: &Value) -> std::result::Result<String, String> {
     }
 }
 
+/// Before the app starts. Only then, iOS takes work for the time when nobody has the app open.
+pub fn begin() {
+    if let Some(class) = AnyClass::get(c"MountliPhone") {
+        // SAFETY: the class has this method, `+begin`, which takes nothing and answers nothing.
+        let () = unsafe { msg_send![class, begin] };
+    }
+}
+
 struct Folder {
     id: String,
     path: Arc<OnceLock<PathBuf>>,
@@ -79,6 +87,11 @@ impl System for Phone {
         false
     }
 
+    /// The extension listens itself.
+    fn knows_costs(&self) -> bool {
+        true
+    }
+
     /// iOS cannot disconnect a folder, only remove it.
     fn can_pause(&self) -> bool {
         false
@@ -87,8 +100,10 @@ impl System for Phone {
     fn hand_over(&self, order: Order<'_>) -> Option<std::result::Result<HandedOver, String>> {
         let (path, problem) = (Arc::new(OnceLock::new()), Arc::new(OnceLock::new()));
         let secrets = json!(order.secrets).to_string();
-        let place =
-            json!({ "target": json!(order.target).to_string(), "secrets": secrets, "readOnly": order.read_only });
+        let place = json!({
+            "target": json!(order.target).to_string(), "secrets": secrets, "readOnly": order.read_only,
+            "never": order.never, "saveMoney": order.save_money,
+        });
         let question = json!({ "what": "show", "id": order.id, "name": order.name, "place": place });
         let desk = Arc::new(Remote { id: order.id.to_owned(), state: Arc::default() });
         let (found, wrong, first) = (path.clone(), problem.clone(), desk.clone());

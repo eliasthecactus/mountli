@@ -5,14 +5,18 @@
 
 mod content;
 mod db;
+mod hold;
+mod listen;
 mod merge;
 mod names;
+mod photos;
 mod sync;
+mod trash;
 mod versions;
 mod wish;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, File, TryLockError},
     io::{Read, Seek, SeekFrom, Write},
     ops::Range,
@@ -26,13 +30,14 @@ use futures_util::StreamExt;
 use mountli_storage::{AWAY, Error, Mark, Progress, Result, Space, Storage};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{Notify, broadcast},
+    sync::{Notify, broadcast, watch},
     task::{AbortHandle, JoinHandle},
 };
 
 use content::{Content, here};
 use db::{Db, ROOT, Row, millis, moment};
-pub use names::stays_here;
+pub use names::{Never, numbered, stays_here};
+pub use photos::{Photo, only_these};
 pub use wish::{Answer, Look, Wish};
 
 #[derive(Clone, Debug)]
@@ -46,11 +51,18 @@ pub struct Options {
     pub quiet: Duration,
     /// How long a folder counts as current.
     pub fresh: Duration,
+    /// The time between two short questions whether anything has changed, for servers that do not say it by themselves.
+    pub ask: Duration,
     /// Nothing here ever changes anything on the server.
     pub read_only: bool,
+    /// New files and folders with these names stay on this device. What the server has already is not affected.
+    pub never: Never,
     /// The system has its own copies, as Finder does. Then only changes are stored here, and folders that somebody has
     /// looked into are looked at again from time to time, because the system never asks twice.
     pub system_keeps: bool,
+    /// Says whether the network costs money at the moment. As long as it does, no content is sent, and none is fetched
+    /// ahead. What somebody opens comes anyway.
+    pub costly: Option<watch::Receiver<bool>>,
 }
 
 impl Default for Options {
@@ -60,8 +72,11 @@ impl Default for Options {
             ask_above: 50,
             quiet: Duration::from_millis(1_500),
             fresh: Duration::from_secs(5),
+            ask: Duration::from_secs(15),
             read_only: false,
+            never: Never::default(),
             system_keeps: false,
+            costly: None,
         }
     }
 }
@@ -95,6 +110,8 @@ pub struct Item {
     pub kept: bool,
     /// Another number means other content.
     pub edition: u64,
+    /// Somebody else has it open, so it can only be read for the moment. The name is empty if nobody says who it is.
+    pub taken: Option<String>,
 }
 
 /// What happened since a system asked the last time.
@@ -167,12 +184,20 @@ pub struct Status {
     /// Files and folders that are new, changed, moved or deleted here, and the server does not know it yet.
     pub waiting_changes: usize,
     pub waiting_bytes: u64,
+    /// Content is ready, but the network costs money at the moment.
+    #[serde(default)]
+    pub saving: bool,
     /// Deletions that wait for a yes.
     pub asked_deletions: usize,
     pub transfers: Vec<Transfer>,
     pub conflicts: Vec<Conflict>,
     /// Path and reason of everything that the server does not take.
     pub problems: Vec<(String, String)>,
+    /// The same for what should always stay on this device and cannot be fetched.
+    #[serde(default)]
+    pub missing: Vec<(String, String)>,
+    /// Path of every document that is open here and somewhere else as well, and who has it open there.
+    pub shared: Vec<(String, String)>,
     /// Space on this device.
     pub here: u64,
     /// The next ones that wait, with their sizes.
@@ -217,6 +242,8 @@ struct Shared {
     wake: Notify,
     /// Something is to be kept here.
     keep: Notify,
+    /// From now on, there is another connection.
+    another: Notify,
     changes: broadcast::Sender<Change>,
     tasks: Mutex<Vec<AbortHandle>>,
     _lock: File,
@@ -229,10 +256,21 @@ struct Upload {
     cancel: Arc<Notify>,
 }
 
+impl Upload {
+    /// As long as a part is missing, the server cannot have taken the file, and stopping is safe. After that, nobody
+    /// would know which version the server has, and the next one would look like a change of somebody else.
+    fn stop(&self) {
+        if self.progress.bytes() + (1 << 20) < self.size {
+            self.cancel.notify_one();
+        }
+    }
+}
+
 /// Everything that changes, behind one lock. Nobody waits for a server while holding it.
 struct Core {
     db: Db,
     storage: Storage,
+    never: Never,
     contents: HashMap<i64, Arc<Content>>,
     /// Open files: how many read, how many write.
     open: HashMap<i64, (usize, usize)>,
@@ -256,6 +294,8 @@ struct Core {
     link: Link,
     since: SystemTime,
     saved: VecDeque<(i64, SystemTime)>,
+    /// What should be here and cannot be fetched, and why.
+    missing: BTreeMap<i64, String>,
     again: Instant,
     pause: Duration,
     /// Folders that the server does not let go. They are deleted where they are.
@@ -264,6 +304,14 @@ struct Core {
     agreed: usize,
     asked: usize,
     space: Option<(Instant, Option<Space>)>,
+    /// Documents that are open here: the folder, and the sign that a program has put into it.
+    holds: HashMap<(i64, String), hold::Hold>,
+    /// Files that others have open, and who that is.
+    taken: HashMap<i64, String>,
+    /// Where the system shows this location, if it keeps the files itself.
+    top: Option<PathBuf>,
+    /// The server says it when anything changes, and whether it says where.
+    told: Option<bool>,
     /// Something has happened that may allow local copies to go, although nobody has a file open.
     untidy: bool,
 }
@@ -302,6 +350,7 @@ impl Files {
         let mut core = Core {
             db: Db::open(dir)?,
             storage,
+            never: options.never.clone(),
             contents: HashMap::new(),
             open: HashMap::new(),
             ready: HashMap::new(),
@@ -317,12 +366,17 @@ impl Files {
             link: Link::Unknown,
             since: SystemTime::now(),
             saved: VecDeque::new(),
+            missing: BTreeMap::new(),
             again: Instant::now(),
             pause: Duration::ZERO,
             rooted: HashSet::new(),
             agreed: 0,
             asked: 0,
             space: None,
+            holds: HashMap::new(),
+            taken: HashMap::new(),
+            top: None,
+            told: None,
             untidy: true,
         };
         core.recover(dir)?;
@@ -332,6 +386,7 @@ impl Files {
             core: Mutex::new(core),
             wake: Notify::new(),
             keep: Notify::new(),
+            another: Notify::new(),
             changes: broadcast::channel(1_024).0,
             tasks: Mutex::default(),
             _lock: lock,
@@ -339,16 +394,42 @@ impl Files {
         shared.spawn(sync::run(shared.clone()));
         if shared.options.system_keeps {
             shared.spawn(sync::watch(shared.clone()));
+            shared.spawn(listen::listen(shared.clone()));
         } else {
             shared.spawn(sync::keep(shared.clone()));
         }
         shared.spawn(sync::tidy(shared.clone()));
+        if let Some(costly) = shared.options.costly.clone() {
+            shared.spawn(sync::save_money(shared.clone(), costly));
+        }
+        shared.hold_again();
         Ok(Self { shared: shared.clone(), _tasks: Arc::new(Tasks(shared)) })
     }
 
     pub const ROOT: u64 = ROOT as u64;
     /// What [`Files::open`] says while somebody else has the same folder open.
     pub const IN_USE: &str = "another Mountli already works with this location";
+
+    /// Whether something new with this name never goes to the server.
+    pub fn stays_here(&self, name: &str) -> bool {
+        self.shared.options.never.stays(name)
+    }
+
+    /// The network costs money at the moment, and this location leaves it to what somebody asks for.
+    pub fn saves(&self) -> bool {
+        self.shared.saves()
+    }
+
+    /// Ends when that is over. Whoever fetches something that nobody has asked for waits for this first. It does not
+    /// keep the location open.
+    pub fn until_free(&self) -> impl Future<Output = ()> + Send + use<> {
+        let costly = self.shared.options.costly.clone();
+        async move {
+            if let Some(mut costly) = costly {
+                let _ = costly.wait_for(|costly| !costly).await;
+            }
+        }
+    }
 
     pub fn read_only(&self) -> bool {
         self.shared.options.read_only
@@ -439,6 +520,7 @@ impl Files {
             core.db.insert_new(folder as i64, name, false, store)?
         };
         self.shared.announce_name(folder as i64, name);
+        self.shared.sign(folder as i64, name);
         self.shared.open(id, true)
     }
 
@@ -883,9 +965,11 @@ impl Files {
     pub fn set_storage(&self, storage: Storage) {
         {
             let mut core = self.shared.core();
+            core.keep_locks(&storage);
             core.storage = storage;
             core.link = Link::Unknown;
         }
+        self.shared.another.notify_waiters();
         self.wake();
     }
 
@@ -935,7 +1019,9 @@ impl Files {
     }
 
     pub fn status(&self) -> Result<Status> {
-        self.shared.core().status()
+        let core = self.shared.core();
+        let saving = self.shared.saves() && !core.waiting()?.is_empty();
+        Ok(Status { saving, ..core.status()? })
     }
 
     /// Waits until the server has everything. For programs that end afterwards.
@@ -951,14 +1037,44 @@ impl Files {
                 if !core.unfinished()? {
                     return Ok(());
                 }
+                if self.shared.saves() && !core.waiting()?.is_empty() && core.elsewhere()? == 0 {
+                    return Err(Error::Unreachable("the files wait for a network that costs nothing".to_owned()));
+                }
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The same for somebody who cannot wait for ever: it ends with an error if nothing moves for this long. A server
+    /// that was away gets another chance at once.
+    pub async fn finish(&self, still: Duration) -> Result<()> {
+        if matches!(self.status()?.link, Link::Offline(_)) {
+            self.wake();
+        }
+        let (mut last, mut moved) = (None, Instant::now());
+        loop {
+            match tokio::time::timeout(LOOK, self.finished()).await {
+                Ok(Err(error)) if !matches!(error, Error::Unreachable(_)) || self.saves() => return Err(error),
+                Ok(Err(_)) => tokio::time::sleep(LOOK).await,
+                Ok(Ok(())) => return Ok(()),
+                Err(_) => {}
+            }
+            let Status { waiting_changes, waiting_bytes, transfers, .. } = self.status()?;
+            let sent: u64 = transfers.iter().map(|transfer| transfer.done).sum();
+            let now = Some((waiting_changes, waiting_bytes, sent));
+            if now != last {
+                (last, moved) = (now, Instant::now());
+            } else if moved.elapsed() >= still {
+                return Err(Error::Unreachable("nothing moves".to_owned()));
+            }
         }
     }
 }
 
 /// Enough for a screen.
 const SOME: usize = 20;
+/// How often somebody who waits has another look.
+const LOOK: Duration = Duration::from_millis(250);
 
 fn here_or_full(error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::StorageFull { Error::Full } else { here(error) }
@@ -967,6 +1083,10 @@ fn here_or_full(error: std::io::Error) -> Error {
 impl Shared {
     fn core(&self) -> MutexGuard<'_, Core> {
         self.core.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn saves(&self) -> bool {
+        self.options.costly.as_ref().is_some_and(|costly| *costly.borrow())
     }
 
     /// Work that ends together with the location.
@@ -986,12 +1106,16 @@ impl Shared {
     async fn copy_in(&self, from: &Path, same: impl FnOnce() -> bool) -> Result<(i64, u64)> {
         let store = self.core().db.next_store()?;
         let path = self.content_path(store);
+        // What lies in the folder of this location was only put there for this. A film would need its space twice.
+        let own = from.parent() == Some(&self.dir);
         let (from, to) = (from.to_owned(), path.clone());
         let size = tokio::task::spawn_blocking(move || {
-            let copied = fs::copy(from, &to).and_then(|size| {
+            let moved = if own { fs::rename(from, &to) } else { fs::copy(from, &to).map(drop) };
+            let copied = moved.and_then(|()| {
                 writable(&to)?;
-                File::options().write(true).open(&to)?.sync_data()?;
-                Ok(size)
+                let file = File::options().write(true).open(&to)?;
+                file.sync_data()?;
+                Ok(file.metadata()?.len())
             });
             copied.inspect_err(|_| drop(fs::remove_file(&to)))
         });
@@ -1031,6 +1155,9 @@ impl Shared {
         let row = core.db.get(id)?;
         if row.folder {
             return Err(Error::Refused("this is a folder".to_owned()));
+        }
+        if let Some(who) = core.taken_by(&row).filter(|_| write) {
+            return Err(Error::Locked(who.clone()));
         }
         let content = core.content(self, &row)?;
         core.db.use_now(id)?;
@@ -1404,6 +1531,7 @@ impl Core {
             id: row.id as u64,
             parent: row.parent.unwrap_or(ROOT) as u64,
             state: self.state(&row),
+            taken: self.taken_by(&row).cloned(),
             name: row.name,
             folder: row.folder,
             size: row.size,
@@ -1424,7 +1552,7 @@ impl Core {
     fn state(&self, row: &Row) -> State {
         if self.uploads.contains_key(&row.id) {
             State::Sending
-        } else if row.there.is_none() && row.id != ROOT && names::stays_here(&row.name) {
+        } else if row.there.is_none() && row.id != ROOT && self.never.stays(&row.name) {
             State::Here
         } else if row.changed() || !row.on_server() {
             State::Waiting
@@ -1471,10 +1599,13 @@ impl Core {
             link: self.link.clone(),
             waiting_changes: waiting.len() + self.elsewhere()?,
             waiting_bytes: waiting.iter().map(|row| row.size).sum(),
+            saving: false,
             asked_deletions: self.asked,
             transfers,
             conflicts: self.db.conflicts()?.into_iter().map(conflict).collect(),
             problems: problems.collect(),
+            missing: self.missing.iter().map(|(id, why)| (path(*id), why.clone())).collect(),
+            shared: self.shared(),
             here: self.db.space()?,
             since: self.since,
             next: next.map(|row| (path(row.id), row.size)).collect(),
@@ -1507,7 +1638,7 @@ impl Core {
 
     /// Whether this or a folder around it never goes to the server, such as the trash of Linux.
     fn stays_here(&self, row: &Row) -> Result<bool> {
-        let stays = |row: &Row| row.there.is_none() && row.id != ROOT && names::stays_here(&row.name);
+        let stays = |row: &Row| row.there.is_none() && row.id != ROOT && self.never.stays(&row.name);
         let (mut found, mut above) = (stays(row), row.parent);
         while let Some(id) = above.filter(|_| !found) {
             let row = self.db.get(id)?;
@@ -1517,7 +1648,7 @@ impl Core {
     }
 
     fn unfinished(&self) -> Result<bool> {
-        let folders = self.db.new_folders()?.iter().any(|row| !names::stays_here(&row.name));
+        let folders = self.db.new_folders()?.iter().any(|row| !self.never.stays(&row.name));
         Ok(folders
             || !self.waiting()?.is_empty()
             || !self.uploads.is_empty()
@@ -1577,10 +1708,7 @@ impl Core {
     /// The content that is not the one of the server any more. Nobody needs what is being sent now, if something is.
     fn changed_content(&mut self, shared: &Shared, id: i64) -> Result<Arc<Content>> {
         if let Some(upload) = self.uploads.get(&id) {
-            // As long as a part is missing, the server cannot have taken the file. Then stopping is safe, and saves time.
-            if upload.progress.bytes() + (1 << 20) < upload.size {
-                upload.cancel.notify_one();
-            }
+            upload.stop();
         }
         let row = self.db.get(id)?;
         let content = self.content(shared, &row)?;

@@ -1,20 +1,26 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-use mountli_files::{Answer, Choice, Files, Wish};
-use mountli_storage::{Access, Provider, Secrets, Speed, Storage, Target, VAULT, oauth::Keeper};
+use mountli_files::{Answer, Choice, Files, Never, Wish};
+use mountli_storage::{
+    Access, CRYPTOMATOR, Provider, RCLONE, Secrets, Speed, Storage, Target, VAULT, VAULT_OPTIONS, VAULT_SALT,
+    oauth::Keeper,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
 use crate::{
-    Abilities, Error, Form, Found, Listing, Location, Overview, Result, Settings, SignIn, Step, VERSION, examples,
+    Abilities, Error, Form, Found, Listing, Location, Overview, Result, Settings, SignIn, Step, Trashed, VERSION,
+    examples,
     locations::{self, Running, Source},
     login::{self, Logins},
+    moving::{self, Place},
+    pace::Pace,
     store::{Saved, Store},
     system::{Nothing, System},
     vault::{Safe, Vault},
@@ -29,6 +35,7 @@ pub struct Engine {
     vault: Arc<Mutex<Vault>>,
     logins: Logins,
     speed: Speed,
+    pace: Arc<Pace>,
     state: Mutex<State>,
     /// Does everything that waits for a server. Taken out at the end.
     runtime: Option<Runtime>,
@@ -64,11 +71,12 @@ impl Engine {
             .build()
             .map_err(|error| Error::System(error.to_string()))?;
         let speed = Speed::default();
-        let settings = store.settings()?;
-        speed.set(settings.upload, settings.download);
+        let pace = Pace::new(speed.clone(), store.settings()?);
+        runtime.spawn(pace.clone().follow());
         Ok(Self {
             data: data.to_owned(),
             speed,
+            pace,
             system,
             vault: Arc::new(Mutex::new(vault)),
             logins: Logins::new(),
@@ -104,13 +112,33 @@ impl Engine {
 
     /// Shows all locations. Opening the vault can show a question of the system, so this may take a while.
     pub fn start(&self) -> Result<()> {
-        let all = lock(&self.state).store.locations()?;
+        let mut all = lock(&self.state).store.locations()?;
+        for saved in &mut all {
+            if let Err(error) = self.move_login(saved) {
+                tracing::warn!("a login stays in an address: {}", error.code());
+            }
+        }
         let known: Vec<&str> = all.iter().map(|saved| saved.id.as_str()).collect();
         if !self.data.as_os_str().is_empty() {
             locations::sweep(&self.data, &known);
         }
         self.system.only(&known);
         all.iter().filter(|saved| !saved.paused).try_for_each(|saved| self.run(saved))
+    }
+
+    /// Before this version, a login that somebody had written into the address stayed there.
+    fn move_login(&self, saved: &mut Saved) -> Result<()> {
+        let (mut secrets, mut moved) = (Secrets::default(), saved.clone());
+        if moved.target.take_login(&mut secrets) {
+            let mut vault = lock(&self.vault);
+            secrets.0.extend(vault.get(&saved.id)?.0);
+            vault.set(&saved.id, Some(secrets))?;
+            drop(vault);
+            lock(&self.state).store.set_location(&moved)?;
+            // Only now. Until everything is written, the old address still has the login.
+            *saved = moved;
+        }
+        Ok(())
     }
 
     /// Starts a location, or starts it again with what is new about it.
@@ -146,6 +174,9 @@ impl Engine {
                 pause: self.system.can_pause(),
                 limit: !self.system.keeps_files(),
                 manage: true,
+                local: !cfg!(any(target_os = "ios", target_os = "android")),
+                save_money: self.system.knows_costs(),
+                photos: self.system.has_photos(),
             },
             settings: state.store.settings()?,
             sign_in: SignIn { here: self.logins.browser, known: self.logins.known() },
@@ -165,8 +196,11 @@ impl Engine {
             "overview" => {}
             "settings.set" => {
                 let settings: Settings = read(call, "settings", params)?;
+                if settings.hours.is_some_and(|hours| hours.from.max(hours.to) >= 24 * 60) {
+                    return Err(Error::Invalid { call: call.to_owned(), reason: "a day has 1440 minutes".to_owned() });
+                }
                 lock(&self.state).store.set_settings(&settings)?;
-                self.speed.set(settings.upload, settings.download);
+                self.pace.set(settings);
             }
             "examples.show" => {
                 let on: bool = read(call, "on", params)?;
@@ -191,6 +225,13 @@ impl Engine {
                 return Ok(Value::Null);
             }
             "files.versions" if examples => return Ok(json!(examples::versions())),
+            "files.trash" if examples => return Ok(json!(examples::trash())),
+            "files.recover" if examples => {
+                let item: String = read(call, "item", params)?;
+                let found = examples::trash().items.into_iter().find(|found| found.id == item);
+                let path = |found: Trashed| format!("{}/{}", found.place.trim_end_matches('/'), found.name);
+                return Ok(json!({ "path": found.map(path) }));
+            }
             "files.space" if examples => {
                 return Ok(json!({ "free": 431_000_000_000_u64, "total": 1_000_000_000_000_u64 }));
             }
@@ -212,6 +253,15 @@ impl Engine {
                 let id: Option<String> = read(call, "id", params)?;
                 self.create_vault(&form, id.as_deref())?;
                 return Ok(Value::Null);
+            }
+            // The text of a file, in which the logins are encrypted with the password. Without one, they are not in it.
+            "locations.export" => {
+                let password: Option<String> = read(call, "password", params)?;
+                return Ok(json!(self.export(password.as_deref())?));
+            }
+            "locations.import" => {
+                let password: Option<String> = read(call, "password", params.clone())?;
+                self.import(&read::<String>(call, "text", params)?, password.as_deref())?;
             }
             "location.add" => self.add(&read(call, "form", params)?)?,
             "location.change" => {
@@ -295,6 +345,19 @@ impl Engine {
                 };
                 return Ok(json!(space));
             }
+            "files.trash" => {
+                let Answer::Trash(found) = self.ask(&read::<String>(call, "id", params)?, Wish::Trash)? else {
+                    return Err(locations::unexpected());
+                };
+                return Ok(json!(locations::trash(found)));
+            }
+            "files.recover" => {
+                let wish = Wish::Recover { id: read(call, "item", params.clone())? };
+                let Answer::Recovered(path) = self.ask(&read::<String>(call, "id", params)?, wish)? else {
+                    return Err(locations::unexpected());
+                };
+                return Ok(json!({ "path": path }));
+            }
             "files.restore" => {
                 let id: u64 = read(call, "file", params.clone())?;
                 let version: String = read(call, "version", params.clone())?;
@@ -317,6 +380,17 @@ impl Engine {
         }
     }
 
+    /// The folder in a location that gets the photos of this phone, and the photos that it has got already.
+    pub fn photos(&self, id: &str) -> Result<(String, HashSet<String>)> {
+        let store = &lock(&self.state).store;
+        Ok((store.location(id)?.photos, store.photos(id)?))
+    }
+
+    /// From now on, the location has this photo.
+    pub fn add_photo(&self, id: &str, photo: &str) -> Result<()> {
+        lock(&self.state).store.add_photo(id, photo)
+    }
+
     fn ask(&self, id: &str, wish: Wish) -> Result<Answer> {
         self.source(id)?.ask(wish, self.runtime()?.handle())
     }
@@ -337,21 +411,33 @@ impl Engine {
         let mut secrets = Secrets(given.map(|(name, value)| (name.clone(), value.clone())).collect());
         let options = form.options.iter().map(|(name, value)| (name.clone(), value.trim().to_owned()));
         let mut options: BTreeMap<_, _> = options.filter(|(_, value)| !value.is_empty()).collect();
-        // The password of an encrypted folder is no login, so a login in the browser does not replace it.
-        let mut password = secrets.0.remove(VAULT);
+        // The passwords of an encrypted folder are no login, so a login in the browser does not replace them.
+        let mut passwords = [VAULT, VAULT_SALT].map(|name| secrets.0.remove(name));
         if let Some(number) = &form.login {
             let known = self.logins.result(number, form.provider)?;
             options.extend(known.options);
             secrets = known.secrets;
         }
         let mut target = Target { provider: form.provider, options };
+        target.take_login(&mut secrets);
         // A new location is not stored yet.
         let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
-        if let Some(old) = old {
+        if let Some(mut old) = old {
             let mut known = lock(&self.vault).get(&old.id)?;
-            let stored = known.0.remove(VAULT);
+            old.target.take_login(&mut known);
+            let [stored, second] = [VAULT, VAULT_SALT].map(|name| known.0.remove(name));
             if target.may_use_login_of(&old.target) {
-                password = password.or(stored);
+                // Both belong together. Whoever types the first one again also says whether there is a second one.
+                if passwords[0].is_none() {
+                    passwords = [stored, passwords[1].take().or(second)];
+                }
+                if target.get(VAULT).is_empty() {
+                    for name in VAULT_OPTIONS.into_iter().chain([VAULT]) {
+                        target.options.extend(
+                            old.target.options.get_key_value(name).map(|(name, value)| (name.clone(), value.clone())),
+                        );
+                    }
+                }
                 if form.login.is_none() {
                     for (name, value) in known.0 {
                         secrets.0.entry(name).or_insert(value);
@@ -361,17 +447,31 @@ impl Engine {
                 return Err(Error::Again);
             }
         }
+        let [password, second] = passwords;
         if let Some(password) = password {
             // Says even without the password that the names on the server are encrypted.
-            target.options.insert(VAULT.to_owned(), "cryptomator".to_owned());
+            target.options.entry(VAULT.to_owned()).or_insert_with(|| CRYPTOMATOR.to_owned());
             secrets.0.insert(VAULT.to_owned(), password);
+        }
+        if target.get(VAULT) == RCLONE {
+            secrets.0.extend(second.map(|second| (VAULT_SALT.to_owned(), second)));
+        } else {
+            target.options.retain(|name, _| !VAULT_OPTIONS.contains(&name.as_str()));
         }
         Ok((target, secrets))
     }
 
     /// Asks the server whether this location works. Changes nothing.
     fn test(&self, form: &Form, id: Option<&str>) -> Result<()> {
-        self.ask_server(form, id, PATIENCE, async |storage| storage.list("/").await.map(drop))
+        let typed = [VAULT, VAULT_SALT].iter().any(|name| form.secrets.get(*name).is_some_and(|text| !text.is_empty()));
+        let old = id.map(|id| lock(&self.state).store.location(id)).transpose().ok().flatten();
+        let same =
+            old.is_some_and(|old| self.complete(form, id).is_ok_and(|(target, _)| target.same_files(&old.target)));
+        // An empty folder cannot tell whether a password of rclone is right. Somebody has to hear that once.
+        self.ask_server(form, id, PATIENCE, async |storage| match same && !typed {
+            true => storage.list("/").await.map(drop),
+            false => storage.test().await,
+        })
     }
 
     /// Turns an empty folder on the server into an encrypted one. The location itself is not stored yet.
@@ -402,10 +502,53 @@ impl Engine {
     }
 
     fn add(&self, form: &Form) -> Result<()> {
-        let mut number = [0_u8; 8];
-        getrandom::fill(&mut number).map_err(|error| Error::System(error.to_string()))?;
-        let id: String = number.iter().map(|byte| format!("{byte:02x}")).collect();
-        self.save(id, form, false)
+        self.save(new_id()?, form, false)
+    }
+
+    fn export(&self, password: Option<&str>) -> Result<String> {
+        let mut all = lock(&self.state).store.locations()?;
+        let written = all.iter_mut().map(|saved| {
+            let mut login = Secrets::default();
+            saved.target.take_login(&mut login);
+            login
+        });
+        let written: Vec<_> = written.collect();
+        let secrets = password.map(|password| {
+            let mut vault = lock(&self.vault);
+            let found: Result<Vec<_>> = all
+                .iter()
+                .zip(written)
+                .map(|(saved, mut login)| {
+                    login.0.extend(vault.get(&saved.id)?.0);
+                    Ok(login)
+                })
+                .collect();
+            Ok::<_, Error>((password, found?))
+        });
+        moving::write(all.iter().cloned().map(Place::from).collect(), secrets.transpose()?)
+    }
+
+    /// Adds every location that is not here yet. One without a login says itself what it needs.
+    fn import(&self, text: &str, password: Option<&str>) -> Result<()> {
+        for (place, mut secrets) in moving::read(text, password)? {
+            let mut target = Target { provider: place.provider, options: place.options };
+            target.take_login(&mut secrets);
+            let here = lock(&self.state).store.locations()?;
+            if here.iter().any(|saved| saved.target.same_files(&target) && saved.target.may_use_login_of(&target)) {
+                continue;
+            }
+            let id = new_id()?;
+            let name = self.free_name(&id, &place.name, &target)?;
+            let never = names(&place.never)?;
+            let Place { read_only, limit, everything, save_money, .. } = place;
+            // Another device has other photos.
+            let (paused, photos) = (false, String::new());
+            let saved = Saved { id, name, target, read_only, paused, limit, never, everything, save_money, photos };
+            lock(&self.vault).set(&saved.id, Some(secrets))?;
+            lock(&self.state).store.set_location(&saved)?;
+            self.run(&saved)?;
+        }
+        Ok(())
     }
 
     fn change(&self, id: &str, form: &Form) -> Result<()> {
@@ -415,6 +558,7 @@ impl Engine {
 
     fn save(&self, id: String, form: &Form, paused: bool) -> Result<()> {
         let (target, secrets) = self.complete(form, Some(&id))?;
+        let never = names(&form.never)?;
         // Says at once what is missing.
         {
             let _inside = self.runtime()?.enter();
@@ -422,7 +566,18 @@ impl Engine {
         }
         let name = self.free_name(&id, &form.name, &target)?;
         self.leave(&id, &target)?;
-        let saved = Saved { id, name, target, read_only: form.read_only, paused, limit: form.limit };
+        let saved = Saved {
+            id,
+            name,
+            target,
+            read_only: form.read_only,
+            paused,
+            limit: form.limit,
+            never,
+            everything: form.everything,
+            save_money: form.save_money,
+            photos: if form.read_only { String::new() } else { folder(&form.photos)? },
+        };
         lock(&self.vault).set(&saved.id, Some(secrets))?;
         lock(&self.state).store.set_location(&saved)?;
         if let Some(number) = &form.login {
@@ -539,6 +694,40 @@ impl Engine {
     }
 }
 
+fn new_id() -> Result<String> {
+    let mut number = [0_u8; 8];
+    getrandom::fill(&mut number).map_err(|error| Error::System(error.to_string()))?;
+    Ok(number.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A folder in a location, as its whole path. Nothing stays nothing.
+fn folder(typed: &str) -> Result<String> {
+    let names = typed.split('/').map(str::trim).filter(|name| !name.is_empty());
+    let mut path = String::new();
+    for name in names {
+        if matches!(name, "." | "..") {
+            return Err(mountli_storage::Error::Refused("this name is not possible".to_owned()).into());
+        }
+        path.push('/');
+        path.push_str(name);
+    }
+    Ok(path)
+}
+
+/// The names that a person never wants to upload, without empty lines and repetitions.
+fn names(patterns: &[String]) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for pattern in patterns.iter().map(|pattern| pattern.trim()).filter(|pattern| !pattern.is_empty()) {
+        if let Some(reason) = Never::wrong(pattern) {
+            return Err(Error::Pattern { pattern: pattern.to_owned(), reason });
+        }
+        if !names.iter().any(|known| known == pattern) {
+            names.push(pattern.to_owned());
+        }
+    }
+    Ok(names)
+}
+
 /// The login of a location that changes while it is used.
 struct InVault {
     vault: Arc<Mutex<Vault>>,
@@ -568,7 +757,7 @@ impl Drop for Engine {
 }
 
 /// The calls that change a location.
-const KNOWN: [&str; 15] = [
+const KNOWN: [&str; 17] = [
     "conflict.decide",
     "files.create",
     "files.free",
@@ -583,6 +772,8 @@ const KNOWN: [&str; 15] = [
     "location.remove",
     "location.retry",
     "location.test",
+    "locations.export",
+    "locations.import",
     "vault.create",
 ];
 
@@ -602,6 +793,16 @@ impl From<Decision> for Choice {
             Decision::Other => Self::Other,
         }
     }
+}
+
+/// Whether a call brings a location in a folder of the computer that runs this. It reads the parameters with the same
+/// types as the call itself, because JSON has more than one way to write the same thing.
+pub fn asks_for_this_computer(params: &Value) -> bool {
+    let form = params.get("form").and_then(|form| Form::deserialize(form).ok());
+    let text = params.get("text").and_then(Value::as_str);
+    let file = text.and_then(|text| serde_json::from_str::<moving::File>(text).ok());
+    let places = file.iter().flat_map(|file| &file.locations).map(|place| place.provider);
+    form.map(|form| form.provider).into_iter().chain(places).any(|provider| provider == Provider::Local)
 }
 
 fn read<T: DeserializeOwned>(call: &str, name: &str, mut params: Value) -> Result<T> {
@@ -662,16 +863,26 @@ mod tests {
     fn each_change_returns_the_new_overview() {
         let engine = Engine::with_examples().unwrap();
         let after = engine.call("settings.set", json!({ "settings": { "theme": "dark" } })).unwrap();
-        assert_eq!(after["settings"], json!({ "theme": "dark", "upload": 0, "download": 0, "quiet": false }));
+        assert_eq!(
+            after["settings"],
+            json!({ "theme": "dark", "upload": 0, "download": 0, "hours": null, "quiet": false, "language": null })
+        );
     }
 
     /// `src/lib/types.ts` counts on these names.
     #[test]
     fn the_interface_gets_the_shape_it_knows() {
-        let overview = Engine::with_examples().unwrap().call("overview", Value::Null).unwrap();
+        let engine = Engine::with_examples().unwrap();
+        let overview = engine.call("overview", Value::Null).unwrap();
         let cloud = &overview["locations"][0];
         assert_eq!(cloud["provider"], "webdav");
-        assert_eq!(cloud["readOnly"], false);
+        assert_eq!((&cloud["readOnly"], &cloud["trash"]), (&json!(false), &json!(true)));
+        let trash = engine.call("files.trash", json!({ "id": "cloud" })).unwrap();
+        let (item, more) = (&trash["items"][1], &trash["more"]);
+        assert_eq!((&item["kind"], &item["place"], more), (&json!("folder"), &json!("/Pictures"), &json!(false)));
+        assert!(item["deleted"].is_u64() && item["size"].is_u64(), "{item}");
+        let back = engine.call("files.recover", json!({ "id": "cloud", "item": item["id"] })).unwrap();
+        assert_eq!(back, json!({ "path": "/Pictures/Site visit" }));
         assert_eq!(cloud["waiting"]["changes"], 2);
         let first = json!({ "name": "Offer Meiringen.docx", "kind": "file", "place": "sending", "event": "sending", "percent": 64 });
         assert_eq!(cloud["activity"][0], first);
@@ -686,7 +897,148 @@ mod tests {
         assert_eq!(code("settings.set", json!({})), "invalid");
         assert_eq!(code("settings.set", json!({ "settings": { "theme": "pink" } })), "invalid");
         assert_eq!(code("settings.set", json!({ "settings": { "colour": 1 } })), "invalid");
+        assert_eq!(code("settings.set", json!({ "settings": { "hours": { "from": 0, "to": 1440 } } })), "invalid");
         assert_eq!(code("examples.show", json!("on")), "invalid");
+    }
+
+    /// A system that says when the network costs money.
+    struct Mobile(tokio::sync::watch::Sender<bool>);
+
+    impl System for Mobile {
+        fn costly(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+            Some(self.0.subscribe())
+        }
+
+        fn show(
+            &self,
+            _: crate::system::Setup<'_>,
+            _: &tokio::runtime::Handle,
+        ) -> std::result::Result<Box<dyn crate::system::Shown>, String> {
+            Ok(Box::new(Nothing))
+        }
+    }
+
+    #[test]
+    fn changes_wait_while_the_network_costs_money() {
+        let (server, dir) = (TestServer::local().unwrap(), tempfile::tempdir().unwrap());
+        let network = tokio::sync::watch::channel(true).0;
+        let safe = Box::new(KeyFile(dir.path().join("vault.key")));
+        let engine = Engine::open(dir.path(), Box::new(Mobile(network.clone())), safe).unwrap();
+        engine.start().unwrap();
+        assert!(engine.overview().unwrap().can.save_money);
+        for (name, file, saves) in [("Saves", "later.txt", true), ("Spends", "now.txt", false)] {
+            let mut form = form(&server);
+            (form["name"], form["saveMoney"]) = (json!(name), json!(saves));
+            let added = engine.call("location.add", json!({ "form": form })).unwrap();
+            let place = added["locations"].as_array().unwrap().iter().find(|place| place["name"] == name).unwrap();
+            assert_eq!(place["saveMoney"], saves);
+            drop(engine.files(place["id"].as_str().unwrap()).unwrap().create_file(Files::ROOT, file).unwrap());
+        }
+        let here = |path: &str| {
+            for _ in 0..200 {
+                if server.control.read(path).is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("{path} never arrives");
+        };
+        here("/now.txt");
+        let waits = until(&engine, |saves| saves.waiting.saving);
+        assert_eq!((waits.waiting.changes, waits.place), (1, crate::Place::Sending));
+        assert!(server.control.read("/later.txt").is_none());
+        network.send_replace(false);
+        here("/later.txt");
+        assert!(!until(&engine, |saves| saves.waiting.changes == 0).waiting.saving);
+    }
+
+    #[test]
+    fn some_names_are_never_uploaded() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let with = |never: Value| {
+            let mut form = form(&server);
+            form["never"] = never;
+            form
+        };
+        let wrong =
+            |never| json!(engine.call("location.add", json!({ "form": with(never) })).unwrap_err())["code"].clone();
+        assert_eq!(wrong(json!(["a/b"])), "pattern");
+        assert_eq!(wrong(json!(["*"])), "pattern");
+        let form = with(json!([" node_modules ", "", "*.iso", "*.iso"]));
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        assert_eq!(added["locations"][0]["never"], json!(["node_modules", "*.iso"]));
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        assert!(engine.files(&id).unwrap().stays_here("Linux.ISO"));
+        drop(engine);
+        let engine = open(dir.path());
+        assert!(engine.files(&id).unwrap().stays_here("node_modules"));
+        // The form always has all of them, so this means none.
+        let changed = engine.call("location.change", json!({ "id": id, "form": with(json!([])) })).unwrap();
+        assert_eq!(changed["locations"][0]["never"], json!([]));
+        assert!(!engine.files(&id).unwrap().stays_here("node_modules"));
+    }
+
+    #[test]
+    fn all_locations_move_to_another_computer() {
+        let (server, first, second) =
+            (TestServer::empty().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        server.control.write("/Letter.txt", "hello");
+        let engine = open(first.path());
+        let mut form = form(&server);
+        (form["never"], form["readOnly"], form["limit"]) = (json!(["*.iso"]), json!(true), json!(5_000_000_000_u64));
+        engine.call("location.add", json!({ "form": form })).unwrap();
+        let text = engine.call("locations.export", json!({ "password": "correct horse" })).unwrap();
+        let plain = engine.call("locations.export", json!({})).unwrap();
+        assert!(!text.to_string().contains("secret") && !plain.to_string().contains("secret"));
+        drop(engine);
+
+        let engine = open(second.path());
+        let code = |params| json!(engine.call("locations.import", params).unwrap_err())["code"].clone();
+        assert_eq!(code(json!({ "text": text })), "file-password");
+        assert_eq!(code(json!({ "text": text, "password": "correct house" })), "file-password-wrong");
+        assert_eq!(code(json!({ "text": "{}" })), "file-unknown");
+        let params = json!({ "text": text, "password": "correct horse" });
+        for _ in 0..2 {
+            // The second time, everything is there already.
+            let after = engine.call("locations.import", params.clone()).unwrap();
+            let all = after["locations"].as_array().unwrap();
+            assert_eq!(all.len(), 1);
+            assert_eq!((&all[0]["name"], &all[0]["readOnly"]), (&json!("Cloud"), &json!(true)));
+            assert_eq!((&all[0]["never"], &all[0]["space"]["limit"]), (&json!(["*.iso"]), &json!(5_000_000_000_u64)));
+        }
+        let id = engine.overview().unwrap().locations.remove(0).id;
+        assert_eq!(engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0]["name"], "Letter.txt");
+        assert_eq!(engine.login(&id, Provider::WebDav).unwrap().0.get("password"), "secret");
+    }
+
+    /// Some people copy an address that has the login in it. An address is shown, and goes into files without logins.
+    #[test]
+    fn a_login_does_not_stay_in_an_address() {
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let with_login = server.address().replace("://", "://anna:hunter%402@");
+        let form = json!({ "name": "Cloud", "provider": "webdav", "options": { "address": with_login } });
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let clean = |engine: &Engine| {
+            let (all, file) = (engine.call("overview", json!({})), engine.call("locations.export", json!({})));
+            assert!(!all.unwrap().to_string().contains("hunter") && !file.unwrap().to_string().contains("hunter"));
+            let target = lock(&engine.state).store.location(&id).unwrap().target;
+            assert_eq!(target.get("user"), "anna");
+            assert_eq!(engine.login(&id, Provider::WebDav).unwrap().0.get("password"), "hunter@2");
+        };
+        clean(&engine);
+        // An earlier version has left it there.
+        let mut old = lock(&engine.state).store.location(&id).unwrap();
+        old.target.options = [("address".to_owned(), with_login)].into();
+        lock(&engine.state).store.set_location(&old).unwrap();
+        lock(&engine.vault).set(&id, None).unwrap();
+        assert!(!engine.call("locations.export", json!({})).unwrap().to_string().contains("hunter"));
+        drop(engine);
+        let engine = open(dir.path());
+        engine.start().unwrap();
+        clean(&engine);
     }
 
     #[test]
@@ -838,6 +1190,90 @@ mod tests {
         later["secrets"] = json!({ "vault": password });
         assert_eq!(code(engine.call("location.test", json!({ "id": id, "form": later }))), "login-again");
         assert_eq!(other.control.listed(), 0);
+    }
+
+    #[test]
+    fn a_folder_in_the_format_of_rclone_keeps_its_passwords_and_settings() {
+        let (password, second) = (mountli_testserver::password(), mountli_testserver::password());
+        let (server, dir) = (TestServer::empty().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open(dir.path());
+        let code = |answer: Result<Value>| json!(answer.unwrap_err())["code"].clone();
+        let mut form = secret_form(&server, &password);
+        form["secrets"]["vaultSalt"] = json!(second);
+        form["options"]["vault"] = json!("rclone");
+        form["options"]["vaultFolders"] = json!("off");
+        // Nothing in an empty folder can tell whether the passwords are right. That stays so, and is no obstacle.
+        for call in ["location.test", "vault.create", "location.test"] {
+            let answer = engine.call(call, json!({ "form": form }));
+            match call {
+                "vault.create" => assert_eq!(answer.unwrap(), Value::Null),
+                _ => assert_eq!(code(answer), "vault-empty"),
+            }
+        }
+        let added = engine.call("location.add", json!({ "form": form })).unwrap();
+        for password in [&password, &second] {
+            assert!(!added.to_string().contains(password), "{added}");
+        }
+        let id = added["locations"][0]["id"].as_str().unwrap().to_owned();
+        let stored = || {
+            let (store, secrets) = (lock(&engine.state), lock(&engine.vault).get(&id).unwrap());
+            let target = store.store.location(&id).unwrap().target;
+            let options = ["vault", "vaultFolders"].map(|name| target.get(name).to_owned());
+            (options, ["vault", "vaultSalt"].map(|name| secrets.get(name).to_owned()))
+        };
+        let both = || [password.clone(), second.clone()];
+        assert_eq!(stored(), (["rclone".to_owned(), "off".to_owned()], both()));
+
+        // Somebody changes the name later and types no password again. The form may say the settings again, or not.
+        for options in [form["options"].clone(), json!({ "address": server.address() })] {
+            let mut later = form.clone();
+            later["secrets"] = json!({});
+            later["options"] = options;
+            let answer = engine.call("location.test", json!({ "id": id, "form": later }));
+            assert!(answer.is_ok(), "the folder is still empty, and nobody has to hear that again: {answer:?}");
+            engine.call("location.change", json!({ "id": id, "form": later })).unwrap();
+            assert_eq!(stored(), (["rclone".to_owned(), "off".to_owned()], both()));
+        }
+
+        let files = engine.files(&id).unwrap();
+        drop(files.create_folder(Files::ROOT, "Taxes").unwrap());
+        drop(files.create_file(Files::ROOT, "Letter.txt").unwrap());
+        let sealed = |path: &String| path.len() == 27 && !path.contains("Letter");
+        // The two do not have to arrive in this order.
+        let arrived = || {
+            let there = server.control.all();
+            there.contains_key("/Taxes") && there.keys().any(sealed)
+        };
+        for _ in 0..200 {
+            if arrived() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(arrived(), "{:?}", server.control.all());
+
+        // Whoever types the first password again also says whether there is a second one.
+        let test = |secrets: Value| {
+            let mut later = form.clone();
+            later["secrets"] = secrets;
+            engine.call("location.test", json!({ "id": id, "form": later }))
+        };
+        test(json!({ "vaultSalt": second })).unwrap();
+        test(json!({ "vault": password, "vaultSalt": second })).unwrap();
+        assert_eq!(code(test(json!({ "vault": password }))), "vault-password");
+        assert_eq!(code(test(json!({ "vaultSalt": "another" }))), "vault-password");
+        // Another server hears nothing that was written with the passwords.
+        drop(files);
+        let other = TestServer::empty().unwrap();
+        form["options"]["address"] = json!(other.address());
+        form["secrets"] = json!({ "password": "secret" });
+        engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        assert_eq!(stored().1, [String::new(), String::new()]);
+        // The settings of rclone mean nothing for Cryptomator.
+        form["secrets"] = json!({ "password": "secret", "vault": password, "vaultSalt": second });
+        form["options"]["vault"] = json!("cryptomator");
+        engine.call("location.change", json!({ "id": id, "form": form })).unwrap();
+        assert_eq!(stored(), (["cryptomator".to_owned(), String::new()], [password.clone(), String::new()]));
     }
 
     #[test]
@@ -1098,18 +1534,61 @@ mod tests {
             let id = added["locations"][0]["id"].clone();
             let list = |engine: &Engine| engine.call("files.list", json!({ "id": id })).unwrap();
             let entries = list(&engine)["entries"].clone();
-            assert_eq!(entries[0]["name"], "Letter.txt", "{provider}");
-            assert_eq!(entries.as_array().unwrap().len(), 1, "only real files: {entries}");
+            let names: Vec<_> = entries.as_array().unwrap().iter().map(|entry| entry["name"].clone()).collect();
+            let all =
+                if provider == "googledrive" { vec!["Ideas.gdoc.html", "Letter.txt"] } else { vec!["Letter.txt"] };
+            assert_eq!(names, all, "{provider}");
             drop(engine);
             for _ in 0..2 {
                 let engine = open_with(&accounts, dir.path());
-                assert_eq!(list(&engine)["entries"][0]["name"], "Letter.txt");
+                assert_eq!(list(&engine)["entries"], entries);
                 assert_eq!(lock(&engine.vault).get(id.as_str().unwrap()).unwrap().get("refresh"), accounts.lasting());
             }
             let asked = accounts.asked();
             assert!(asked.iter().filter(|each| *each == "refresh_token").count() >= 3, "{asked:?}");
             assert!(!asked.iter().any(|each| each.ends_with("401")), "{asked:?}");
         }
+    }
+
+    #[test]
+    fn a_library_of_sharepoint_needs_more_than_the_own_onedrive() {
+        let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+        let engine = open_with(&accounts, dir.path());
+        let scope = |form: &Value| {
+            let begun = engine.call("login.begin", json!({ "form": form })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            ended(&engine, &begun["login"]);
+            (begun["address"].as_str().unwrap().contains("Sites.Read.All"), begun["login"].clone())
+        };
+        let own = service_form("onedrive");
+        assert!(!scope(&own).0);
+        let mut library = own.clone();
+        library["options"]["site"] = json!("https://contoso.sharepoint.com/sites/Team/Our%20plans");
+        let (more, login) = scope(&library);
+        assert!(more);
+        let added = engine.call("location.add", with_login(library, &login)).unwrap();
+        assert_eq!(added["locations"][0]["address"], "contoso.sharepoint.com");
+        let id = added["locations"][0]["id"].clone();
+        let letter = || engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0].clone();
+        assert_eq!(letter()["name"], "Letter.txt");
+
+        // What SharePoint made out of it comes back, and nobody gets a second version.
+        let path = dir.path().join("new.docx");
+        std::fs::write(&path, "PK, a letter").unwrap();
+        let files = engine.files(id.as_str().unwrap()).unwrap();
+        for _ in 0..3 {
+            engine.runtime.as_ref().unwrap().block_on(async {
+                let now = files.find(Files::ROOT, "Letter.txt").await.unwrap();
+                files.take(now.id, now.edition, &path, std::time::SystemTime::now()).await.unwrap();
+                files.finished().await.unwrap();
+            });
+            let start = std::time::Instant::now();
+            while letter()["size"] != 33 {
+                assert!(start.elapsed() < Duration::from_secs(20), "{}", letter());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(accounts.letter().len(), 5, "sent once each time: {:?}", accounts.letter());
     }
 
     #[test]
@@ -1123,7 +1602,8 @@ mod tests {
             let added = engine.call("location.add", with_login(service_form(provider), &begun["login"])).unwrap();
             assert_eq!(added["locations"][0]["versions"], true, "{provider}");
             let id = added["locations"][0]["id"].clone();
-            let letter = || engine.call("files.list", json!({ "id": id })).unwrap()["entries"][0].clone();
+            let list = || engine.call("files.list", json!({ "id": id })).unwrap();
+            let letter = || list()["entries"].as_array().unwrap().last().unwrap().clone();
             let file = letter()["id"].clone();
             let versions = || {
                 let found = engine.call("files.versions", json!({ "id": id, "file": file }));
@@ -1140,6 +1620,46 @@ mod tests {
             assert_eq!(versions().as_array().unwrap().len(), 2, "{provider}");
             let wish = json!({ "id": id, "file": file, "version": "made up" });
             assert_eq!(json!(engine.call("files.restore", wish).unwrap_err())["code"], "absent", "{provider}");
+        }
+    }
+
+    #[test]
+    fn what_was_deleted_comes_back_from_every_service_with_a_trash() {
+        for provider in ["dropbox", "googledrive", "onedrive"] {
+            let (accounts, dir) = (Accounts::start().unwrap(), tempfile::tempdir().unwrap());
+            let engine = open_with(&accounts, dir.path());
+            let begun = engine.call("login.begin", json!({ "form": service_form(provider) })).unwrap();
+            get(&accounts.visit(begun["address"].as_str().unwrap(), true));
+            ended(&engine, &begun["login"]);
+            let added = engine.call("location.add", with_login(service_form(provider), &begun["login"])).unwrap();
+            let id = added["locations"][0]["id"].clone();
+            let trash = || engine.call("files.trash", json!({ "id": id }));
+            let recover = |item: &Value| engine.call("files.recover", json!({ "id": id, "item": item }));
+            if provider == "onedrive" {
+                assert_eq!(added["locations"][0]["trash"], false);
+                assert_eq!(json!(trash().unwrap_err())["code"], "no-trash");
+                continue;
+            }
+            assert_eq!(added["locations"][0]["trash"], true, "{provider}");
+
+            for (path, text) in [("/Work/Plan.txt", "Hello"), ("/Work/stays.txt", "x"), ("/stays.txt", "x")] {
+                accounts.put(path, Some(text));
+            }
+            accounts.throw_away("/Work/Plan.txt");
+            let found = trash().unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()));
+            let item = &found["items"][0];
+            assert_eq!((found["items"].as_array().unwrap().len(), &found["more"]), (1, &json!(false)), "{provider}");
+            assert_eq!(item["deleted"].is_null(), provider == "googledrive", "{item}");
+            let about =
+                json!({ "name": item["name"], "kind": item["kind"], "place": item["place"], "size": item["size"] });
+            assert_eq!(about, json!({ "name": "Plan.txt", "kind": "file", "place": "/Work", "size": 5 }), "{provider}");
+
+            let back = recover(&item["id"]);
+            let back = back.unwrap_or_else(|error| panic!("{provider}: {error}, {:?}", accounts.asked()));
+            assert_eq!(back, json!({ "path": "/Work/Plan.txt" }), "{provider}");
+            assert_eq!(accounts.there()["/Work/Plan.txt"].as_deref(), Some("Hello"), "{provider}");
+            assert_eq!(trash().unwrap(), json!({ "items": [], "more": false }), "{provider}");
+            assert_eq!(json!(recover(&json!("made up")).unwrap_err())["code"], "absent", "{provider}");
         }
     }
 

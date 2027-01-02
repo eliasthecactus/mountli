@@ -16,6 +16,8 @@ The interface, the web client and the command line use the engine through one fu
 | `ready` | none | The interface says that it is on the screen. For tests. |
 | `location.test` | `{ "form": Form, "id": "…" }` | Asks the server whether it works, and changes nothing. `id` only for a location that exists. |
 | `vault.create` | `{ "form": Form, "id": "…" }` | Makes an [encrypted folder](#encrypted-folders) out of an empty one. `id` as above. |
+| `locations.export` | `{ "password": "…" }` | Answers with the text of a file that has [all locations](#a-file-with-all-locations) in it. Without `password`, the logins are not in it. |
+| `locations.import` | `{ "text": "…", "password": "…" }` | Adds every location from such a file that is not here yet |
 | `location.add` | `{ "form": Form }` | Adds a location |
 | `location.change` | `{ "id": "…", "form": Form }` | Changes a location. With another folder or bucket it starts from the beginning, and is refused with `waiting` as long as changes for the old one are on their way. |
 | `location.remove` | `{ "id": "…", "force": false }` | Removes a location. With changes that wait, only with `force`. |
@@ -32,12 +34,14 @@ The interface, the web client and the command line use the engine through one fu
 | `files.remove` | `{ "id": "…", "file": 7 }` | Deletes a file, or a folder with everything in it |
 | `files.versions` | `{ "id": "…", "file": 7 }` | Earlier versions that the server has, the newest first. Each with `id`, `size` and `modified`. |
 | `files.restore` | `{ "id": "…", "file": 7, "version": "…" }` | Makes one of them the newest version. Answers when the server has it. |
+| `files.trash` | `{ "id": "…" }` | What was deleted on the server and can come back: `{ "items": […], "more": false }`, the newest first. Each item with `id`, `name`, `kind`, the folder `place`, and `size` and `deleted`, which are `null` if the server does not say them. |
+| `files.recover` | `{ "id": "…", "item": "…" }` | Puts one of them back to where it was. Never replaces anything. Answers with its path, `{ "path": "/Work/Plan.txt" }`, which has another name if the old one was taken. |
 | `files.space` | `{ "id": "…" }` | How much room the server has, in bytes: `{ "free": 431000000000, "total": 1000000000000 }`, or `null` if it does not say it. An answer can be a minute old. |
 | `login.begin` | `{ "form": Form, "id": "…" }` | Starts a [login in the browser](#signing-in-with-the-browser) |
 | `login.state` | `{ "login": "…" }` | Says how far it is |
 | `login.cancel` | `{ "login": "…" }` | Ends it |
 
-Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test`, `vault.create` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, `files.versions` with a list, and `files.space` with the room on the server.
+Every call that changes something answers with the new overview, so the interface never has to guess what is true now. `ready`, `location.test`, `vault.create` and `login.cancel` answer with `null`, `files.list` with the folder, `files.find` with what was found, `files.versions` with a list, `files.trash` and `files.recover` as described above, and `files.space` with the room on the server.
 
 ## Overview
 
@@ -45,15 +49,15 @@ Every call that changes something answers with the new overview, so the interfac
 {
   "version": "0.1.0",
   "examples": true,
-  "can": { "keep": true, "pause": true, "limit": true, "manage": true },
-  "settings": { "theme": "system", "upload": 0, "download": 0, "quiet": false },
+  "can": { "keep": true, "pause": true, "limit": true, "manage": true, "local": true, "saveMoney": true, "photos": false },
+  "settings": { "theme": "system", "upload": 0, "download": 0, "hours": null, "quiet": false, "language": null },
   "signIn": { "here": true, "known": ["dropbox"] },
   "locations": []
 }
 ```
 
-- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, and limit the space for local copies. `manage` is false in a browser that may not change locations and settings.
-- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. With `quiet`, the app on a computer shows no notices of the system. `settings.set` replaces all settings, and what is missing gets its usual value.
+- `can` is what differs from system to system: whether a person can keep files on this device, pause a location, limit the space for local copies, save mobile data, and bring the photos of a phone. `manage` is false in a browser that may not change locations and settings.
+- `theme` is `system`, `light` or `dark`. `upload` and `download` are limits in bytes per second for all locations together, and zero is no limit. `hours` says when these limits count: `{ "from": 480, "to": 1080, "workdays": true }` in minutes since midnight, or `null` for always. If it ends before it begins, it ends on the next day. With `quiet`, the app on a computer shows no notices of the system. `settings.set` replaces all settings, and what is missing gets its usual value.
 - `signIn.here` says whether the browser can lead back to Mountli. Only then do Dropbox, Google Drive and OneDrive work.
 - `signIn.known` lists the services with which this build is registered. All others need a client ID from the person.
 
@@ -67,9 +71,15 @@ Every call that changes something answers with the new overview, so the interfac
   "secrets": { "password": "…" },
   "login": "3f0c…",
   "readOnly": false,
-  "limit": 20000000000
+  "limit": 20000000000,
+  "never": ["node_modules", "*.iso"],
+  "everything": false,
+  "saveMoney": true,
+  "photos": "/Photos"
 }
 ```
+
+`never` are names that are [never uploaded](/guide/control#names-that-are-never-uploaded). With `everything`, all files are always on this device as well. With `saveMoney`, changes [wait for Wi-Fi](/guide/control#saving-mobile-data). `photos` is the folder for the [photos of the phone](/systems/android#photos-of-the-phone), and empty if they stay where they are.
 
 Secrets only go in this direction. For a location that exists, an empty secret means that the old one stays. `login` is the number of a finished login in the browser. What came out of it goes before everything in the form.
 
@@ -88,19 +98,51 @@ The stored login only belongs to the server it was entered for. If the address o
 | `seafile` | `address`, `user`, `library`, `folder` | `password` |
 | `koofr` | `address`, `user`, `folder` | `password` |
 | `pcloud` | `region`, `user`, `folder` | `password` |
-| `dropbox`, `googledrive`, `onedrive` | `client`, `folder` | `client`, only for Google. The lasting key comes from the login. |
+| `local` | `folder`, the whole path | |
+| `dropbox`, `googledrive`, `onedrive` | `client`, `folder`. For a library of SharePoint, `onedrive` with its address in `site` | `client`, only for Google. The lasting key comes from the login. |
 
 ## Encrypted folders
 
-Every form can have the secret `vault`, the password of a folder that is encrypted with Cryptomator. The location then has the option `vault` with the value `cryptomator`, which says that it is one and nothing else. It stays when the password gets lost.
+Every form can have the secret `vault`, the password of an encrypted folder. The location then has the option `vault` with its format, `cryptomator` or `rclone`. Without it, a new one is `cryptomator`, and one that is changed keeps its format and its settings. The option stays when the password gets lost.
+
+Only the format of rclone has more:
+
+| Name | |
+|---|---|
+| `vaultSalt` | A secret: the second password. Whoever sends a new `vault` has to send this one again as well, otherwise there is none from then on. |
+| `vaultNames` | `off` if the names of files are not encrypted |
+| `vaultFolders` | `off` if only the names of folders are not encrypted |
+| `vaultEncoding` | `base64` if the names are not written in `base32` |
+| `vaultSuffix` | The ending of files whose names are not encrypted. `.bin` without it, and `none` for no ending |
 
 | `code` | Means |
 |---|---|
 | `vault-password` | The password is wrong or missing. The login of the server was fine, otherwise it is `login`. |
-| `vault-empty` | The folder is empty. Ask the person, and then call `vault.create` with the same form. |
+| `vault-empty` | The folder is empty. Ask the person, and then call `vault.create` with the same form. For rclone, an empty folder stays like this, so do not call `location.test` after it. |
 | `vault-missing` | There is something else in this folder, and no vault |
-| `vault-unusable` | It is a vault that Mountli cannot open or may not create. The message says why. |
+| `vault-unusable` | It is an encrypted folder that Mountli cannot open or may not create. The message says why. |
 | `damaged` | The content of a file or folder is not what somebody with the password has written |
+
+## A file with all locations
+
+```json
+{
+  "mountli": 1,
+  "locations": [{ "name": "Cloud", "provider": "webdav", "options": {}, "readOnly": false, "limit": 20000000000, "never": [], "everything": false }],
+  "logins": "9f2c…"
+}
+```
+
+`logins` is only there if somebody has asked for it. [How it is encrypted](/security#a-file-for-another-computer). The web server refuses `locations.export` with a password, so that no browser can take the logins away. The app has a call of its own, `locations.save`, which writes the file itself and answers with its place.
+
+| `code` | Means |
+|---|---|
+| `file-unknown` | This is no file of Mountli, or it is damaged |
+| `file-newer` | A newer Mountli has written it |
+| `file-password` | The logins are in it. Ask for the password. |
+| `file-password-wrong` | The wrong password, or somebody has changed the file |
+| `file-password-short` | A new password needs at least 10 signs |
+| `pattern` | One of the names in `never` does not work. The message says why. |
 
 ## Signing in with the browser
 
@@ -123,13 +165,19 @@ What came out of the login never leaves the engine. A login ends after 10 minute
   "address": "cloud.example.ch",
   "options": { "address": "https://cloud.example.ch", "preset": "nextcloud" },
   "readOnly": false,
+  "never": ["node_modules"],
+  "everything": false,
+  "saveMoney": true,
+  "photos": "",
   "folder": "/home/anna/Mountli/Nextcloud",
   "paused": false,
   "problem": null,
   "place": "sending",
-  "waiting": { "changes": 2, "bytes": 214000000 },
+  "waiting": { "changes": 2, "bytes": 214000000, "saving": false },
   "conflicts": [{ "id": 12, "mine": "Plan (from this device, 1 Jan).dwg", "other": "Plan.dwg", "at": 1798761600 }],
   "refused": [{ "name": "Film.mov", "reason": "The storage is full." }],
+  "missing": [],
+  "shared": [{ "name": "/Offer.docx", "who": "ben" }],
   "deletions": 0,
   "unreachableSince": null,
   "space": { "used": 3200000000, "limit": 20000000000 },
@@ -140,10 +188,10 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 }
 ```
 
-- `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive` or `onedrive`.
+- `provider` is `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azure`, `gcs`, `swift`, `seafile`, `koofr`, `pcloud`, `dropbox`, `googledrive`, `onedrive` or `local`.
 - `place` is where the files are: `both`, `sending`, `server`, `conflict` or `unreachable`. The interface draws it as [two dots](/guide/two-dots).
 - `folder` is where it is on this device, `null` if the system shows it in another way.
-- `problem` is what keeps the whole location from working, `refused` single changes that the server does not take.
+- `problem` is what keeps the whole location from working, `refused` single changes that the server does not take, and `missing` files that should always be on this device and cannot be fetched. `shared` are documents that are [open here and somewhere else](/guide/locks), each with its `name` and `who` has it open there.
 - `deletions` is not zero when so many files were deleted that a person has to agree first.
 - `kind` is `file`, `folder` or `image`.
 - Sizes are in bytes, times in seconds since 1970.
@@ -156,7 +204,7 @@ What came out of the login never leaves the engine. A login ends after 10 minute
 | `opened` | `at` |
 | `changed`, `held` | nothing |
 
-The engine sends facts, never sentences. The words are in the interface, in one file, so that a second language can be added.
+The engine sends facts, never sentences. The words are in the interface, one file for each [language](./interface#languages). Only problems come as English sentences, and the interface translates those as well.
 
 ## Problems
 

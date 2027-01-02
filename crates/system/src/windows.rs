@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use mountli_cloudfiles::Mount;
 use mountli_engine::system::{Setup, Shown, System};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 
 /// Another place for the folders, for tests.
 const FOLDERS: &str = "MOUNTLI_FOLDERS";
@@ -46,6 +46,10 @@ fn possible(name: &str) -> String {
 impl System for Folders {
     fn keeps_files(&self) -> bool {
         true
+    }
+
+    fn costly(&self) -> Option<watch::Receiver<bool>> {
+        crate::network::costly()
     }
 
     fn show(&self, setup: Setup<'_>, runtime: &Handle) -> Result<Box<dyn Shown>, String> {

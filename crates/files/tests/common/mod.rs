@@ -21,7 +21,12 @@ pub struct Device {
 
 /// Everything happens faster than in real life.
 pub fn quick() -> Options {
-    Options { quiet: Duration::from_millis(40), fresh: Duration::ZERO, ..Options::default() }
+    Options {
+        quiet: Duration::from_millis(40),
+        fresh: Duration::ZERO,
+        ask: Duration::from_millis(50),
+        ..Options::default()
+    }
 }
 
 /// With `direct`, the server takes conditions, as Nextcloud does.
@@ -32,6 +37,13 @@ pub fn storage(server: &TestServer, direct: bool) -> Storage {
 /// The same, but everything on the server is encrypted. Somebody has to create the vault once.
 pub fn encrypted(server: &TestServer, direct: bool) -> Storage {
     storage_with(server, direct, vault())
+}
+
+/// The same in the format of rclone.
+pub fn encrypted_by_rclone(server: &TestServer, direct: bool) -> Storage {
+    let mut secrets = vault();
+    secrets.0.insert("vaultSalt".to_owned(), "a second public password".to_owned());
+    storage_as(server, direct, secrets, "rclone")
 }
 
 /// The same for somebody who only knows the address of the server.
@@ -46,6 +58,10 @@ fn vault() -> Secrets {
 }
 
 fn storage_with(server: &TestServer, direct: bool, secrets: Secrets) -> Storage {
+    storage_as(server, direct, secrets, "")
+}
+
+fn storage_as(server: &TestServer, direct: bool, secrets: Secrets, format: &str) -> Storage {
     let start = if direct { "remote.php/dav" } else { "" };
     if direct {
         for folder in ["/remote.php", "/remote.php/dav"] {
@@ -55,7 +71,7 @@ fn storage_with(server: &TestServer, direct: bool, secrets: Secrets) -> Storage 
         }
     }
     let address = format!("{}/{start}", server.address().trim_end_matches('/'));
-    Storage::new(&Target::new(Provider::WebDav, &[("address", &address)]), &secrets).unwrap()
+    Storage::new(&Target::new(Provider::WebDav, &[("address", &address), ("vault", format)]), &secrets).unwrap()
 }
 
 pub fn device(server: &TestServer) -> Device {
@@ -75,7 +91,12 @@ pub fn device_on(server: &TestServer, storage: Storage, options: Options) -> Dev
 impl Device {
     /// As if the program had ended and was started again.
     pub async fn restart(self) -> Self {
-        let Self { files, control, dir, options, storage } = self;
+        let storage = self.storage.clone();
+        self.restart_with(storage).await
+    }
+
+    pub async fn restart_with(self, storage: Storage) -> Self {
+        let Self { files, control, dir, options, .. } = self;
         drop(files);
         for _ in 0..200 {
             if let Ok(files) = Files::open(dir.path(), storage.clone(), options.clone()) {

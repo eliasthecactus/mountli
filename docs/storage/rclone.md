@@ -10,7 +10,7 @@ Mountli reads your `rclone.conf` and offers what it can use. Your rclone setup i
 |---|---|
 | `webdav`, `sftp`, `ftp`, `smb`, `s3`, `azureblob`, `google cloud storage`, `swift`, `seafile`, `koofr`, `pcloud` | Yes. What rclone does not write into its file, you add in the form |
 | `drive`, `onedrive`, `dropbox` | Yes, and you sign in again with the browser |
-| `crypt` | [Later](./encrypted#the-format-of-rclone) |
+| `crypt` | Yes, together with the storage that it lies in, if that one is in the same file. [Which settings](./encrypted#the-format-of-rclone) |
 | `alias`, `union`, `chunker`, `compress`, `cache` and others | Not planned |
 
 Mountli names every entry that it leaves out.

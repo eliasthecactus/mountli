@@ -3,6 +3,8 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
+    sync::Arc,
+    time::Duration,
 };
 
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -10,13 +12,18 @@ use opendal::{Buffer, EntryMode, ErrorKind, HttpTransporter, Metadata, Operator,
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target, beside,
+    AWAY, Entry, Error, Expect, Guard, Mark, Pieces, Progress, Provider, Result, Secrets, Source, Space, Target,
+    beside, cloud, documents,
     drive::Drive,
     http::{Extra, LATER, Transport, base64},
+    locks::Locks,
     oauth::{Access, Tokens},
     onedrive,
     properties::Properties,
+    sharepoint::Library,
+    trash::{self, Bin, Trash},
     versions::{self, History, Version},
+    watch::Watch,
 };
 
 /// Up to this size, a file is sent in one request.
@@ -34,6 +41,11 @@ const MOVING: &str = ".mountli-moving";
 const ROUNDS: usize = 5;
 /// Files that are copied or deleted at the same time.
 const AT_ONCE: usize = 8;
+
+/// How many names are tried for a folder that comes back and finds its own one taken.
+const SECOND_NAMES: usize = 20;
+/// How many seconds somebody waits until something that came back can be seen.
+const HIDDEN: usize = 20;
 
 /// What the sign says: where the folder comes from, and the version and size of every file when it began.
 #[derive(Serialize, Deserialize)]
@@ -63,8 +75,11 @@ pub struct Dal {
     flat: bool,
     /// Only for WebDAV.
     properties: Option<Properties>,
+    /// The same, and shared by all copies.
+    locks: Option<Arc<Locks>>,
     /// Only for a Nextcloud.
     history: Option<History>,
+    bin: Option<Bin>,
     /// Only for the three services with a page for the login.
     drive: Option<Drive>,
 }
@@ -83,7 +98,7 @@ impl Dal {
         let mut by = By::Time;
         let mut beside = false;
         let mut flat = false;
-        let (mut properties, mut history) = (None, None);
+        let (mut properties, mut history, mut locks, mut bin) = (None, None, None, None);
         let operator = match target.provider {
             Provider::WebDav => {
                 let address = target.need("address")?.trim_end_matches('/');
@@ -98,6 +113,8 @@ impl Dal {
                 let (user, password) = (target.get("user"), secrets.get("password"));
                 let about = Properties::new(address, &folder, user, password)?;
                 history = History::new(address, &about, user, password)?;
+                locks = Some(Arc::new(Locks::new(about.clone())));
+                bin = Bin::new(address, &folder, &about)?;
                 properties = Some(about);
                 Operator::new(service)?
             }
@@ -212,16 +229,50 @@ impl Dal {
                 by = By::Etag;
                 Operator::new(services::Onedrive::default().access_token(LATER).root(&folder))?
             }
-            Provider::Sftp | Provider::Ftp | Provider::Smb => {
+            Provider::Sftp | Provider::Ftp | Provider::Smb | Provider::Local => {
                 return Err(Error::Address("this does not speak HTTP".to_owned()));
             }
         };
         let by_browser = matches!(target.provider, Provider::Dropbox | Provider::GoogleDrive | Provider::OneDrive);
         let tokens = if by_browser { Some(Tokens::new(target, secrets, access)?) } else { None };
-        let transport = Transport::new(tokens)?;
+        let mut transport = Transport::new(tokens)?;
+        if target.provider == Provider::OneDrive && !target.get("site").is_empty() {
+            transport = transport.inside(Library::new(target.get("site"))?);
+        }
         let drive = by_browser.then(|| Drive::new(target.provider, transport.clone(), folder));
         let context = operator.base_context().with_http_transport(HttpTransporter::new(transport.clone()));
-        Ok(Self { operator: operator.with_context(context), transport, by, beside, flat, properties, history, drive })
+        Ok(Self {
+            operator: operator.with_context(context),
+            transport,
+            by,
+            beside,
+            flat,
+            properties,
+            locks,
+            history,
+            bin,
+            drive,
+        })
+    }
+
+    pub fn locks(&self) -> Option<&Locks> {
+        self.locks.as_deref()
+    }
+
+    /// Who has locked the file is not in the answer of the server. It is worth a question, because a person wants to
+    /// know whom to ask.
+    async fn named<T>(&self, file: &str, answer: Result<T>) -> Result<T> {
+        match (answer, &self.locks) {
+            (Err(Error::Locked(_)), Some(locks)) => Err(Error::Locked(locks.who(file).await)),
+            (answer, _) => answer,
+        }
+    }
+
+    /// Before something moves or goes, this device gives its locks back. Nobody else has any in there.
+    async fn release(&self, path: &str) {
+        if let Some(locks) = &self.locks {
+            locks.release(path).await;
+        }
     }
 
     /// Dropbox needs more than OpenDAL does for it.
@@ -232,6 +283,14 @@ impl Dal {
     /// For big files, OneDrive and Google need more as well.
     fn onedrive(&self) -> Option<&Drive> {
         self.drive.as_ref().filter(|drive| drive.provider == Provider::OneDrive)
+    }
+
+    /// Whether this only stands for a document on the website of Google.
+    async fn document(&self, file: &str) -> Result<bool> {
+        match self.google().filter(|_| documents::ending(file).is_some()) {
+            Some(drive) => Ok(documents::is_one(&drive.google_file(file).await?)),
+            None => Ok(false),
+        }
     }
 
     fn google(&self) -> Option<&Drive> {
@@ -272,7 +331,18 @@ impl Dal {
         }
     }
 
+    /// A Nextcloud with locks, which needs more questions.
+    async fn cloud(&self) -> Result<Option<&Properties>> {
+        match (&self.properties, &self.locks) {
+            (Some(server), Some(locks)) if server.top().is_some() => Ok(locks.offered().await?.then_some(server)),
+            _ => Ok(None),
+        }
+    }
+
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        if let Some(server) = self.cloud().await? {
+            return cloud::list(server, folder).await;
+        }
         let folder = as_folder(folder);
         let mut entries = Vec::new();
         let mut exists = false;
@@ -295,6 +365,14 @@ impl Dal {
 
     pub async fn look(&self, path: &str, folder: bool) -> Result<Entry> {
         let asked = if folder { as_folder(path) } else { path.to_owned() };
+        if let Some(server) = self.cloud().await? {
+            let entry = cloud::look(server, &asked).await?;
+            return if entry.folder == folder {
+                Ok(Entry { name: name(path).to_owned(), ..entry })
+            } else {
+                Err(Error::Absent)
+            };
+        }
         let about = match self.operator.stat(&asked).await.map_err(Error::from) {
             // Other programs create no folders in such a storage, only files that have a folder in their name.
             Err(Error::Absent) if folder && self.flat => {
@@ -310,7 +388,33 @@ impl Dal {
         Ok(self.entry(name(path), &about))
     }
 
+    /// The same version under the mark that it has now, if that is another one: somebody has locked the file, or given it
+    /// back.
+    async fn renewed(&self, file: &str, mark: &Mark) -> Option<Mark> {
+        mark.content()?;
+        self.look(file, false).await.ok()?.mark.filter(|now| now.renews(mark))
+    }
+
     pub async fn stream(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
+        let Some(mark) = mark.filter(|mark| mark.content().is_some()) else {
+            return self.pieces(file, range, mark).await;
+        };
+        // Whether the server refuses it may only turn out with the first piece.
+        let first = async |mark| {
+            let mut pieces = self.pieces(file, range.clone(), Some(mark)).await?;
+            let first = pieces.next().await.transpose()?;
+            Ok(stream::iter(first.map(Ok)).chain(pieces).boxed())
+        };
+        match first(mark).await {
+            Err(Error::Changed) => match self.renewed(file, mark).await {
+                Some(now) => first(&now).await,
+                None => Err(Error::Changed),
+            },
+            answer => answer,
+        }
+    }
+
+    async fn pieces(&self, file: &str, range: Range<u64>, mark: Option<&Mark>) -> Result<Pieces> {
         let can = self.operator.info().capability();
         let mut options = self.operator.reader_with(file);
         let mut compare = None;
@@ -350,6 +454,14 @@ impl Dal {
         }
     }
 
+    pub async fn watch(&self) -> Result<Option<Watch>> {
+        match (&self.drive, &self.properties) {
+            (Some(drive), _) => Watch::of_drive(drive.clone()).await.map(Some),
+            (_, Some(properties)) if properties.top().is_some() => Watch::of_cloud(properties.clone()).await.map(Some),
+            _ => Ok(None),
+        }
+    }
+
     pub async fn versions(&self, file: &str) -> Result<Vec<Version>> {
         if let Some(drive) = &self.drive {
             return drive.list(file).await;
@@ -386,6 +498,53 @@ impl Dal {
         }
     }
 
+    /// Whether the server keeps what is deleted. That of OneDrive can only be seen on its website.
+    pub fn throws_away(&self) -> bool {
+        self.bin.is_some() || self.drive.is_some()
+    }
+
+    pub async fn trash(&self) -> Result<Trash> {
+        match (&self.bin, self.dropbox(), self.google()) {
+            (Some(bin), ..) => bin.list().await,
+            (_, Some(dropbox), _) => dropbox.dropbox_trash().await,
+            (.., Some(google)) => google.google_trash().await,
+            _ => Err(Error::NoTrash),
+        }
+    }
+
+    pub async fn recover(&self, id: &str) -> Result<String> {
+        let back = match (&self.bin, self.dropbox(), self.google()) {
+            (Some(bin), ..) => bin.recover(id).await?,
+            (_, Some(dropbox), _) => dropbox.recover_dropbox(id).await?,
+            (.., Some(google)) => google.recover_google(id).await?,
+            _ => return Err(Error::NoTrash),
+        };
+        let path = |name: &str| format!("{}/{name}", back.place.trim_end_matches('/'));
+        if back.name.starts_with(AWAY) {
+            // Nobody sees such a name. If this fails, everybody does after an hour.
+            for count in 0..SECOND_NAMES {
+                let name = if count == 0 { &back.wanted } else { &trash::beside(&back.wanted, back.folder, count) };
+                match self.rename(&path(&back.name), &path(name), back.folder).await {
+                    Ok(()) => return Ok(path(name)),
+                    Err(Error::Exists) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(Error::Exists);
+        }
+        let path = path(&back.name);
+        if self.google().is_some() {
+            // For a quarter of a minute, OpenDAL hides what it has deleted itself.
+            for _ in 0..HIDDEN {
+                if self.look(&path, back.folder).await != Err(Error::Absent) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        Ok(path)
+    }
+
     /// A whole file, for somebody who does not know its size.
     pub async fn whole(&self, file: &str) -> Result<Pieces> {
         if let Some(dropbox) = self.dropbox() {
@@ -400,9 +559,46 @@ impl Dal {
     }
 
     pub async fn replace(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
+        let held = self.locks.as_ref().is_some_and(|locks| locks.token(file).is_some());
+        let renewed = match expect {
+            // The server would only refuse it after everything has arrived.
+            Expect::Same(mark) if held || source.size() > WORTH_ASKING => self.renewed(file, mark).await,
+            _ => None,
+        };
+        let renewed = renewed.map(Expect::Same);
+        let expect = renewed.as_ref().unwrap_or(expect);
+        let mut answer = self.put(file, expect, source, progress).await;
+        if let (Err(Error::Changed), Expect::Same(mark)) = (&answer, expect)
+            && let Some(now) = self.renewed(file, mark).await
+        {
+            progress.restart();
+            answer = self.put(file, &Expect::Same(now), source, progress).await;
+        }
+        if let Some(locks) = self.locks.as_ref().filter(|locks| locks.token(file).is_some())
+            && matches!(answer, Err(Error::Changed | Error::Exists | Error::Locked(_)))
+            && !locks.lasts(file).await
+        {
+            // The lock has run out, and the server refused because of that. It says nothing about the file.
+            progress.restart();
+            answer = self.put(file, expect, source, progress).await;
+        }
+        if let Some(locks) = self.locks.as_ref().filter(|_| answer.is_ok()) {
+            locks.filled(file);
+        }
+        if let Some(locks) = self.locks.as_ref().filter(|locks| self.beside && locks.token(file).is_some()) {
+            // On many servers, the lock goes together with the file that was replaced.
+            let _ = locks.lock(file).await;
+        }
+        self.named(file, answer).await
+    }
+
+    async fn put(&self, file: &str, expect: &Expect, source: &Source, progress: &Progress) -> Result<Entry> {
         if let Some(dropbox) = self.dropbox() {
             dropbox.save(file, expect, source, progress).await?;
             return self.arrived(file, source).await;
+        }
+        if matches!(expect, Expect::Same(_)) && self.document(file).await? {
+            return Err(Error::Refused("this document can only be changed in the browser".to_owned()));
         }
         let can = self.operator.info().capability();
         let server = !self.beside
@@ -417,19 +613,34 @@ impl Dal {
             Expect::Same(mark) if mark.strong() && self.by == By::Etag => Some(mark.quoted()),
             _ => None,
         };
-        let operator =
-            self.with(Extra { progress: progress.clone(), modified: source.modified, only_if, folder: false });
+        let token = self.locks.as_ref().and_then(|locks| locks.token(file));
+        let mut extra = Extra { progress: progress.clone(), modified: source.modified, ..Extra::default() };
+        if !self.beside {
+            extra.token.clone_from(&token);
+        }
+        let operator = self.with(extra);
         let written = if self.beside {
             let new = beside(file);
-            let result = self.swap(&operator, &new, file, expect, source).await;
+            // The lock belongs to the old file. A server refuses its secret for any other name.
+            let last = self.with(Extra { only_if, token, ..Extra::default() });
+            let result = self.swap(&operator, &last, &new, file, expect, source).await;
             if result.is_err() {
                 // It is only in the way. If this fails as well, it is removed some other day.
                 let _ = self.operator.delete(&new).await;
             }
             result?;
             None
-        } else if let Some(drive) = self.onedrive().filter(|_| source.size() > onedrive::AT_ONCE) {
-            drive.save_big(file, expect, source, progress).await?
+        } else if let Some(drive) = self.onedrive() {
+            let sent = if source.size() > onedrive::AT_ONCE {
+                drive.save_big(file, expect, source, progress).await
+            } else {
+                drive.save_small(file, expect, source, progress).await
+            };
+            if sent == Err(Error::Changed) {
+                // The same answer stands for "it is another one" and for "it is gone".
+                self.look(file, false).await?;
+            }
+            sent?
         } else if let Some(drive) = self.google().filter(|_| source.size() > onedrive::AT_ONCE)
             // Two new files with the same name stay next to each other, so nothing can be replaced there.
             && matches!(expect, Expect::Same(_))
@@ -455,9 +666,20 @@ impl Dal {
                 By::Time => None,
             }
         };
-        let mut entry = self.arrived(file, source).await?;
+        let mut entry = match &written {
+            Some(mark) if self.onedrive().is_some() => {
+                let now = self.look(file, false).await?;
+                // At work, Microsoft writes something into every document of Office while it stores it. The file is
+                // complete, and has another size from then on.
+                let ours = now.mark.as_ref().is_some_and(|now| now.bare() == mark.bare());
+                Entry { size: if ours { now.size } else { source.size() }, ..now }
+            }
+            _ => self.arrived(file, source).await?,
+        };
         // Somebody may already have replaced it again. Then their mark must not be taken for ours.
-        if let Some(mark) = written.filter(Mark::strong) {
+        if let Some(mark) = written.filter(Mark::strong)
+            && entry.mark.as_ref().is_none_or(|found| found.bare() != mark.bare())
+        {
             entry.mark = Some(mark);
         }
         Ok(entry)
@@ -477,14 +699,22 @@ impl Dal {
         self.operator.clone().with_context(self.operator.context().clone().with_http_transport(transport))
     }
 
-    async fn swap(&self, operator: &Operator, new: &str, file: &str, expect: &Expect, source: &Source) -> Result<()> {
+    async fn swap(
+        &self,
+        operator: &Operator,
+        last: &Operator,
+        new: &str,
+        file: &str,
+        expect: &Expect,
+        source: &Source,
+    ) -> Result<()> {
         send(operator, new, None, self.by, source).await?;
         if self.look(new, false).await?.size != source.size() {
             return Err(Error::Unreachable("the file did not arrive completely".to_owned()));
         }
         self.check(file, expect).await?;
-        let absent = matches!(expect, Expect::Absent) && operator.info().capability().rename_with_if_not_exists();
-        operator.rename_with(new, file).if_not_exists(absent).await.map_err(|error| expect.meant(error))
+        let absent = matches!(expect, Expect::Absent) && last.info().capability().rename_with_if_not_exists();
+        last.rename_with(new, file).if_not_exists(absent).await.map_err(|error| expect.meant(error))
     }
 
     pub fn moves_folders(&self) -> bool {
@@ -492,6 +722,12 @@ impl Dal {
     }
 
     pub async fn rename(&self, from: &str, to: &str, folder: bool) -> Result<()> {
+        self.release(from.trim_end_matches('/')).await;
+        let answer = self.give_name(from, to, folder).await;
+        self.named(from, answer).await
+    }
+
+    async fn give_name(&self, from: &str, to: &str, folder: bool) -> Result<()> {
         let can = self.operator.info().capability();
         let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
         if !can.rename() {
@@ -504,7 +740,11 @@ impl Dal {
                 Err(error) => return Err(error),
             }
         }
-        let operator = self.with(Extra { folder, ..Extra::default() });
+        let document = !folder && self.document(from).await?;
+        if document && documents::ending(from) != documents::ending(to) {
+            return Err(Error::Refused("the name of a document of Google keeps its end".to_owned()));
+        }
+        let operator = self.with(Extra { folder, document, ..Extra::default() });
         let result = operator.rename_with(from, to).if_not_exists(can.rename_with_if_not_exists()).await;
         result.map_err(|error| Expect::Absent.meant(error))
     }
@@ -664,6 +904,11 @@ impl Dal {
 
     /// Only this version. If the server cannot compare, somebody has to look right before.
     async fn delete_exactly(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        let renewed = match mark {
+            Some(mark) => self.renewed(file, mark).await,
+            None => None,
+        };
+        let mark = renewed.as_ref().or(mark);
         let can = self.operator.info().capability();
         match mark {
             Some(mark) if mark.strong() && self.by == By::Etag && can.delete_with_if_match() => {
@@ -692,6 +937,12 @@ impl Dal {
     }
 
     pub async fn delete_file(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
+        self.release(file).await;
+        let answer = self.drop_file(file, mark).await;
+        self.named(file, answer).await
+    }
+
+    async fn drop_file(&self, file: &str, mark: Option<&Mark>) -> Result<()> {
         if let Some(mark) = mark {
             self.check(file, &Expect::Same(mark.clone())).await?;
         }
@@ -710,6 +961,7 @@ impl Dal {
     }
 
     pub async fn delete_folder(&self, folder: &str) -> Result<()> {
+        self.release(folder.trim_end_matches('/')).await;
         let folder = as_folder(folder);
         if self.flat {
             self.keep_folder(folder.trim_end_matches('/')).await?;

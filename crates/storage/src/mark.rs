@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// - What the server calls its version, such as an ETag. A server can refuse to replace anything else.
 /// - Size and time, for servers that have nothing better. It starts with `~`, and is only good for a look.
+///
+/// A second line may follow that only depends on the content, for servers whose own mark changes more often than that.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Mark(String);
@@ -19,6 +21,20 @@ impl Mark {
         let (weak, text) = text.strip_prefix("W/").map_or(("", text), |rest| ("W/", rest));
         let text = text.trim_matches('"');
         (!text.is_empty()).then(|| Self(format!("{weak}{text}")))
+    }
+
+    pub(crate) fn with_content(self, content: &str) -> Self {
+        Self(format!("{}\n{content}", self.0))
+    }
+
+    /// What only depends on the content, if the server says enough for that.
+    pub(crate) fn content(&self) -> Option<&str> {
+        self.0.split_once('\n').map(|(_, content)| content)
+    }
+
+    /// What the server itself knows.
+    fn own(&self) -> &str {
+        self.0.split_once('\n').map_or(&self.0, |(own, _)| own)
     }
 
     pub(crate) fn time(size: u64, modified: Option<SystemTime>) -> Self {
@@ -37,20 +53,27 @@ impl Mark {
     }
 
     pub(crate) fn quoted(&self) -> String {
-        format!("\"{}\"", self.0)
+        format!("\"{}\"", self.own())
     }
 
     /// The mark without the word "weak". Apache takes that word away a second after a change, and nothing else of it.
     pub(crate) fn bare(&self) -> &str {
-        self.0.strip_prefix("W/").unwrap_or(&self.0)
+        self.own().strip_prefix("W/").unwrap_or(self.own())
     }
 
     /// Whether both are the same version, as far as one can tell. One may say the day and the other the second.
     pub fn same(&self, other: &Self) -> bool {
         let day = |short: &str, long: &str| short.starts_with('~') && short.contains('-') && long.starts_with(short);
         self.bare() == other.bare()
+            || (self.content().is_some() && self.content() == other.content())
             || (self.0.len() == other.0.len() + 6 && day(&other.0, &self.0))
             || (other.0.len() == self.0.len() + 6 && day(&self.0, &other.0))
+    }
+
+    /// Whether this one should take the place of the other, because it is the same version and the server knows it under
+    /// this mark now.
+    pub fn renews(&self, old: &Self) -> bool {
+        self.content().is_some() && self != old && self.same(old)
     }
 
     pub fn as_str(&self) -> &str {

@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use mountli_files::{Answer, Files, Look, Wish};
 use mountli_storage::{Secrets, Target};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 
 /// One location, as a system gets it.
 pub struct Setup<'a> {
@@ -19,6 +19,10 @@ pub struct Order<'a> {
     pub id: &'a str,
     pub name: &'a str,
     pub read_only: bool,
+    /// Names that are never uploaded.
+    pub never: &'a [String],
+    /// No content goes over a network that costs money, unless somebody asks for it.
+    pub save_money: bool,
     pub target: &'a Target,
     pub secrets: &'a Secrets,
 }
@@ -46,6 +50,22 @@ pub trait System: Send + Sync {
     /// Whether a person can decide here that a file always stays on this device.
     fn can_keep(&self) -> bool {
         true
+    }
+
+    /// Whether the network costs money at the moment, as mobile data does, and every change of that. Nothing if this
+    /// system does not say it.
+    fn costly(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+
+    /// The same for a person who wants to choose. Another process may be the one that listens.
+    fn knows_costs(&self) -> bool {
+        self.costly().is_some()
+    }
+
+    /// Whether the photos of this device can go into a location by themselves.
+    fn has_photos(&self) -> bool {
+        false
     }
 
     /// Whether a folder can be disconnected and come back later.

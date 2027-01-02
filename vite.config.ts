@@ -16,5 +16,6 @@ export default defineConfig({
     proxy: { "/api": engine },
   },
   build: { target: ["es2022", "safari16"] },
-  test: { include: ["src/**/*.test.ts"] },
+  // The tests read English, whatever this computer speaks.
+  test: { include: ["src/**/*.test.ts"], setupFiles: ["tests/unit/english.ts"] },
 });

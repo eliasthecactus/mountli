@@ -95,7 +95,7 @@ impl Shared {
             (core.storage.clone(), path, core.clock, core.vanished)
         };
         let _listing = Listing(self.clone());
-        let mut answer = storage.list(&path).await;
+        let (mut answer, taken) = futures_util::join!(storage.list(&path), storage.taken(&path));
         if answer.as_ref().is_ok_and(Vec::is_empty) && self.core().db.children_on_server(folder)?.len() > SUSPICIOUS {
             // A disk that is not mounted looks exactly like this.
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -121,12 +121,22 @@ impl Shared {
             }
             Err(error) => return Err(error),
         };
+        let changes = self.merge_all(folder, &entries, clock, vanished)?;
+        if changes.is_some()
+            && let Ok(taken) = taken
+        {
+            self.note_taken(folder, &taken)?;
+        }
+        Ok(changes)
+    }
+
+    fn merge_all(&self, folder: i64, entries: &[Entry], clock: u64, vanished: u64) -> Result<Option<Vec<Change>>> {
         let mut core = self.core();
         // While a folder gets another place, the old one can look empty without anything being gone.
         if core.vanished != vanished || core.moves(folder, clock)? {
             return Ok(None);
         }
-        core.merge(self, folder, &entries, clock).map(Some)
+        core.merge(self, folder, entries, clock).map(Some)
     }
 }
 
@@ -198,8 +208,15 @@ impl Core {
                 }
                 match row {
                     Some(row) if row.folder == entry.folder => {
-                        if !row.folder && !same(row.mark.as_ref(), entry.mark.as_ref()) {
-                            self.newer(&row, entry, &mut changes, &mut old)?;
+                        // The same version with another size: the server has changed it while it stored it.
+                        let ours = same(row.mark.as_ref(), entry.mark.as_ref());
+                        let other = row.size != entry.size || !ours;
+                        if !row.folder && other {
+                            self.newer(&row, entry, ours, &mut changes, &mut old)?;
+                        } else if let (Some(known), Some(now)) = (&row.mark, &entry.mark)
+                            && now.renews(known)
+                        {
+                            self.db.set_mark(row.id, Some(now))?;
                         }
                         continue;
                     }
@@ -232,11 +249,11 @@ impl Core {
         Ok(changes)
     }
 
-    /// Somebody else has changed this file.
-    fn newer(&self, row: &Row, entry: &Entry, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
+    /// This file has other content on the server. `ours` says that it is the version from here with something that the server has added.
+    fn newer(&self, row: &Row, entry: &Entry, ours: bool, changes: &mut Vec<Change>, old: &mut Vec<Row>) -> Result<()> {
         // If it was deleted or changed here as well, the next step for this file notices it.
         if self.db.alive(row.id)? && !row.changed() && !self.written(row.id) {
-            self.db.adopt(row.id, entry)?;
+            self.db.adopt(row.id, entry, ours)?;
             old.push(row.clone());
             changes.push(Change::Content { id: row.id as u64 });
         }
